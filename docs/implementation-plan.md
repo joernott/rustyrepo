@@ -1,0 +1,246 @@
+# Rustyrepo – Implementation Plan
+
+Based on [concept.md](concept.md) v4, including decisions D1–D11. Each phase ends in something usable and is tested before the next phase starts.
+
+The order follows the project goal: first replace `reposync`/`rsync` + `createrepo_c` on the command line, including the partial-access vendor repository. Then add the daemon, authentication and UI on top of a proven engine.
+
+## Overview
+
+| Phase | Result | Replaces / delivers |
+|---|---|---|
+| 0 | Project skeleton, CI, storage, DB, logging, static binary build | – |
+| 1 | CLI mirror of RPM repos over HTTP(S), rsync and file://, with auth; atomic publish; GC | `reposync`, `rsync` scripts |
+| 2 | RPM `prune` + re-signing, `rebuild`, filters, `createrepo` command, CLI uploads | `createrepo_c`; **the vendor repo** (if it is RPM) |
+| 3 | APT: mirror, prune/re-sign, rebuild, uploads | `debmirror`, `apt-mirror`, `reprepro` (partly) |
+| 4 | Daemon: job runner, scheduler, REST API, content server; `.rpm`/`.deb`/container packaging | cron + scripts + web server |
+| 5 | Authentication: OIDC, LDAP, break-glass `root`, service accounts, tokens | – |
+| 6 | Web UI with live logs, skip reports, uploads | – |
+| 7 | Hardening, performance, docs, release 1.0 | – |
+
+The vendor repository is RPM and signs its metadata (D8, D9), so phase 2 delivers it end to end: verify the vendor signature, prune, re-sign.
+
+## Workspace layout
+
+```
+rustyrepo/
+├── Cargo.toml                 # workspace
+├── crates/
+│   ├── rr-core/               # domain model, errors, config types, checksum utils, secrets (master key)
+│   ├── rr-store/              # BlobStore trait + local FS impl, tree materialisation, GC
+│   ├── rr-db/                 # SQLite schema, migrations (sqlx)
+│   ├── rr-fetch/              # Transport trait; HTTP(S), rsync (subprocess), file:// impls
+│   ├── rr-pgp/                # OpenPGP verify/sign (rPGP), key management, external signer
+│   ├── rr-rpm/                # rpm-md parse / prune / generate, RPM header reading, rpmvercmp
+│   ├── rr-deb/                # deb822 parse / prune / generate, .deb control reading, dpkg vercmp
+│   ├── rr-sync/               # sync engine: format-agnostic pipeline, skip list, safeguards
+│   ├── rr-jobs/               # job queue, scheduler, per-job log capture
+│   ├── rr-auth/               # OIDC, LDAP, local root/service accounts, sessions, tokens, RBAC
+│   ├── rr-web/                # axum: content server, REST API, UI (askama + htmx), SSE
+│   └── rustyrepo/             # binary: CLI (clap) + `serve`
+├── packaging/                 # rpm/deb metadata, systemd unit, Containerfile
+├── tests/                     # integration tests, fixture repos, fault-injecting test servers
+├── compat/                    # container-based client tests (dnf, zypper, apt), LDAP/OIDC test stack
+└── docs/
+```
+
+Core traits (sketch):
+
+```rust
+trait Transport {                       // HTTP(S), rsync, file://
+    async fn fetch(&self, path: &str, dest: &mut dyn BlobSink) -> Result<FetchOutcome>;
+    async fn fetch_many(&self, files: &[FileRef], store: &dyn BlobStore, prog: &Progress)
+        -> Result<Vec<(FileRef, FetchOutcome)>>;   // Ok(blob) | Inaccessible(reason) | Failed(err)
+}
+
+trait RepoFormat {                      // rpm, deb
+    async fn fetch_index(&self, t: &dyn Transport, prev: Option<&Snapshot>) -> Result<IndexState>;
+    fn packages(&self, idx: &Index) -> Result<Vec<PackageRef>>;
+    fn prune(&self, idx: &Index, keep: &PkgSet, key: &dyn Signer) -> Result<Vec<GeneratedFile>>;
+    fn resign(&self, idx: &Index, key: &dyn Signer) -> Result<Vec<GeneratedFile>>;
+    fn generate(&self, pkgs: &[PackageMeta], opts: &GenOpts, key: Option<&dyn Signer>) -> Result<Vec<GeneratedFile>>;
+}
+
+trait BlobStore { /* put_stream, put_hardlink(path), get, exists, delete, iter — S3 later (D2) */ }
+```
+
+## Candidate dependencies (verify licence and maintenance in phase 0)
+
+| Purpose | Candidate | Note |
+|---|---|---|
+| Async / HTTP server | `tokio`, `axum`, `tower-http` | `ServeDir` supports Range and HEAD |
+| HTTP client | `reqwest` with rustls | basic/bearer auth, client certs, proxy |
+| rsync | system `rsync` via `tokio::process` | parse `--itemize-changes` / `--out-format` for progress and per-file errors |
+| DB | `sqlx` (SQLite) | |
+| CLI | `clap` | |
+| UI | `askama` + htmx, `rust-embed` | no Node toolchain |
+| XML | `quick-xml` | streaming parse **and** streaming element-filtering for prune |
+| YAML (modules.yaml) | `serde_yaml`-successor / `yaml-rust2` | multi-document streams; evaluate |
+| Compression | `flate2`, `liblzma`, `zstd`, `bzip2` | |
+| RPM headers | `rpm` (rpm-rs) | MIT/Apache |
+| Debian | `debian-packaging` or `deb822-*` crates | evaluate; fallback is an in-house deb822 parser |
+| OpenPGP | `pgp` (rPGP) | MIT/Apache |
+| Secrets at rest | `chacha20poly1305` / `aes-gcm` | master key file |
+| OIDC | `openidconnect` | MIT/Apache |
+| LDAP | `ldap3` | MIT/Apache, async, StartTLS/LDAPS with rustls |
+| Passwords | `argon2` | |
+| Scheduling | `croner` | |
+| Logging / metrics | `tracing`, `metrics` + Prometheus exporter | |
+| API docs | `utoipa` | |
+| Packaging | `cargo-deb`, `cargo-generate-rpm`, `cross` or `cargo-zigbuild` | |
+
+---
+
+## Phase 0 – Foundation
+
+**Tasks**
+- Create the Cargo workspace and crates. Add `LICENSE` (BSD-3-Clause), README and CONTRIBUTING.
+- CI (GitHub Actions; images to ghcr.io): `fmt`, `clippy -D warnings`, `cargo nextest`, `cargo-deny` (licences, advisories), MSRV check. **Build the static musl binary (x86_64 + aarch64) from day one.**
+- `rr-core`: bootstrap config loading, error types, checksum types, master-key handling and secret encryption.
+- `rr-store`: `BlobStore` trait and local implementation (streaming put with hashing + atomic rename; `put_hardlink` for rsync staging), tree materialisation (hardlink → reflink → copy), atomic symlink switch.
+- `rr-db`: schema and migrations: `remote`, `repository`, `snapshot`, `snapshot_entry`, `skip_entry(remote_id, path, reason, first_seen, last_checked)`, `publication`, `signing_key`, `job`, `service_account`, `api_token`, `session`, `audit_log`.
+- Logging: text/JSON output, plus a per-job file layer.
+- Test fixtures: generator for tiny RPM and APT repos signed with a test key. Test HTTP server with fault injection (timeouts, 5xx, 401/403/404 for selected paths, truncation, content changing mid-sync) and **basic auth**. Test rsync daemon container (with and without auth).
+
+**Exit criteria**: CI is green and produces static binaries. The pool and atomic publish are covered by tests, including a concurrent-reader test.
+
+## Phase 1 – RPM mirror (CLI), all transports
+
+**Tasks**
+- `rr-fetch` HTTP(S): concurrency, resume, retry/backoff, mirror failover, metalink/mirrorlist, proxy, conditional GET, bandwidth limit. Auth: basic, bearer, client certificate. Classify outcomes as Ok / Inaccessible / Failed (concept §4.5).
+- `rr-fetch` rsync: subprocess wrapper with a persistent per-remote staging dir and two-stage fetch (metadata, then `--files-from`). `--password-file` and SSH key support (passed via env/args, never on a command line visible in logs). Explicit safe flag set (no `--inplace`/`--append`). Per-file error parsing for the Inaccessible classification. Hardlink ingest into the pool. Timeouts and cancellation (kill the process group).
+- `rr-fetch` file://.
+- `rr-rpm` parse: `repomd.xml`, `primary.xml.*` (streaming), all compressions, `location href` and `xml:base`, **path-traversal protection**.
+- `rr-pgp`: verify `repomd.xml.asc`.
+- `rr-sync`: pipeline for strategy `mirror` (concept §4.4). Mirror all files that `repomd.xml` references.
+- Snapshots, auto-following publications, retention of old `repodata/*`.
+- CLI: `init` (creates data dir, DB, master key; asks for the root password), `apply -f`, `export`, `sync <repo>` (in-process, with a lock file), `snapshot list`, `publish`, `gc`, `import <dir>`, `verify`.
+- Job statistics (new, reused, failed, skipped, bytes, duration).
+
+**Exit criteria**
+- Mirror Rocky 9 BaseOS + AppStream (via HTTPS **and** via rsync from a public mirror) and EPEL 9. `dnf` in a container installs from them.
+- A no-change re-sync transfers only top-level metadata. With rsync, it transfers no package data.
+- A killed sync leaves the previous publication intact and resumes without re-downloading.
+- `import` of an existing reposync tree downloads no packages.
+- Throughput is at least on par with `dnf reposync` (HTTP) and plain `rsync` (rsync).
+
+## Phase 2 – RPM prune, re-sign, rebuild; createrepo replacement
+
+**Tasks**
+- Signing keys (`rr-pgp`): generate/import/export/rotate, encrypted at rest, external signer command. CLI `key …`. Publish the public key into each publication.
+- **Strategy `mirror` + `resign`**: sign the unchanged `repomd.xml`.
+- **Skip list and safeguards** (format-independent, in `rr-sync`): `on_inaccessible`, `recheck_inaccessible`, `max_inaccessible`, warning on newly inaccessible packages, skip report per snapshot, CLI `skips list|recheck <remote>`.
+- **Strategy `prune` (RPM)**: streaming element filter over `primary`/`filelists`/`other` keyed by `pkgid`; pruning of `updateinfo.xml` and `modules.yaml`; comps passed through; recompress (keeping the upstream compression type); new `repomd.xml` (checksum, open-checksum, size, open-size, timestamp; **drop** sqlite DB entries, or regenerate them as an option); sign.
+- Filters for `prune`: arch, name globs/regex, keep newest N (`rpmvercmp`, property-tested against `rpmdev-vercmp`), date range.
+- **Strategy `rebuild` (RPM)**: RPM header reading into `PackageMeta` (NEVRA, checksums, header range, deps including weak and rich deps, files with the primary filter rule, changelogs). Streaming XML writers, `repomd.xml`, optional sqlite DBs. Incremental mode via a `PackageMeta` cache keyed by blob hash. Merging of comps/updateinfo/modules from several sources.
+- **Uploads (D1), CLI**: `rustyrepo upload <repo> *.rpm` and `rustyrepo remove <repo> <nevra>` create a new snapshot. Optional verification of package signatures against configured keys.
+- Standalone `rustyrepo createrepo [--update] [--compress-type …] <dir>`.
+- Optional `repoclosure`-like report for pruned/filtered repos (warning only).
+
+**Exit criteria**
+- **Vendor repo test** (fixture that mimics it: basic auth, ~40% of packages return 403): the sync succeeds, skips exactly the inaccessible packages, and the second run does not request them again. `dnf install` works for the remaining packages with `repo_gpgcheck=1` and our key, and package `gpgcheck=1` keeps using the vendor key. Exceeding `max_inaccessible` (e.g. wrong password → everything returns 401) fails the job and keeps the old snapshot.
+- A test against the **real vendor repository** on the dev VM passes.
+- The semantic diff of `rebuild` output against `createrepo_c` is clean on Rocky 9, EPEL 9 and openSUSE Leap. The semantic diff of `prune` output against the upstream (minus the pruned packages) is clean.
+- `dnf module` (EL9) and `dnf updateinfo` work on pruned and rebuilt repos.
+- `createrepo` on a 20k-package directory is not slower than `createrepo_c`. Incremental runs are much faster.
+
+## Phase 3 – APT support
+
+**Tasks**
+- Parse deb822; verify `InRelease` (clearsigned) and `Release.gpg`; `by-hash`.
+- `mirror` (and `resign`): suites × components × architectures, optional Sources/Contents/i18n/dep11/debian-installer, dedup across suites. HTTP and rsync transports.
+- `prune`: filter `Packages` stanzas (plus `Sources`/`Contents`), recompress, new `Release` with all hash sections and `Acquire-By-Hash: yes`, sign `InRelease` + `Release.gpg`. Skip list and safeguards are reused from phase 2.
+- `rebuild` and uploads: read `control` from `.deb` (ar + tar + gz/xz/zst); generate `Packages`/`Release`. Filters with `dpkg --compare-versions` semantics (property-tested against dpkg).
+- Keep the previous snapshot's index files in `by-hash/`.
+
+**Exit criteria**
+- Mirror Debian trixie and Ubuntu 24.04 over HTTPS and rsync. `apt update && apt install` works in containers, including during a publication switch (race test).
+- A pruned/re-signed vendor-style fixture and a rebuilt upload repo work with `signed-by=` our key.
+
+## Phase 4 – Daemon, API, scheduler, content server, packaging
+
+**Tasks**
+- `rr-jobs`: DB job queue (one per repo, global limit), workers, cancellation (including killing rsync subprocesses), restart recovery, job logs, retention.
+- Scheduler: per-repo cron expressions, missed-run policy, jitter.
+- Content listener: `public/` with Range/HEAD/ETag, optional directory listing, optional per-publication basic auth / IP allowlist.
+- Admin listener: REST API `/api/v1` (remotes, repos, sync, jobs, snapshots, promotion, skips, keys, uploads), OpenAPI, SSE job logs, `/metrics`, `/healthz`, `/readyz`. In this phase it is protected by service-account tokens only. Full auth follows in phase 5.
+- The CLI uses the API when a daemon is configured.
+- **Packaging (D6)**: systemd unit with sandboxing; `.rpm` (EL 8–10) and `.deb` (Debian 12–13, Ubuntu LTS) with a system user, directories, `Recommends: rsync`; a container image (non-root, volume, includes rsync + openssh-client). Install/upgrade/remove tests in containers for each package. Signed release artefacts.
+
+**Exit criteria**: a scheduled sync runs unattended for one week on the dev VM, installed from our own `.rpm`/`.deb`, with several repos including the vendor repo. The container image runs the same setup. Restarting during a sync corrupts nothing.
+
+## Phase 5 – Authentication and authorisation (D3)
+
+**Tasks**
+- `rr-auth` core: roles (`admin`, `operator`, `viewer`), an RBAC middleware on every API route, server-side sessions, CSRF protection, login rate limiting and lockout backoff, audit log entries for every auth event.
+- **Break-glass `root`**: argon2id password set at `init`; `rustyrepo root reset-password` (local only, needs DB file access); source-network allowlist; no API tokens; short sessions; WARN audit and UI banner on every login; optional webhook.
+- **OIDC**: discovery, Authorization Code + PKCE, ID token validation, claim-to-role mapping, logout, and handling of an IdP that is unreachable at startup (OIDC is then degraded, root still works).
+- **LDAP**: LDAPS/StartTLS, service bind → search → user bind, group-to-role mapping (`memberOf`, or a group search with nested-group support for AD via `LDAP_MATCHING_RULE_IN_CHAIN`), connection pooling, timeouts.
+- **CLI login** for LDAP users (`rustyrepo login` gives a short-lived token). For OIDC, use the device authorization grant if the IdP supports it, otherwise a personal token created in the UI.
+- API tokens: personal (with expiry, re-validated against LDAP, revocable) and service accounts (scoped to a role and optionally to repositories). Tokens are stored hashed.
+- Test stack in `compat/`: Keycloak (OIDC), OpenLDAP (with the `memberOf` overlay, plus a group-search variant), and a Samba AD DC (nested groups via `LDAP_MATCHING_RULE_IN_CHAIN`). Windows AD is tested manually before 1.0 (no CI container exists); Samba AD covers the same LDAP dialect.
+
+**Exit criteria**
+- Login works through OIDC and LDAP against the test stack, and roles are applied correctly.
+- With the IdP and LDAP stopped, only `root` can log in, and it is audited.
+- Root is refused from a disallowed network.
+- An authorisation test matrix (every route × every role) passes.
+- An external security review of the auth code is done before 1.0.
+
+## Phase 6 – Web UI
+
+**Tasks** (askama + htmx, server-rendered):
+- Login page (OIDC button, LDAP form, root link only for allowed networks).
+- Dashboard: repos with last sync status and age, running jobs, disk usage, warnings (newly inaccessible packages, failed syncs).
+- Remotes/repos: CRUD, test connection (including auth), trigger sync. Secrets are write-only.
+- **Skip report** per remote: inaccessible packages, reason, last check, force recheck.
+- Snapshots: list, diff (packages added/removed/updated/skipped), promote.
+- Uploads (drag & drop) and package removal for `rebuild` repos.
+- Jobs: list and filters, live log (SSE), cancel.
+- Signing keys (public key download), service accounts and tokens, audit log.
+
+**Exit criteria**: every daily operation can be done in the UI. Playwright tests for the main flows run in CI against a seeded daemon with the auth test stack.
+
+## Phase 7 – Hardening and release 1.0
+
+**Tasks**
+- Fuzzing of all parsers (XML, deb822, RPM header, ar/tar, rsync output). Tests against hostile upstreams: path traversal, oversized files, decompression bombs, symlinks in rsync trees (the rsync flag set must not follow or create links outside staging).
+- Performance profiling of large repos (EPEL, Ubuntu universe); memory budget tests for streaming.
+- GC dry-run and disk usage reports; scheduled pool integrity checks.
+- Documentation: admin guide, auth setup (OIDC/LDAP examples), vendor-repo/prune guide (including client configuration with our key), migration guide from reposync/createrepo_c/debmirror/rsync scripts, API reference, security notes.
+
+**Exit criteria**: all compat tests pass on all target client distributions. No open critical issues. A signed 1.0 release with all four artefact types is published.
+
+---
+
+## Cross-cutting testing strategy
+
+| Level | What | Where |
+|---|---|---|
+| Unit | parsers, pruning, version compare, filters, pool, signing, RBAC | every crate |
+| Property | rpm/dpkg version compare vs reference tools; parse → prune(∅) → parse is the identity; parse → generate → parse round-trip | `proptest` |
+| Integration | full syncs against fault-injecting HTTP and rsync test servers, including partial access and auth | `tests/` |
+| Compatibility | `dnf` (EL8/9/10, Fedora), `zypper` (Leap), `apt` (Debian 12/13, Ubuntu LTS) in Podman | `compat/`, nightly |
+| Semantic diff | `rebuild` vs `createrepo_c`/`apt-ftparchive`; `prune` vs upstream | `compat/` |
+| Auth | Keycloak + LDAP containers; role × route matrix; break-glass scenarios | `compat/` |
+| Packaging | install/upgrade/remove of `.rpm`/`.deb`; container smoke test | CI |
+| Fuzz | all parsers | nightly |
+| Soak | real upstreams + vendor repo on the dev VM | VM |
+
+## Main risks
+
+| Risk | Mitigation |
+|---|---|
+| Pruned metadata subtly inconsistent (dangling `pkgid` in filelists/other, empty advisories, modules referencing removed artefacts) | Prune all linked files from one shared keep-set; invariant checks before publishing; dnf/apt compat tests |
+| Expired vendor credentials prune the repo to nothing | `max_inaccessible` safeguard; the previous snapshot stays live; alerting |
+| Clients must trust our metadata key instead of the vendor's | Documented client config; public key published per repo; key rotation procedure |
+| rsync edge cases (upstream changes mid-run, symlinks, permissions, hard-to-parse errors) | Two-stage fetch, post-verification against metadata, strict flag set, dedicated test daemon |
+| LDAP/OIDC diversity (AD nested groups, claim formats) | Configurable mapping; test stack covering the actual directory and IdP in use |
+| Auth bugs exposing the admin API | Admin listener on loopback by default; RBAC matrix tests; external review |
+| Metadata incompatibilities with dnf/zypper/apt | Semantic diff and real-client tests from phase 1 on |
+| Large metadata exhausting memory | Streaming everywhere; memory budget test |
+| Licence contamination | `cargo-deny`; rsync/gpg only as external programs |
+
+## Immediate next steps
+
+1. Install the toolchain on the dev VM: rustup (stable, musl targets), `cargo-deny`, `cargo-nextest`, `cargo-deb`, `cargo-generate-rpm`, podman, rsync. Install `createrepo_c`, `dnf`, `dpkg-dev` and `apt-utils` as reference tools.
+2. Start phase 0. Workflow: one branch per phase (`phase-N-…`) created from `main`, squash-merged into `main` at the end of the phase, and kept afterwards.
