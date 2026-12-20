@@ -134,6 +134,16 @@ Crates are created in the phase that first needs them, not all up front.
 - `import` of an existing reposync tree downloads no packages.
 - Throughput is at least on par with `dnf reposync` (HTTP) and plain `rsync` (rsync).
 
+**Status: done.** Results and deviations:
+- Implemented: `rr-rpm` (repomd/primary/.treeinfo parsers, gz/xz/zstd/bz2), `rr-pgp` (detached signature verification with rPGP), `rr-fetch` (HTTP(S) with retries, mirror failover, Range resume, rate limit, basic/bearer auth, client certificates, mirrorlist/metalink; rsync with two-stage fetch, hardlink ingest, staging cleanup; `file://`), `rr-sync` (apply/export, mirror sync, snapshots, atomic publish with retained old metadata, retention, GC, import, verify, locks), CLI commands `apply`, `export`, `remote`, `repo`, `sync`, `snapshot`, `publication`, `publish`, `unpublish`, `gc`, `import`, `verify`, `job`.
+- "No change" is detected by the checksum of `repomd.xml` (+ signature) rather than HTTP conditional requests. That costs a few KB per run and also works for rsync and `file://`.
+- rsync uses `--checksum` for single top-level files (`repomd.xml` may keep its size between updates and defeat rsync's quick check). Bulk transfers use the quick check plus our own verification.
+- Old repositories with SHA-1 checksums: a `checksum_alias` table maps them to pool blobs, so neither re-syncs nor imports download again.
+- `xml:base` locations are rejected (not supported in v1).
+- Added task: `dnf` compatibility test (`tests/compat/dnf.sh`, CI job `compat`) installs a package with `gpgcheck=1` and `repo_gpgcheck=1`.
+- Test fixtures are built with `AutoReq: no`, so `dnf` can install them into an empty root.
+- rustls uses the `ring` provider (builds without cmake for musl). rustls marks it deprecated (no post-quantum key exchange); evaluating `aws-lc-rs` is added to phase 7.
+
 ## Phase 2 – RPM prune, re-sign, rebuild; createrepo replacement
 
 **Tasks**
@@ -214,6 +224,7 @@ Crates are created in the phase that first needs them, not all up front.
 ## Phase 7 – Hardening and release 1.0
 
 **Tasks**
+- Evaluate switching rustls from `ring` to `aws-lc-rs` (post-quantum key exchange) for all targets, including musl.
 - Fuzzing of all parsers (XML, deb822, RPM header, ar/tar, rsync output). Tests against hostile upstreams: path traversal, oversized files, decompression bombs, symlinks in rsync trees (the rsync flag set must not follow or create links outside staging).
 - Performance profiling of large repos (EPEL, Ubuntu universe); memory budget tests for streaming. Use a faster allocator (e.g. mimalloc) in the musl build.
 - GC dry-run and disk usage reports; scheduled pool integrity checks.

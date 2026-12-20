@@ -5,7 +5,7 @@ use rr_core::checksum::MultiHasher;
 use tokio::fs;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::{BlobInfo, BlobListing, BlobSink, BlobStore, Expect, Result, StoreError, validate_id};
+use crate::{BlobInfo, BlobListing, BlobSink, BlobStore, Expect, IngestMode, Result, StoreError, validate_id};
 
 /// Blob store on the local file system.
 #[derive(Debug, Clone)]
@@ -66,7 +66,7 @@ async fn set_readonly(path: &Path) -> Result<()> {
     fs::set_permissions(path, perm).await.map_err(StoreError::io(path))
 }
 
-fn verify(expect: &Expect, hasher: MultiHasher) -> Result<(String, u64)> {
+fn verify(expect: &Expect, hasher: MultiHasher) -> Result<(String, u64, Vec<rr_core::Checksum>)> {
     let (sha256, extra, size) = hasher.finalize();
     if let Some(exp) = expect.size
         && exp != size
@@ -78,15 +78,16 @@ fn verify(expect: &Expect, hasher: MultiHasher) -> Result<(String, u64)> {
             sha256.clone()
         } else {
             extra
-                .into_iter()
+                .iter()
                 .find(|c| c.algo == exp.algo)
+                .cloned()
                 .ok_or_else(|| StoreError::Other(format!("{} was not computed", exp.algo)))?
         };
         if &actual != exp {
             return Err(StoreError::ChecksumMismatch { expected: exp.clone(), actual });
         }
     }
-    Ok((sha256.value, size))
+    Ok((sha256.value, size, extra))
 }
 
 struct LocalSink {
@@ -113,9 +114,9 @@ impl BlobSink for LocalSink {
         self.file.sync_all().await.map_err(StoreError::io(&self.path))?;
         let hasher = self.hasher.clone();
         match verify(expect, hasher) {
-            Ok((sha256, size)) => {
+            Ok((sha256, size, checksums)) => {
                 let existed = self.store.install(&self.path, &sha256).await?;
-                Ok(BlobInfo { sha256, size, existed })
+                Ok(BlobInfo { sha256, size, existed, checksums })
             }
             Err(e) => {
                 let _ = fs::remove_file(&self.path).await;
@@ -167,7 +168,7 @@ impl BlobStore for LocalStore {
         Ok(Box::new(LocalSink { store: self.clone(), path, file, hasher }))
     }
 
-    async fn ingest_file(&self, path: &Path, expect: &Expect) -> Result<BlobInfo> {
+    async fn ingest_file(&self, path: &Path, expect: &Expect, mode: IngestMode) -> Result<BlobInfo> {
         let mut hasher = MultiHasher::new(expect.algos());
         let mut f = fs::File::open(path).await.map_err(StoreError::io(path))?;
         let mut buf = vec![0u8; 256 * 1024];
@@ -178,20 +179,20 @@ impl BlobStore for LocalStore {
             }
             hasher.update(&buf[..n]);
         }
-        let (sha256, size) = verify(expect, hasher)?;
+        let (sha256, size, checksums) = verify(expect, hasher)?;
         let dest = self.blob_path(&sha256);
         if fs::try_exists(&dest).await.map_err(StoreError::io(&dest))? {
-            return Ok(BlobInfo { sha256, size, existed: true });
+            return Ok(BlobInfo { sha256, size, existed: true, checksums });
         }
         let dir = dest.parent().expect("blob path has parent");
         fs::create_dir_all(dir).await.map_err(StoreError::io(dir))?;
         let tmp = self.new_tmp_path()?;
-        // Hardlink first (no copy); fall back to copying across file systems.
-        if fs::hard_link(path, &tmp).await.is_err() {
+        // Hardlink when asked (no copy); fall back to copying across file systems.
+        if mode == IngestMode::Copy || fs::hard_link(path, &tmp).await.is_err() {
             fs::copy(path, &tmp).await.map_err(StoreError::io(&tmp))?;
         }
         let existed = self.install(&tmp, &sha256).await?;
-        Ok(BlobInfo { sha256, size, existed })
+        Ok(BlobInfo { sha256, size, existed, checksums })
     }
 
     async fn exists(&self, sha256: &str) -> Result<bool> {
@@ -330,7 +331,9 @@ mod tests {
         let (d, s) = store();
         let f = d.path().join("staging.rpm");
         std::fs::write(&f, b"package").unwrap();
-        let info = s.ingest_file(&f, &Expect::none()).await.unwrap();
+        let info =
+            s.ingest_file(&f, &Expect::none().with_also(&[ChecksumAlgo::Sha1]), IngestMode::Hardlink).await.unwrap();
+        assert_eq!(info.checksums, vec![Checksum::of(ChecksumAlgo::Sha1, b"package")]);
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -338,7 +341,18 @@ mod tests {
             let b = std::fs::metadata(s.blob_path(&info.sha256)).unwrap();
             assert_eq!(a.ino(), b.ino(), "blob must be a hardlink of the staging file");
         }
-        assert!(s.ingest_file(&f, &Expect::none()).await.unwrap().existed);
+        assert!(s.ingest_file(&f, &Expect::none(), IngestMode::Hardlink).await.unwrap().existed);
+        let g = d.path().join("copy.rpm");
+        std::fs::write(&g, b"copied").unwrap();
+        let info = s.ingest_file(&g, &Expect::none(), IngestMode::Copy).await.unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let a = std::fs::metadata(&g).unwrap();
+            let b = std::fs::metadata(s.blob_path(&info.sha256)).unwrap();
+            assert_ne!(a.ino(), b.ino(), "copy mode must not share the inode");
+            assert!(!a.permissions().readonly());
+        }
     }
 
     #[tokio::test]

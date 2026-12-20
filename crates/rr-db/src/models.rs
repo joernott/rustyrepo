@@ -777,6 +777,65 @@ impl Db {
     }
 }
 
+
+// -------------------------------------------------------- checksum aliases
+
+impl Db {
+    /// Records that the blob `sha256` has checksum `algo:value`.
+    pub async fn add_checksum_aliases(&self, aliases: &[(String, String, String)]) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for chunk in aliases.chunks(500) {
+            let mut qb = sqlx::QueryBuilder::new("INSERT OR REPLACE INTO checksum_alias (algo, value, sha256) ");
+            qb.push_values(chunk, |mut b, (algo, value, sha)| {
+                b.push_bind(algo).push_bind(value).push_bind(sha);
+            });
+            qb.build().execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Looks up the blob for an upstream checksum.
+    pub async fn checksum_alias(&self, algo: &str, value: &str) -> Result<Option<String>> {
+        let r: Option<(String,)> = sqlx::query_as("SELECT sha256 FROM checksum_alias WHERE algo = ? AND value = ?")
+            .bind(algo)
+            .bind(value)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(r.map(|r| r.0))
+    }
+
+    /// Removes aliases pointing to blobs that no longer exist.
+    pub async fn prune_checksum_aliases(&self, removed: &[String]) -> Result<()> {
+        for chunk in removed.chunks(500) {
+            let mut qb = sqlx::QueryBuilder::new("DELETE FROM checksum_alias WHERE sha256 IN (");
+            let mut sep = qb.separated(", ");
+            for s in chunk {
+                sep.push_bind(s);
+            }
+            qb.push(")");
+            qb.build().execute(&self.pool).await?;
+        }
+        Ok(())
+    }
+}
+
+impl Db {
+    /// Marks running jobs of a repository as failed (used when the caller
+    /// holds the repository lock, so they cannot really be running).
+    pub async fn fail_stale_jobs(&self, repository_id: i64) -> Result<u64> {
+        let r = sqlx::query(
+            "UPDATE job SET state = 'failed', error = 'interrupted (process stopped)', finished_at = ?
+             WHERE state = 'running' AND repository_id = ?",
+        )
+        .bind(now())
+        .bind(repository_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(r.rows_affected())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

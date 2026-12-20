@@ -1,10 +1,13 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use anyhow::{Context, Result};
-use clap::{Parser, Subcommand};
+use anyhow::{Context as _, Result, bail};
+use clap::{Args, Parser, Subcommand};
 use rr_core::config::{Config, DEFAULT_CONFIG_PATH};
+use rr_core::logging::JobLogs;
 use rr_core::secrets::MasterKey;
+
+use crate::commands;
 
 #[derive(Parser, Debug)]
 #[command(name = "rustyrepo", version, about = "Mirror, filter, sign and serve RPM and APT repositories")]
@@ -12,6 +15,10 @@ pub struct Cli {
     /// Bootstrap configuration file.
     #[arg(long, short, global = true, env = "RUSTYREPO_CONFIG", default_value = DEFAULT_CONFIG_PATH)]
     pub config: PathBuf,
+
+    /// Print machine-readable JSON instead of tables.
+    #[arg(long, global = true)]
+    pub json: bool,
 
     #[command(subcommand)]
     pub command: Command,
@@ -26,6 +33,52 @@ pub enum Command {
         #[command(subcommand)]
         command: ConfigCommand,
     },
+    /// Create or update remotes and repositories from a TOML file.
+    Apply(ApplyArgs),
+    /// Print the current remotes and repositories as TOML (secrets redacted).
+    Export,
+    /// Show or delete remotes.
+    Remote {
+        #[command(subcommand)]
+        command: RemoteCommand,
+    },
+    /// Show or delete repositories.
+    Repo {
+        #[command(subcommand)]
+        command: RepoCommand,
+    },
+    /// Synchronise repositories from their upstreams.
+    Sync(SyncArgs),
+    /// List, show or delete snapshots.
+    Snapshot {
+        #[command(subcommand)]
+        command: SnapshotCommand,
+    },
+    /// List publications.
+    Publication {
+        #[command(subcommand)]
+        command: PublicationCommand,
+    },
+    /// Publish (promote) a snapshot at a publication path.
+    Publish {
+        /// Publication path, e.g. `rocky/9/BaseOS/x86_64/prod`.
+        path: String,
+        /// Snapshot id, or another publication path whose snapshot is promoted.
+        source: String,
+    },
+    /// Remove a publication.
+    Unpublish { path: String },
+    /// Remove unused trees, blobs, temp files and old jobs.
+    Gc(GcArgs),
+    /// Add the files of an existing tree (reposync/rsync mirror) to the pool.
+    Import(ImportArgs),
+    /// Re-hash every blob in the pool.
+    Verify,
+    /// Show jobs and their logs.
+    Job {
+        #[command(subcommand)]
+        command: JobCommand,
+    },
     /// Print version information.
     Version,
 }
@@ -36,34 +89,148 @@ pub enum ConfigCommand {
     Check,
 }
 
+#[derive(Args, Debug)]
+pub struct ApplyArgs {
+    /// TOML file with [[remote]] and [[repository]] tables.
+    #[arg(short, long)]
+    pub file: PathBuf,
+    /// Only show what would change.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RemoteCommand {
+    List,
+    Show {
+        name: String,
+    },
+    Delete {
+        name: String,
+    },
+    /// List packages that are skipped because upstream refuses them.
+    Skips {
+        name: String,
+    },
+    /// Ask upstream again for all skipped packages at the next sync.
+    Recheck {
+        name: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RepoCommand {
+    List,
+    Show { name: String },
+    Delete { name: String },
+}
+
+#[derive(Args, Debug)]
+pub struct SyncArgs {
+    /// Repositories to sync.
+    pub repos: Vec<String>,
+    /// Sync all repositories that have a remote.
+    #[arg(long, conflicts_with = "repos")]
+    pub all: bool,
+    /// Build a new snapshot even if upstream did not change.
+    #[arg(long)]
+    pub force: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SnapshotCommand {
+    List {
+        repo: String,
+    },
+    Show {
+        id: i64,
+        /// List the files.
+        #[arg(long)]
+        files: bool,
+    },
+    Delete {
+        id: i64,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PublicationCommand {
+    List,
+}
+
+#[derive(Args, Debug)]
+pub struct GcArgs {
+    /// Only report what would be removed.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Keep unreferenced data younger than this (e.g. `1h`, `0s`).
+    #[arg(long, default_value = "1h")]
+    pub grace: String,
+}
+
+#[derive(Args, Debug)]
+pub struct ImportArgs {
+    pub dir: PathBuf,
+    /// Hardlink instead of copying. The imported files become read-only,
+    /// because they share their inode with the pool.
+    #[arg(long)]
+    pub link: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum JobCommand {
+    List {
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: i64,
+    },
+    Show {
+        id: i64,
+    },
+    Log {
+        id: i64,
+    },
+}
+
 pub fn load_config(path: &std::path::Path) -> Result<Config> {
     if path.exists() {
         Ok(Config::load(path)?)
     } else if path == std::path::Path::new(DEFAULT_CONFIG_PATH) {
         Ok(Config::default())
     } else {
-        anyhow::bail!("configuration file {} does not exist", path.display())
+        bail!("configuration file {} does not exist", path.display())
     }
 }
 
 pub async fn run(cli: Cli) -> Result<ExitCode> {
     let config = load_config(&cli.config)?;
-    rr_core::logging::init(config.log.format, &config.log.level, None);
+    let job_logs = JobLogs::new(&config.paths().job_logs);
+    let uses_jobs = matches!(cli.command, Command::Sync(_));
+    rr_core::logging::init(config.log.format, &config.log.level, uses_jobs.then_some(&job_logs));
+    let out = commands::Output { json: cli.json };
     match cli.command {
         Command::Version => {
             println!("rustyrepo {}", env!("CARGO_PKG_VERSION"));
+            Ok(ExitCode::SUCCESS)
         }
         Command::Config { command: ConfigCommand::Check } => {
-            print!("{}", toml_string(&config)?);
+            print!("{}", toml::to_string_pretty(&config)?);
             eprintln!("configuration OK");
+            Ok(ExitCode::SUCCESS)
         }
-        Command::Init => init(&config).await?,
+        Command::Init => {
+            init(&config).await?;
+            Ok(ExitCode::SUCCESS)
+        }
+        cmd => {
+            if !config.database_path().exists() {
+                bail!("{} does not exist; run `rustyrepo init` first", config.database_path().display());
+            }
+            let ctx = rr_sync::Context::open(config).await?;
+            commands::dispatch(&ctx, cmd, &out, &job_logs).await
+        }
     }
-    Ok(ExitCode::SUCCESS)
-}
-
-fn toml_string(c: &Config) -> Result<String> {
-    Ok(toml::to_string_pretty(c)?)
 }
 
 async fn init(config: &Config) -> Result<()> {
