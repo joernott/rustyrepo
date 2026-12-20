@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<updates>
+  <update from="test-vendor@example.invalid" status="final" type="bugfix" version="1">
+    <id>TEST-2026:0001</id>
+    <title>hello bug fix</title>
+    <issued date="2026-01-01 00:00:00"/>
+    <description>Fixes greeting.</description>
+    <pkglist>
+      <collection short="test">
+        <name>Test</name>
+        <package name="hello" version="1.1" release="1" epoch="0" arch="noarch" src="hello-1.1-1.src.rpm">
+          <filename>hello-1.1-1.noarch.rpm</filename>
+        </package>
+      </collection>
+    </pkglist>
+  </update>
+  <update from="test-vendor@example.invalid" status="final" type="security" version="1">
+    <id>TEST-2026:0002</id>
+    <title>secret-tool security update</title>
+    <issued date="2026-01-02 00:00:00"/>
+    <description>Only for licensed customers.</description>
+    <pkglist>
+      <collection short="test">
+        <name>Test</name>
+        <package name="secret-tool" version="3.0" release="1" epoch="0" arch="x86_64" src="secret-tool-3.0-1.src.rpm">
+          <filename>secret-tool-3.0-1.x86_64.rpm</filename>
+        </package>
+      </collection>
+    </pkglist>
+  </update>
+</updates>

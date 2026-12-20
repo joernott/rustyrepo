@@ -1,0 +1,20 @@
+[package]
+name = "rustyrepo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+rr-core = { version = "0.1.0", path = "../rr-core" }
+rr-db = { version = "0.1.0", path = "../rr-db" }
+rr-store = { version = "0.1.0", path = "../rr-store" }
+tokio = { version = "1.55.0", features = ["full"] }
+toml = "1.2.3"
+tracing = "0.1.45"
+
+[lints]
+workspace = true
