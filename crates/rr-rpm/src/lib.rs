@@ -1,0 +1,37 @@
+//! rpm-md (yum/dnf/zypper repository metadata) support.
+
+pub mod compress;
+pub mod primary;
+pub mod repomd;
+pub mod treeinfo;
+mod xml;
+
+pub use repomd::{RepoMd, RepoMdData};
+
+#[derive(Debug, thiserror::Error)]
+pub enum RpmError {
+    #[error("XML error: {0}")]
+    Xml(String),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("invalid metadata: {0}")]
+    Invalid(String),
+    #[error(transparent)]
+    Checksum(#[from] rr_core::checksum::ChecksumError),
+    #[error(transparent)]
+    Path(#[from] rr_core::relpath::RelPathError),
+}
+
+impl From<quick_xml::Error> for RpmError {
+    fn from(e: quick_xml::Error) -> Self {
+        Self::Xml(e.to_string())
+    }
+}
+
+impl From<quick_xml::events::attributes::AttrError> for RpmError {
+    fn from(e: quick_xml::events::attributes::AttrError) -> Self {
+        Self::Xml(e.to_string())
+    }
+}
+
+pub type Result<T, E = RpmError> = std::result::Result<T, E>;

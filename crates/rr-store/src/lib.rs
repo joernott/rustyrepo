@@ -55,6 +55,8 @@ impl StoreError {
 pub struct Expect {
     pub size: Option<u64>,
     pub checksum: Option<Checksum>,
+    /// Further checksums to compute (returned in [`BlobInfo::checksums`]).
+    pub also: Vec<ChecksumAlgo>,
 }
 
 impl Expect {
@@ -62,13 +64,18 @@ impl Expect {
         Self::default()
     }
     pub fn checksum(c: Checksum) -> Self {
-        Self { size: None, checksum: Some(c) }
+        Self { checksum: Some(c), ..Self::default() }
     }
     pub fn new(size: Option<u64>, checksum: Option<Checksum>) -> Self {
-        Self { size, checksum }
+        Self { size, checksum, also: Vec::new() }
+    }
+    /// Also computes these checksums.
+    pub fn with_also(mut self, algos: &[ChecksumAlgo]) -> Self {
+        self.also.extend_from_slice(algos);
+        self
     }
     fn algos(&self) -> Vec<ChecksumAlgo> {
-        self.checksum.iter().map(|c| c.algo).collect()
+        self.checksum.iter().map(|c| c.algo).chain(self.also.iter().copied()).collect()
     }
 }
 
@@ -79,6 +86,18 @@ pub struct BlobInfo {
     pub size: u64,
     /// Whether the blob already existed in the store.
     pub existed: bool,
+    /// Checksums other than SHA-256 computed while storing.
+    pub checksums: Vec<Checksum>,
+}
+
+/// How [`BlobStore::ingest_file`] adds a local file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IngestMode {
+    /// Hardlink (no data copy). The file becomes read-only, because it then
+    /// shares its inode with the pool blob.
+    Hardlink,
+    /// Copy the data.
+    Copy,
 }
 
 /// Streaming writer for a new blob.
@@ -101,9 +120,10 @@ pub trait BlobStore: Send + Sync {
     /// created with the same key continues where a suspended one stopped.
     async fn writer(&self, expect: &Expect, resume_key: Option<&str>) -> Result<Box<dyn BlobSink>>;
 
-    /// Hashes a local file and adds it to the store, hardlinking when possible
-    /// (no data copy for rsync staging trees on the same file system).
-    async fn ingest_file(&self, path: &Path, expect: &Expect) -> Result<BlobInfo>;
+    /// Hashes a local file and adds it to the store. With
+    /// [`IngestMode::Hardlink`] no data is copied (rsync staging trees on the
+    /// same file system); it falls back to copying across file systems.
+    async fn ingest_file(&self, path: &Path, expect: &Expect, mode: IngestMode) -> Result<BlobInfo>;
 
     async fn exists(&self, sha256: &str) -> Result<bool>;
     async fn size(&self, sha256: &str) -> Result<Option<u64>>;

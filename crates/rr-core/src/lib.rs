@@ -4,6 +4,7 @@
 pub mod checksum;
 pub mod config;
 pub mod logging;
+pub mod model;
 pub mod relpath;
 pub mod secrets;
 pub mod time;

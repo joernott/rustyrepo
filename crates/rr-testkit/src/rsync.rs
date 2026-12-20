@@ -36,19 +36,35 @@ impl RsyncDaemon {
         }
         let conf_path = dir.path().join("rsyncd.conf");
         std::fs::write(&conf_path, conf)?;
-        let child = Command::new("rsync")
+        let errlog = std::fs::File::create(dir.path().join("stderr"))?;
+        let mut child = Command::new("rsync")
             .arg("--daemon")
             .arg("--no-detach")
             .arg(format!("--config={}", conf_path.display()))
             .arg(format!("--port={port}"))
             .arg("--address=127.0.0.1")
+            // A socket on stdin would make rsync run in inetd mode.
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(errlog)
             .spawn()?;
         let deadline = Instant::now() + Duration::from_secs(10);
-        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
-            if Instant::now() > deadline {
-                return Err(std::io::Error::other("rsync daemon did not start"));
+        let mut tries = 0;
+        let mut last_err;
+        loop {
+            tries += 1;
+            match std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(1)) {
+                Ok(_) => break,
+                Err(e) => last_err = Some(e),
+            }
+            let exited = child.try_wait()?;
+            if Instant::now() > deadline || exited.is_some() {
+                let _ = child.kill();
+                let err = std::fs::read_to_string(dir.path().join("stderr")).unwrap_or_default();
+                let log = std::fs::read_to_string(dir.path().join("rsyncd.log")).unwrap_or_default();
+                return Err(std::io::Error::other(format!(
+                    "rsync daemon did not start (tries {tries}, exit {exited:?}, connect {last_err:?}): {err} {log}"
+                )));
             }
             std::thread::sleep(Duration::from_millis(50));
         }

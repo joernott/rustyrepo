@@ -1,0 +1,23 @@
+[package]
+name = "rr-rpm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+bzip2 = "0.6.1"
+flate2 = "1.1.11"
+liblzma = "0.4.9"
+quick-xml = "0.43.0"
+rr-core = { version = "0.1.0", path = "../rr-core" }
+serde = { version = "1.0.230", features = ["derive"] }
+thiserror = "2.0.21"
+zstd = "0.14.5"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+rr-testkit = { path = "../rr-testkit" }

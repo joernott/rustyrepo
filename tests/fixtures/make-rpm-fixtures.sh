@@ -38,6 +38,7 @@ Version: $version
 Release: $release
 Summary: $summary
 License: BSD-3-Clause
+AutoReq: no
 URL: https://example.invalid/$name
 ${requires:+Requires: $requires}
 %description
@@ -68,7 +69,6 @@ make_repo() { # dir compression pkgs...
   local dir=$1 comp=$2; shift 2
   rm -rf "$dir"; mkdir -p "$dir/Packages"
   cp "$@" "$dir/Packages/"
-  sign "$dir"/Packages/*.rpm
   createrepo_c --quiet --no-database --compress-type "$comp" --general-compress-type "$comp" --revision 1 --set-timestamp-to-revision \
     --groupfile "$FIX/rpm/comps.xml" "$dir"
   cp "$FIX/rpm/updateinfo-$(basename "$dir").xml" "$WORK/updateinfo.xml"
@@ -84,6 +84,9 @@ P_WORLD=$(build world 2.0 1 noarch "" "The world")
 P_SECRET=$(build secret-tool 3.0 1 x86_64 "" "Licensed tool")
 P_SECRET31=$(build secret-tool 3.1 1 x86_64 "" "Licensed tool")
 P_FOO=$(build foo 1.0 1 aarch64 "" "Foo for ARM")
+
+# Sign every package once, so both repo generations share identical files.
+sign "$P_HELLO10" "$P_HELLO11" "$P_HELLO12" "$P_WORLD" "$P_SECRET" "$P_SECRET31" "$P_FOO"
 
 make_repo rpm/v1 gz "$P_HELLO10" "$P_HELLO11" "$P_WORLD" "$P_SECRET" "$P_FOO"
 make_repo rpm/v2 xz "$P_HELLO10" "$P_HELLO11" "$P_HELLO12" "$P_WORLD" "$P_SECRET" "$P_SECRET31" "$P_FOO"

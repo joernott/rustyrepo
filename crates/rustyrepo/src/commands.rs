@@ -1,0 +1,443 @@
+//! Implementations of the CLI commands.
+
+use std::process::ExitCode;
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use rr_core::logging::JobLogs;
+use rr_core::model::ApplyFile;
+use rr_core::time::to_rfc3339;
+use rr_db::{JobFilter, JobState};
+use rr_sync::Context;
+use rr_sync::report::human_bytes;
+use rr_sync::run::{SyncOptions, sync_repository};
+use serde::Serialize;
+
+use crate::cli::*;
+
+pub struct Output {
+    pub json: bool,
+}
+
+impl Output {
+    fn print<T: Serialize>(&self, value: &T, table: impl FnOnce()) {
+        if self.json {
+            println!("{}", serde_json::to_string_pretty(value).unwrap_or_default());
+        } else {
+            table();
+        }
+    }
+}
+
+/// Prints rows as an aligned table.
+pub fn table(headers: &[&str], rows: Vec<Vec<String>>) {
+    let mut w: Vec<usize> = headers.iter().map(|h| h.len()).collect();
+    for r in &rows {
+        for (i, c) in r.iter().enumerate() {
+            w[i] = w[i].max(c.chars().count());
+        }
+    }
+    let line = |cells: Vec<String>| {
+        let s: Vec<String> = cells.iter().enumerate().map(|(i, c)| format!("{c:<width$}", width = w[i])).collect();
+        println!("{}", s.join("  ").trim_end());
+    };
+    line(headers.iter().map(|s| s.to_string()).collect());
+    for r in rows {
+        line(r);
+    }
+}
+
+pub async fn dispatch(ctx: &Context, cmd: Command, out: &Output, logs: &JobLogs) -> Result<ExitCode> {
+    match cmd {
+        Command::Apply(a) => apply(ctx, a, out).await?,
+        Command::Export => {
+            let f = rr_sync::apply::export(ctx).await?;
+            print!("{}", toml::to_string_pretty(&f)?);
+        }
+        Command::Remote { command } => remote(ctx, command, out).await?,
+        Command::Repo { command } => repo(ctx, command, out).await?,
+        Command::Sync(a) => return sync(ctx, a, out, logs).await,
+        Command::Snapshot { command } => snapshot(ctx, command, out).await?,
+        Command::Publication { command: PublicationCommand::List } => publications(ctx, out).await?,
+        Command::Publish { path, source } => publish(ctx, &path, &source).await?,
+        Command::Unpublish { path } => {
+            rr_sync::publish::unpublish(ctx, &path).await?;
+            ctx.db.audit("cli", "unpublish", Some(&path), Some("cli"), &serde_json::json!({})).await?;
+            println!("unpublished {path}");
+        }
+        Command::Gc(a) => {
+            let grace = rr_core::time::parse_duration(&a.grace).ok_or_else(|| anyhow!("invalid --grace"))?;
+            let r = rr_sync::maint::gc(ctx, grace, a.dry_run).await?;
+            out.print(&r, || {
+                let verb = if a.dry_run { "would remove" } else { "removed" };
+                println!(
+                    "{verb} {} trees, {} of {} blobs ({}), {} temp files; purged {} jobs",
+                    r.trees_removed,
+                    r.blobs.removed,
+                    r.blobs.total,
+                    human_bytes(r.blobs.bytes_removed),
+                    r.tmp_files_removed,
+                    r.jobs_purged
+                );
+            });
+        }
+        Command::Import(a) => {
+            let mode = if a.link { rr_store::IngestMode::Hardlink } else { rr_store::IngestMode::Copy };
+            let r = rr_sync::maint::import_tree(ctx, &a.dir, mode).await?;
+            out.print(&r, || {
+                println!("imported {} files ({}), {} new in the pool", r.files, human_bytes(r.bytes), r.new_blobs)
+            });
+        }
+        Command::Verify => {
+            let r = rr_sync::maint::verify_pool(ctx).await?;
+            out.print(&r, || {
+                println!("checked {} blobs ({}), {} corrupt", r.checked, human_bytes(r.bytes), r.corrupt.len());
+                for c in &r.corrupt {
+                    println!("  corrupt: {c}");
+                }
+            });
+            if !r.corrupt.is_empty() {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        Command::Job { command } => job(ctx, command, out, logs).await?,
+        Command::Init | Command::Config { .. } | Command::Version => unreachable!("handled earlier"),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn apply(ctx: &Context, a: ApplyArgs, out: &Output) -> Result<()> {
+    let text = std::fs::read_to_string(&a.file).with_context(|| format!("reading {}", a.file.display()))?;
+    let file = ApplyFile::parse(&text).map_err(|e| anyhow!("{}: {e}", a.file.display()))?;
+    let r = rr_sync::apply::apply(ctx, &file, a.dry_run).await?;
+    out.print(&r, || {
+        for c in &r.changes {
+            println!("{:<10} {:<11} {}", format!("{:?}", c.action).to_lowercase(), c.kind, c.name);
+        }
+        let prefix = if a.dry_run { "dry run: " } else { "" };
+        println!("{prefix}{} changes", r.changed());
+    });
+    Ok(())
+}
+
+async fn remote(ctx: &Context, cmd: RemoteCommand, out: &Output) -> Result<()> {
+    match cmd {
+        RemoteCommand::List => {
+            let mut specs = Vec::new();
+            for r in ctx.db.remotes().await? {
+                let (_, s) = ctx.remote_spec(&r.name).await?;
+                specs.push(s.redacted());
+            }
+            out.print(&specs, || {
+                table(
+                    &["NAME", "TYPE", "URL", "AUTH", "SIGNED"],
+                    specs
+                        .iter()
+                        .map(|s| {
+                            vec![
+                                s.name.clone(),
+                                s.format.as_str().into(),
+                                rr_fetch::redact_url(&s.url),
+                                s.auth.as_ref().map(|_| "yes").unwrap_or("-").into(),
+                                if s.gpg_keys.is_empty() { "-".into() } else { "verified".into() },
+                            ]
+                        })
+                        .collect(),
+                )
+            });
+        }
+        RemoteCommand::Show { name } => {
+            let (_, s) = ctx.remote_spec(&name).await?;
+            let s = s.redacted();
+            out.print(&s, || print!("{}", toml::to_string_pretty(&s).unwrap_or_default()));
+            let skips = ctx.db.skip_entries(ctx.db.remote(&name).await?.id).await?;
+            if !out.json && !skips.is_empty() {
+                println!("\n{} inaccessible packages are skipped (see `rustyrepo remote skips {name}`)", skips.len());
+            }
+        }
+        RemoteCommand::Skips { name } => {
+            let skips = ctx.db.skip_entries(ctx.db.remote(&name).await?.id).await?;
+            out.print(&skips, || {
+                table(
+                    &["PATH", "REASON", "FIRST SEEN", "LAST CHECKED"],
+                    skips
+                        .iter()
+                        .map(|s| {
+                            vec![
+                                s.path.clone(),
+                                match s.status {
+                                    Some(c) => format!("HTTP {c} {}", s.reason),
+                                    None => s.reason.clone(),
+                                },
+                                to_rfc3339(s.first_seen),
+                                to_rfc3339(s.last_checked),
+                            ]
+                        })
+                        .collect(),
+                )
+            });
+        }
+        RemoteCommand::Recheck { name } => {
+            let n = ctx.db.expire_skips(ctx.db.remote(&name).await?.id).await?;
+            println!("{n} skipped packages will be requested again at the next sync of {name}");
+        }
+        RemoteCommand::Delete { name } => {
+            ctx.db.delete_remote(&name).await?;
+            ctx.db.audit("cli", "remote.delete", Some(&name), Some("cli"), &serde_json::json!({})).await?;
+            println!("deleted remote {name}");
+        }
+    }
+    Ok(())
+}
+
+async fn repo(ctx: &Context, cmd: RepoCommand, out: &Output) -> Result<()> {
+    match cmd {
+        RepoCommand::List => {
+            let mut rows = Vec::new();
+            let mut json = Vec::new();
+            for r in ctx.db.repositories().await? {
+                let latest = ctx.db.latest_snapshot(r.id).await?;
+                let last_job = ctx
+                    .db
+                    .jobs(&JobFilter { repository_id: Some(r.id), limit: Some(1), ..Default::default() })
+                    .await?
+                    .into_iter()
+                    .next();
+                rows.push(vec![
+                    r.name.clone(),
+                    r.format.clone(),
+                    r.strategy.clone(),
+                    latest.as_ref().map(|s| format!("#{}", s.id)).unwrap_or("-".into()),
+                    latest.as_ref().map(|s| s.file_count.to_string()).unwrap_or("-".into()),
+                    latest.as_ref().map(|s| human_bytes(s.total_size as u64)).unwrap_or("-".into()),
+                    last_job
+                        .as_ref()
+                        .map(|j| format!("{} {}", j.state.as_str(), to_rfc3339(j.finished_at.unwrap_or(j.created_at))))
+                        .unwrap_or("-".into()),
+                ]);
+                json.push(serde_json::json!({"repository": r, "latest_snapshot": latest, "last_job": last_job}));
+            }
+            out.print(&json, || table(&["NAME", "TYPE", "STRATEGY", "SNAPSHOT", "FILES", "SIZE", "LAST SYNC"], rows));
+        }
+        RepoCommand::Show { name } => {
+            let (row, spec) = ctx.repository_spec(&name).await?;
+            let pubs = ctx.db.publications(Some(row.id)).await?;
+            out.print(&serde_json::json!({"spec": spec, "publications": pubs}), || {
+                print!("{}", toml::to_string_pretty(&spec).unwrap_or_default());
+                println!();
+                for p in &pubs {
+                    println!(
+                        "publication {:<40} snapshot {}",
+                        p.path,
+                        p.snapshot_id.map(|s| format!("#{s}")).unwrap_or("-".into())
+                    );
+                }
+            });
+        }
+        RepoCommand::Delete { name } => {
+            let row = ctx.db.repository(&name).await?;
+            for p in ctx.db.publications(Some(row.id)).await? {
+                rr_sync::publish::unpublish(ctx, &p.path).await?;
+            }
+            ctx.db.delete_repository(&name).await?;
+            ctx.db.audit("cli", "repository.delete", Some(&name), Some("cli"), &serde_json::json!({})).await?;
+            println!("deleted repository {name} (run `rustyrepo gc` to free space)");
+        }
+    }
+    Ok(())
+}
+
+async fn sync(ctx: &Context, a: SyncArgs, out: &Output, logs: &JobLogs) -> Result<ExitCode> {
+    let names: Vec<String> = if a.all {
+        let mut v = Vec::new();
+        for r in ctx.db.repositories().await? {
+            if rr_sync::context::repo_spec(&r).map(|s| !s.remotes.is_empty()).unwrap_or(false) {
+                v.push(r.name);
+            }
+        }
+        v
+    } else {
+        a.repos.clone()
+    };
+    if names.is_empty() {
+        bail!("name at least one repository, or use --all");
+    }
+    let mut failed = 0;
+    let mut reports = Vec::new();
+    for name in names {
+        let row = ctx.db.repository(&name).await?;
+        // A crashed earlier run may have left its job "running".
+        if let Ok(l) = rr_sync::lock::repository(&ctx.paths.root, &name) {
+            ctx.db.fail_stale_jobs(row.id).await?;
+            drop(l);
+        }
+        let job = ctx.db.create_job("sync", Some(row.id), "cli", &serde_json::json!({"force": a.force})).await?;
+        if !ctx.db.start_job(job).await? {
+            ctx.db.finish_job(job, JobState::Cancelled, &serde_json::json!({}), Some("already running")).await?;
+            eprintln!("{name}: a sync is already running");
+            failed += 1;
+            continue;
+        }
+        let res = sync_repository(ctx, &name, &SyncOptions { force: a.force, job_id: Some(job) }).await;
+        match res {
+            Ok(r) => {
+                let state = if r.warnings.is_empty() { JobState::Succeeded } else { JobState::Warning };
+                ctx.db.finish_job(job, state, &serde_json::to_value(&r)?, None).await?;
+                if !out.json {
+                    println!("{}", r.summary_line());
+                    for w in &r.warnings {
+                        println!("  warning: {w}");
+                    }
+                }
+                reports.push(serde_json::to_value(&r)?);
+            }
+            Err(e) => {
+                tracing::error!(job_id = job, "sync of {name} failed: {e}");
+                logs.append(job, &format!("ERROR sync failed: {e}"));
+                ctx.db.finish_job(job, JobState::Failed, &serde_json::json!({}), Some(&e.to_string())).await?;
+                eprintln!("{name}: sync failed: {e}");
+                reports.push(serde_json::json!({"repository": name, "error": e.to_string()}));
+                failed += 1;
+            }
+        }
+        logs.close(job);
+    }
+    if out.json {
+        println!("{}", serde_json::to_string_pretty(&reports)?);
+    }
+    Ok(if failed > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+}
+
+async fn snapshot(ctx: &Context, cmd: SnapshotCommand, out: &Output) -> Result<()> {
+    match cmd {
+        SnapshotCommand::List { repo } => {
+            let row = ctx.db.repository(&repo).await?;
+            let snaps = ctx.db.snapshots(row.id).await?;
+            let pubs = ctx.db.publications(Some(row.id)).await?;
+            out.print(&snaps, || {
+                table(
+                    &["ID", "CREATED", "FILES", "SIZE", "PUBLISHED AT"],
+                    snaps
+                        .iter()
+                        .map(|s| {
+                            let at: Vec<&str> =
+                                pubs.iter().filter(|p| p.snapshot_id == Some(s.id)).map(|p| p.path.as_str()).collect();
+                            vec![
+                                format!("#{}", s.id),
+                                to_rfc3339(s.created_at),
+                                s.file_count.to_string(),
+                                human_bytes(s.total_size as u64),
+                                at.join(", "),
+                            ]
+                        })
+                        .collect(),
+                )
+            });
+        }
+        SnapshotCommand::Show { id, files } => {
+            let s = ctx.db.snapshot(id).await?;
+            let entries = if files { ctx.db.snapshot_entries(id).await? } else { Vec::new() };
+            out.print(&serde_json::json!({"snapshot": s, "files": entries}), || {
+                println!("snapshot #{} created {}", s.id, to_rfc3339(s.created_at));
+                println!("files {} size {}", s.file_count, human_bytes(s.total_size as u64));
+                println!("{}", serde_json::to_string_pretty(&s.summary).unwrap_or_default());
+                for e in &entries {
+                    println!("{} {:>10} {} {}", e.kind.chars().next().unwrap_or('?'), e.size, &e.sha256[..12], e.path);
+                }
+            });
+        }
+        SnapshotCommand::Delete { id } => {
+            ctx.db.delete_snapshot(id).await?;
+            println!("deleted snapshot #{id} (run `rustyrepo gc` to free space)");
+        }
+    }
+    Ok(())
+}
+
+async fn publications(ctx: &Context, out: &Output) -> Result<()> {
+    let pubs = ctx.db.publications(None).await?;
+    let repos: std::collections::HashMap<i64, String> =
+        ctx.db.repositories().await?.into_iter().map(|r| (r.id, r.name)).collect();
+    out.print(&pubs, || {
+        table(
+            &["PATH", "REPOSITORY", "FOLLOWS", "SNAPSHOT", "PUBLISHED"],
+            pubs.iter()
+                .map(|p| {
+                    vec![
+                        p.path.clone(),
+                        repos.get(&p.repository_id).cloned().unwrap_or_default(),
+                        if p.follow_latest { "latest".into() } else { "-".into() },
+                        p.snapshot_id.map(|s| format!("#{s}")).unwrap_or("-".into()),
+                        p.published_at.map(to_rfc3339).unwrap_or("-".into()),
+                    ]
+                })
+                .collect(),
+        )
+    });
+    Ok(())
+}
+
+async fn publish(ctx: &Context, path: &str, source: &str) -> Result<()> {
+    let target = ctx.db.publication(path).await?;
+    let snapshot = match source.trim_start_matches('#').parse::<i64>() {
+        Ok(id) => id,
+        Err(_) => ctx
+            .db
+            .publication(source)
+            .await?
+            .snapshot_id
+            .ok_or_else(|| anyhow!("publication {source} has no snapshot yet"))?,
+    };
+    let _lock = rr_sync::lock::data_shared(&ctx.paths.root)?;
+    rr_sync::publish::publish(ctx, &target, snapshot).await?;
+    ctx.db.audit("cli", "publish", Some(path), Some("cli"), &serde_json::json!({"snapshot": snapshot})).await?;
+    println!("published snapshot #{snapshot} at {path}");
+    Ok(())
+}
+
+async fn job(ctx: &Context, cmd: JobCommand, out: &Output, logs: &JobLogs) -> Result<()> {
+    match cmd {
+        JobCommand::List { repo, limit } => {
+            let repository_id = match repo {
+                Some(r) => Some(ctx.db.repository(&r).await?.id),
+                None => None,
+            };
+            let jobs = ctx.db.jobs(&JobFilter { repository_id, limit: Some(limit), ..Default::default() }).await?;
+            let names: std::collections::HashMap<i64, String> =
+                ctx.db.repositories().await?.into_iter().map(|r| (r.id, r.name)).collect();
+            out.print(&jobs, || {
+                table(
+                    &["ID", "KIND", "REPOSITORY", "STATE", "STARTED", "DURATION", "ERROR"],
+                    jobs.iter()
+                        .map(|j| {
+                            vec![
+                                j.id.to_string(),
+                                j.kind.clone(),
+                                j.repository_id.and_then(|r| names.get(&r).cloned()).unwrap_or("-".into()),
+                                j.state.as_str().into(),
+                                j.started_at.map(to_rfc3339).unwrap_or("-".into()),
+                                match (j.started_at, j.finished_at) {
+                                    (Some(s), Some(f)) => format!("{}s", f - s),
+                                    _ => "-".into(),
+                                },
+                                j.error.clone().unwrap_or_default(),
+                            ]
+                        })
+                        .collect(),
+                )
+            });
+        }
+        JobCommand::Show { id } => {
+            let j = ctx.db.job(id).await?;
+            out.print(&j, || println!("{}", serde_json::to_string_pretty(&j).unwrap_or_default()));
+        }
+        JobCommand::Log { id } => {
+            ctx.db.job(id).await?;
+            let p = logs.path(id);
+            match std::fs::read_to_string(&p) {
+                Ok(t) => print!("{t}"),
+                Err(_) => println!("(no log for job {id})"),
+            }
+        }
+    }
+    Ok(())
+}
