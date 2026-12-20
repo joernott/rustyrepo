@@ -101,7 +101,9 @@ pub async fn dispatch(ctx: &Context, cmd: Command, out: &Output, logs: &JobLogs)
             }
         }
         Command::Job { command } => job(ctx, command, out, logs).await?,
-        Command::Init | Command::Config { .. } | Command::Version => unreachable!("handled earlier"),
+        Command::Init | Command::Config { .. } | Command::Version | Command::Createrepo(_) => {
+            unreachable!("handled earlier")
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -520,4 +522,43 @@ async fn job(ctx: &Context, cmd: JobCommand, out: &Output, logs: &JobLogs) -> Re
         }
     }
     Ok(())
+}
+
+pub async fn createrepo(a: CreaterepoArgs, out: &Output) -> Result<ExitCode> {
+    use rr_rpm::compress::Compression;
+    let compression = match a.compress_type.as_str() {
+        "gz" | "gzip" => Compression::Gz,
+        "xz" => Compression::Xz,
+        "zstd" | "zst" => Compression::Zstd,
+        "bz2" | "bzip2" => Compression::Bz2,
+        other => bail!("unknown compression {other:?} (gz, xz, zstd, bz2)"),
+    };
+    let mut opts = rr_rpm::createrepo::Options {
+        compression,
+        update: a.update,
+        keep_extra: a.keep_all_metadata,
+        groupfile: a.groupfile,
+        revision: a.revision,
+        ..Default::default()
+    };
+    if let Some(w) = a.workers {
+        opts.workers = w;
+    }
+    let dir = a.dir.clone();
+    let started = std::time::Instant::now();
+    let s = tokio::task::spawn_blocking(move || rr_rpm::createrepo::createrepo(&dir, &opts)).await??;
+    out.print(&s, || {
+        println!(
+            "{}: {} packages ({} read, {} reused) in {:.1}s",
+            a.dir.display(),
+            s.packages,
+            s.parsed,
+            s.reused,
+            started.elapsed().as_secs_f64()
+        );
+        for e in &s.errors {
+            println!("  skipped: {e}");
+        }
+    });
+    Ok(if s.errors.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }

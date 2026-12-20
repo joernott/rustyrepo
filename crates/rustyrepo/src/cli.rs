@@ -84,6 +84,9 @@ pub enum Command {
         #[command(subcommand)]
         command: JobCommand,
     },
+    /// Generate rpm-md metadata for a directory of packages (offline,
+    /// like createrepo_c).
+    Createrepo(CreaterepoArgs),
     /// Print version information.
     Version,
 }
@@ -223,6 +226,29 @@ pub struct ImportArgs {
     pub link: bool,
 }
 
+#[derive(Args, Debug)]
+pub struct CreaterepoArgs {
+    pub dir: PathBuf,
+    /// Reuse metadata of unchanged packages (same path, size and mtime).
+    #[arg(long)]
+    pub update: bool,
+    /// Compression of the generated metadata: gz, xz, zstd or bz2.
+    #[arg(long, default_value = "gz")]
+    pub compress_type: String,
+    /// comps.xml to include as group data.
+    #[arg(long, short = 'g')]
+    pub groupfile: Option<PathBuf>,
+    /// Keep other metadata (updateinfo, modules, …) from the existing repodata.
+    #[arg(long)]
+    pub keep_all_metadata: bool,
+    /// Parallel workers (default: number of CPUs).
+    #[arg(long)]
+    pub workers: Option<usize>,
+    /// Revision string for repomd.xml (default: current time).
+    #[arg(long)]
+    pub revision: Option<String>,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum JobCommand {
     List {
@@ -250,7 +276,12 @@ pub fn load_config(path: &std::path::Path) -> Result<Config> {
 }
 
 pub async fn run(cli: Cli) -> Result<ExitCode> {
-    let config = load_config(&cli.config)?;
+    // Offline commands do not need a configuration file.
+    let config = if matches!(cli.command, Command::Createrepo(_) | Command::Version) {
+        load_config(&cli.config).unwrap_or_default()
+    } else {
+        load_config(&cli.config)?
+    };
     let job_logs = JobLogs::new(&config.paths().job_logs);
     let uses_jobs = matches!(cli.command, Command::Sync(_));
     rr_core::logging::init(config.log.format, &config.log.level, uses_jobs.then_some(&job_logs));
@@ -269,6 +300,7 @@ pub async fn run(cli: Cli) -> Result<ExitCode> {
             init(&config).await?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Createrepo(a) => commands::createrepo(a, &out).await,
         cmd => {
             if !config.database_path().exists() {
                 bail!("{} does not exist; run `rustyrepo init` first", config.database_path().display());

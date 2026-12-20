@@ -7,10 +7,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rr_core::model::{OnInaccessible, RemoteSpec, RepositorySpec, Threshold};
-use rr_core::{Checksum, ChecksumAlgo, Hasher, RelPath};
+use rr_core::{Checksum, ChecksumAlgo, RelPath};
 use rr_db::RepositoryRow;
 use rr_fetch::{FileReq, Transport};
-use rr_rpm::compress::{Compression, Encoder, decoder};
+use rr_rpm::compress::{Compression, Encoder, HashWriter, decoder};
 use rr_rpm::prune::Nevra;
 use rr_rpm::repomd::{RepoMd, RepoMdData};
 use rr_store::{BlobInfo, BlobStore, Expect, IngestMode};
@@ -44,25 +44,6 @@ fn rewrite_of(t: &str) -> Rewrite {
     }
 }
 
-/// Writer that hashes and counts the uncompressed stream.
-struct OpenHasher<W: Write> {
-    inner: W,
-    hasher: Hasher,
-    size: u64,
-}
-
-impl<W: Write> Write for OpenHasher<W> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let n = self.inner.write(buf)?;
-        self.hasher.update(&buf[..n]);
-        self.size += n as u64;
-        Ok(n)
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.inner.flush()
-    }
-}
-
 /// Streams a pool blob through `filter` into a new pool blob and returns its
 /// repomd entry.
 pub async fn rewrite_metadata<F>(ctx: &Context, src: &RepoMdData, blob: &BlobInfo, filter: F) -> Result<RepoMdData>
@@ -82,12 +63,13 @@ where
         let tmp = tempfile::NamedTempFile::new_in(&tmp_dir).map_err(io)?;
         let file = std::io::BufWriter::with_capacity(256 * 1024, tmp.reopen().map_err(io)?);
         let enc = Encoder::new(file, comp).map_err(io)?;
-        let mut h = OpenHasher { inner: enc, hasher: Hasher::new(ChecksumAlgo::Sha256), size: 0 };
+        let mut h = HashWriter::new(enc);
         filter(reader, &mut h).map_err(|e| SyncError::Upstream(format!("{data_type}: {e}")))?;
-        let mut file = h.inner.finish().map_err(io)?;
+        let (enc, open_checksum, open_size) = h.finish();
+        let mut file = enc.finish().map_err(io)?;
         file.flush().map_err(io)?;
         file.into_inner().map_err(|e| io(e.into_error()))?.sync_all().map_err(io)?;
-        Ok((tmp, h.hasher.finalize(), h.size))
+        Ok((tmp, open_checksum, open_size))
     })
     .await
     .map_err(|e| SyncError::Other(e.to_string()))??;

@@ -93,6 +93,35 @@ pub fn compress(data: &[u8], c: Compression) -> std::io::Result<Vec<u8>> {
     }
 }
 
+/// Writer that hashes (SHA-256) and counts what passes through it.
+pub struct HashWriter<W: Write> {
+    pub inner: W,
+    hasher: rr_core::Hasher,
+    size: u64,
+}
+
+impl<W: Write> HashWriter<W> {
+    pub fn new(inner: W) -> Self {
+        Self { inner, hasher: rr_core::Hasher::new(rr_core::ChecksumAlgo::Sha256), size: 0 }
+    }
+
+    pub fn finish(self) -> (W, rr_core::Checksum, u64) {
+        (self.inner, self.hasher.finalize(), self.size)
+    }
+}
+
+impl<W: Write> Write for HashWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.hasher.update(&buf[..n]);
+        self.size += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 /// A streaming compressor. Call [`Encoder::finish`] to flush the trailer.
 pub enum Encoder<W: Write> {
     None(W),
@@ -108,7 +137,7 @@ impl<W: Write> Encoder<W> {
             Compression::None => Self::None(w),
             Compression::Gz => Self::Gz(flate2::GzBuilder::new().mtime(0).write(w, flate2::Compression::default())),
             Compression::Xz => Self::Xz(liblzma::write::XzEncoder::new(w, 6)),
-            Compression::Zstd => Self::Zstd(zstd::stream::write::Encoder::new(w, 10)?),
+            Compression::Zstd => Self::Zstd(zstd::stream::write::Encoder::new(w, 3)?),
             Compression::Bz2 => Self::Bz2(bzip2::write::BzEncoder::new(w, bzip2::Compression::best())),
             Compression::Zck => {
                 return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "zchunk output"));
