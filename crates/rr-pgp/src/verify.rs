@@ -116,6 +116,28 @@ impl Keyring {
     }
 }
 
+impl Keyring {
+    /// Verifies a signature over canonical text (clearsigned messages).
+    pub fn verify_text(&self, text: &str, signature: &[u8]) -> Result<Verified> {
+        let (sig, _) = DetachedSignature::from_armor_single(Cursor::new(signature.to_vec()))?;
+        for key in &self.keys {
+            if sig.verify(&key.primary_key, text.as_bytes()).is_ok() {
+                let f = fpr(&key.primary_key.fingerprint());
+                return Ok(Verified { primary_fingerprint: f.clone(), signer_fingerprint: f });
+            }
+            for sub in &key.public_subkeys {
+                if sig.verify(&sub.key, text.as_bytes()).is_ok() {
+                    return Ok(Verified {
+                        primary_fingerprint: fpr(&key.primary_key.fingerprint()),
+                        signer_fingerprint: fpr(&sub.key.fingerprint()),
+                    });
+                }
+            }
+        }
+        Err(PgpError::BadSignature("no trusted key matches".into()))
+    }
+}
+
 pub(crate) fn fpr(f: &pgp::types::Fingerprint) -> String {
     format!("{f:X}")
 }

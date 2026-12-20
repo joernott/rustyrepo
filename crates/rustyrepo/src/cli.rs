@@ -47,6 +47,11 @@ pub enum Command {
         #[command(subcommand)]
         command: RepoCommand,
     },
+    /// Manage signing keys.
+    Key {
+        #[command(subcommand)]
+        command: KeyCommand,
+    },
     /// Synchronise repositories from their upstreams.
     Sync(SyncArgs),
     /// List, show or delete snapshots.
@@ -114,6 +119,47 @@ pub enum RemoteCommand {
     },
     /// Ask upstream again for all skipped packages at the next sync.
     Recheck {
+        name: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum KeyCommand {
+    List,
+    /// Generate a new signing key (stored sealed with the master key).
+    Generate {
+        name: String,
+        /// User id, e.g. "Example Repo Signing <repo@example.com>".
+        #[arg(long)]
+        uid: String,
+        /// rsa4096 (default, works with every client) or ed25519.
+        #[arg(long, default_value = "rsa4096")]
+        algo: rr_pgp::KeyAlgo,
+    },
+    /// Import an ASCII-armored secret key without passphrase.
+    Import {
+        name: String,
+        /// File with the secret key; `-` reads stdin.
+        file: PathBuf,
+    },
+    /// Use an external signing command (e.g. gpg with an HSM-backed agent).
+    AddExternal {
+        name: String,
+        /// The armored public key.
+        #[arg(long)]
+        public_key: PathBuf,
+        /// Command that reads data on stdin and writes an armored signature,
+        /// e.g. "gpg --batch --local-user ABCD --armor". `--detach-sign` or
+        /// `--clearsign` is appended.
+        #[arg(long)]
+        command: String,
+    },
+    /// Print the armored public key.
+    Export {
+        name: String,
+    },
+    /// Delete a key that no repository uses.
+    Delete {
         name: String,
     },
 }

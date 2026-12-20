@@ -4,11 +4,14 @@
 pub mod apply;
 pub mod context;
 pub mod fetch;
+pub mod filters;
+pub mod keys;
 pub mod lock;
 pub mod maint;
 pub mod publish;
 pub mod report;
 pub mod rpm;
+pub mod rpm_prune;
 pub mod run;
 
 pub use context::Context;

@@ -1,8 +1,10 @@
 //! OpenPGP support (rPGP): verifying upstream metadata signatures and
 //! signing published metadata.
 
+pub mod sign;
 pub mod verify;
 
+pub use sign::{KeyAlgo, KeyMaterial, Signer};
 pub use verify::{Keyring, Verified};
 
 #[derive(Debug, thiserror::Error)]

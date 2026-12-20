@@ -55,6 +55,7 @@ pub async fn dispatch(ctx: &Context, cmd: Command, out: &Output, logs: &JobLogs)
         }
         Command::Remote { command } => remote(ctx, command, out).await?,
         Command::Repo { command } => repo(ctx, command, out).await?,
+        Command::Key { command } => key(ctx, command, out).await?,
         Command::Sync(a) => return sync(ctx, a, out, logs).await,
         Command::Snapshot { command } => snapshot(ctx, command, out).await?,
         Command::Publication { command: PublicationCommand::List } => publications(ctx, out).await?,
@@ -103,6 +104,85 @@ pub async fn dispatch(ctx: &Context, cmd: Command, out: &Output, logs: &JobLogs)
         Command::Init | Command::Config { .. } | Command::Version => unreachable!("handled earlier"),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn key(ctx: &Context, cmd: KeyCommand, out: &Output) -> Result<()> {
+    let show = |k: &rr_db::SigningKeyRow| {
+        println!("{}: {} ({})", k.name, k.fingerprint, if k.external_command.is_some() { "external" } else { "local" })
+    };
+    match cmd {
+        KeyCommand::List => {
+            let keys = ctx.db.signing_keys().await?;
+            out.print(&keys, || {
+                table(
+                    &["NAME", "FINGERPRINT", "TYPE", "CREATED"],
+                    keys.iter()
+                        .map(|k| {
+                            vec![
+                                k.name.clone(),
+                                k.fingerprint.clone(),
+                                if k.external_command.is_some() { "external" } else { "local" }.into(),
+                                rr_core::time::to_rfc3339(k.created_at),
+                            ]
+                        })
+                        .collect(),
+                )
+            });
+        }
+        KeyCommand::Generate { name, uid, algo } => {
+            let k = rr_sync::keys::generate(ctx, &name, &uid, algo).await?;
+            ctx.db
+                .audit(
+                    "cli",
+                    "key.generate",
+                    Some(&name),
+                    Some("cli"),
+                    &serde_json::json!({"fingerprint": k.fingerprint}),
+                )
+                .await?;
+            out.print(&k, || show(&k));
+        }
+        KeyCommand::Import { name, file } => {
+            let text = if file.as_os_str() == "-" {
+                std::io::read_to_string(std::io::stdin())?
+            } else {
+                std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?
+            };
+            let k = rr_sync::keys::import(ctx, &name, &text).await?;
+            ctx.db
+                .audit(
+                    "cli",
+                    "key.import",
+                    Some(&name),
+                    Some("cli"),
+                    &serde_json::json!({"fingerprint": k.fingerprint}),
+                )
+                .await?;
+            out.print(&k, || show(&k));
+        }
+        KeyCommand::AddExternal { name, public_key, command } => {
+            let text =
+                std::fs::read_to_string(&public_key).with_context(|| format!("reading {}", public_key.display()))?;
+            let k = rr_sync::keys::add_external(ctx, &name, &text, &command).await?;
+            ctx.db
+                .audit(
+                    "cli",
+                    "key.add-external",
+                    Some(&name),
+                    Some("cli"),
+                    &serde_json::json!({"fingerprint": k.fingerprint}),
+                )
+                .await?;
+            out.print(&k, || show(&k));
+        }
+        KeyCommand::Export { name } => print!("{}", ctx.db.signing_key(&name).await?.public_key),
+        KeyCommand::Delete { name } => {
+            rr_sync::keys::delete(ctx, &name).await?;
+            ctx.db.audit("cli", "key.delete", Some(&name), Some("cli"), &serde_json::json!({})).await?;
+            println!("deleted signing key {name}");
+        }
+    }
+    Ok(())
 }
 
 async fn apply(ctx: &Context, a: ApplyArgs, out: &Output) -> Result<()> {

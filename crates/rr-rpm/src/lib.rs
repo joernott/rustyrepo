@@ -1,9 +1,12 @@
 //! rpm-md (yum/dnf/zypper repository metadata) support.
 
 pub mod compress;
+pub mod dom;
 pub mod primary;
+pub mod prune;
 pub mod repomd;
 pub mod treeinfo;
+pub mod vercmp;
 mod xml;
 
 pub use repomd::{RepoMd, RepoMdData};

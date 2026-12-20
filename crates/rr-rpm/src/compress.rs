@@ -93,6 +93,61 @@ pub fn compress(data: &[u8], c: Compression) -> std::io::Result<Vec<u8>> {
     }
 }
 
+/// A streaming compressor. Call [`Encoder::finish`] to flush the trailer.
+pub enum Encoder<W: Write> {
+    None(W),
+    Gz(flate2::write::GzEncoder<W>),
+    Xz(liblzma::write::XzEncoder<W>),
+    Zstd(zstd::stream::write::Encoder<'static, W>),
+    Bz2(bzip2::write::BzEncoder<W>),
+}
+
+impl<W: Write> Encoder<W> {
+    pub fn new(w: W, c: Compression) -> std::io::Result<Self> {
+        Ok(match c {
+            Compression::None => Self::None(w),
+            Compression::Gz => Self::Gz(flate2::GzBuilder::new().mtime(0).write(w, flate2::Compression::default())),
+            Compression::Xz => Self::Xz(liblzma::write::XzEncoder::new(w, 6)),
+            Compression::Zstd => Self::Zstd(zstd::stream::write::Encoder::new(w, 10)?),
+            Compression::Bz2 => Self::Bz2(bzip2::write::BzEncoder::new(w, bzip2::Compression::best())),
+            Compression::Zck => {
+                return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "zchunk output"));
+            }
+        })
+    }
+
+    pub fn finish(self) -> std::io::Result<W> {
+        match self {
+            Self::None(w) => Ok(w),
+            Self::Gz(e) => e.finish(),
+            Self::Xz(e) => e.finish(),
+            Self::Zstd(e) => e.finish(),
+            Self::Bz2(e) => e.finish(),
+        }
+    }
+}
+
+impl<W: Write> Write for Encoder<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::None(w) => w.write(buf),
+            Self::Gz(e) => e.write(buf),
+            Self::Xz(e) => e.write(buf),
+            Self::Zstd(e) => e.write(buf),
+            Self::Bz2(e) => e.write(buf),
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::None(w) => w.flush(),
+            Self::Gz(e) => e.flush(),
+            Self::Xz(e) => e.flush(),
+            Self::Zstd(e) => e.flush(),
+            Self::Bz2(e) => e.flush(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,5 +163,10 @@ mod tests {
         assert_eq!(Compression::from_path("repodata/x-primary.xml.zst"), Compression::Zstd);
         assert_eq!(Compression::from_path("repodata/x-primary.sqlite.bz2"), Compression::Bz2);
         assert!(decoder(&b""[..], Compression::Zck).is_err());
+        for c in [Compression::None, Compression::Gz, Compression::Xz, Compression::Zstd, Compression::Bz2] {
+            let mut e = Encoder::new(Vec::new(), c).unwrap();
+            e.write_all(&data).unwrap();
+            assert_eq!(decompress(&e.finish().unwrap(), c).unwrap(), data, "{c:?}");
+        }
     }
 }

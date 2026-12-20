@@ -33,7 +33,7 @@ pub struct Upstream {
     pub token: String,
 }
 
-fn rel(p: &str) -> RelPath {
+pub(crate) fn rel(p: &str) -> RelPath {
     RelPath::new(p).expect("static path")
 }
 
@@ -119,11 +119,29 @@ async fn treeinfo_requests(ctx: &Context, transport: &Arc<dyn Transport>) -> Res
     Ok((Some(ti), reqs))
 }
 
-fn entry(path: &RelPath, info: &BlobInfo, kind: &str) -> SnapshotEntry {
+/// Installer tree (`.treeinfo` and its images) when enabled on the remote.
+pub(crate) async fn fetch_tree(
+    ctx: &Context,
+    transport: &Arc<dyn Transport>,
+    remote: &RemoteSpec,
+) -> Result<(FetchSet, Option<BlobInfo>)> {
+    if !remote.treeinfo {
+        return Ok((FetchSet::default(), None));
+    }
+    let (ti, reqs) = treeinfo_requests(ctx, transport).await?;
+    let set = fetch_set(ctx, transport, reqs, "installer images").await?;
+    fail_on(&set, "installer images")?;
+    if let Some((r, _, reason)) = set.inaccessible.first() {
+        return Err(SyncError::Upstream(format!("installer image {} is not accessible: {reason}", r.path)));
+    }
+    Ok((set, ti))
+}
+
+pub(crate) fn entry(path: &RelPath, info: &BlobInfo, kind: &str) -> SnapshotEntry {
     SnapshotEntry { path: path.to_string(), sha256: info.sha256.clone(), size: info.size as i64, kind: kind.into() }
 }
 
-fn fail_on(set: &FetchSet, what: &str) -> Result<()> {
+pub(crate) fn fail_on(set: &FetchSet, what: &str) -> Result<()> {
     if let Some(e) = set.first_error() {
         return Err(SyncError::Upstream(format!("{what}: {e}")));
     }
@@ -143,13 +161,16 @@ pub async fn sync_mirror(
     let started = Instant::now();
     let mut report = SyncReport { repository: repo.name.clone(), ..Default::default() };
     info!(upstream = %transport.describe(), "syncing {}", repo.name);
-    if spec.resign {
-        return Err(SyncError::Config("resign is implemented in phase 2".into()));
-    }
     let up = fetch_upstream(ctx, &transport, remote).await?;
     report.signature = up.signature.clone();
+    let mut token = up.token.clone();
+    if spec.resign {
+        let key = spec.signing_key.as_deref().ok_or_else(|| SyncError::Config("resign needs signing_key".into()))?;
+        let row = ctx.db.signing_key(key).await?;
+        token = format!("{token}|{}", crate::rpm_prune::settings_token(spec, &row.fingerprint));
+    }
     let latest = ctx.db.latest_snapshot(repo.id).await?;
-    if !force && latest.as_ref().and_then(|s| s.upstream_token.as_deref()) == Some(up.token.as_str()) {
+    if !force && latest.as_ref().and_then(|s| s.upstream_token.as_deref()) == Some(token.as_str()) {
         info!("upstream unchanged since snapshot #{}", latest.as_ref().unwrap().id);
         report.published = crate::publish::publish_latest(ctx, repo.id).await?;
         report.duration_secs = started.elapsed().as_secs_f64();
@@ -178,26 +199,24 @@ pub async fn sync_mirror(
         )));
     }
 
-    // Installer tree
-    let mut tree_set = FetchSet::default();
-    let mut treeinfo = None;
-    if remote.treeinfo {
-        let (ti, reqs) = treeinfo_requests(ctx, &transport).await?;
-        treeinfo = ti;
-        tree_set = fetch_set(ctx, &transport, reqs, "installer images").await?;
-        fail_on(&tree_set, "installer images")?;
-        if let Some((r, _, reason)) = tree_set.inaccessible.first() {
-            return Err(SyncError::Upstream(format!("installer image {} is not accessible: {reason}", r.path)));
-        }
-    }
+    let (tree_set, treeinfo) = fetch_tree(ctx, &transport, remote).await?;
 
     // Snapshot
     let mut entries = vec![entry(&rel(REPOMD), &up.repomd_blob, "metadata")];
-    if let Some(a) = &up.asc {
-        entries.push(entry(&rel("repodata/repomd.xml.asc"), a, "metadata"));
-    }
-    if let Some(k) = &up.key {
-        entries.push(entry(&rel("repodata/repomd.xml.key"), k, "metadata"));
+    if spec.resign {
+        // Same repomd.xml bytes, our signature and key.
+        let key = spec.signing_key.as_deref().unwrap_or_default();
+        let signed = crate::rpm_prune::sign_repomd(ctx, key, &up.repomd_bytes).await?;
+        info!(key = %signed.fingerprint, "re-signed repomd.xml");
+        entries.push(entry(&rel("repodata/repomd.xml.asc"), &signed.asc, "metadata"));
+        entries.push(entry(&rel("repodata/repomd.xml.key"), &signed.key, "metadata"));
+    } else {
+        if let Some(a) = &up.asc {
+            entries.push(entry(&rel("repodata/repomd.xml.asc"), a, "metadata"));
+        }
+        if let Some(k) = &up.key {
+            entries.push(entry(&rel("repodata/repomd.xml.key"), k, "metadata"));
+        }
     }
     for (p, i) in &md_set.stored {
         entries.push(entry(p, i, "metadata"));
@@ -224,7 +243,7 @@ pub async fn sync_mirror(
     report.packages = packages.len() as u64;
     report.files = entries.len() as u64;
     report.total_bytes = entries.iter().map(|e| e.size as u64).sum();
-    finish_snapshot(ctx, repo, spec, &transport, &up.token, entries, &mut report, job_id, started).await?;
+    finish_snapshot(ctx, repo, spec, &transport, &token, entries, &mut report, job_id, started).await?;
     Ok(report)
 }
 

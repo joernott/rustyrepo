@@ -45,6 +45,23 @@ impl Context {
         })
     }
 
+    /// The signer for a stored signing key.
+    pub async fn signer(&self, name: &str) -> Result<(rr_pgp::Signer, rr_db::SigningKeyRow)> {
+        let row = self.db.signing_key(name).await?;
+        let signer = match (&row.secret_key, &row.external_command) {
+            (Some(sealed), _) => {
+                let armored = self
+                    .require_master_key()?
+                    .open_string(sealed)
+                    .map_err(|e| SyncError::Config(format!("signing key {name}: {e}")))?;
+                rr_pgp::Signer::from_secret_armored(&armored)?
+            }
+            (None, Some(cmd)) => rr_pgp::Signer::External(cmd.clone()),
+            (None, None) => return Err(SyncError::Config(format!("signing key {name} has no secret and no command"))),
+        };
+        Ok((signer, row))
+    }
+
     pub async fn remote_spec(&self, name: &str) -> Result<(RemoteRow, RemoteSpec)> {
         let row = self.db.remote(name).await?;
         let spec: RemoteSpec = serde_json::from_value(row.spec.clone())

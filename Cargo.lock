@@ -2442,6 +2442,8 @@ name = "rr-pgp"
 version = "0.1.0"
 dependencies = [
  "pgp",
+ "rand",
+ "tempfile",
  "thiserror",
 ]
 
@@ -2479,6 +2481,7 @@ name = "rr-sync"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "jiff",
  "rr-core",
  "rr-db",
  "rr-fetch",
@@ -2638,6 +2641,7 @@ dependencies = [
  "rr-core",
  "rr-db",
  "rr-fetch",
+ "rr-pgp",
  "rr-store",
  "rr-sync",
  "serde",
