@@ -1,0 +1,32 @@
+# Rustyrepo bootstrap configuration.
+# Remotes, repositories and publications are managed with the CLI, API or web
+# UI (or `rustyrepo apply -f repos.toml`), not in this file.
+
+# All state: pool, publication trees, rsync staging, job logs.
+# Everything below must be on ONE file system (hardlinks).
+data_dir = "/var/lib/rustyrepo"
+
+# SQLite database (default: <data_dir>/rustyrepo.db)
+# database = "/var/lib/rustyrepo/rustyrepo.db"
+
+# Key that encrypts secrets (upstream passwords, signing keys) in the database.
+# Created by `rustyrepo init`. Back it up separately from the database.
+master_key = "/etc/rustyrepo/master.key"
+
+[log]
+format = "text"        # or "json"
+level = "info"
+job_log_retention_days = 90
+
+# Serves the published repositories.
+[content]
+listen = "0.0.0.0:8080"
+
+# Web UI and REST API. Keep it on loopback unless TLS and auth are set up.
+[admin]
+listen = "127.0.0.1:8081"
+
+[sync]
+max_parallel_jobs = 2
+downloads_per_sync = 8
+rsync_binary = "rsync"

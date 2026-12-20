@@ -1,0 +1,12 @@
+//! Core types shared by all Rustyrepo crates: checksums, configuration,
+//! secret encryption, path validation and logging.
+
+pub mod checksum;
+pub mod config;
+pub mod logging;
+pub mod relpath;
+pub mod secrets;
+pub mod time;
+
+pub use checksum::{Checksum, ChecksumAlgo, Hasher};
+pub use relpath::RelPath;

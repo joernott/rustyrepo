@@ -36,6 +36,7 @@ rustyrepo/
 │   ├── rr-jobs/               # job queue, scheduler, per-job log capture
 │   ├── rr-auth/               # OIDC, LDAP, local root/service accounts, sessions, tokens, RBAC
 │   ├── rr-web/                # axum: content server, REST API, UI (askama + htmx), SSE
+│   ├── rr-testkit/            # test-only: fault-injecting HTTP server, rsync daemon, fixtures
 │   └── rustyrepo/             # binary: CLI (clap) + `serve`
 ├── packaging/                 # rpm/deb metadata, systemd unit, Containerfile
 ├── tests/                     # integration tests, fixture repos, fault-injecting test servers
@@ -70,7 +71,7 @@ trait BlobStore { /* put_stream, put_hardlink(path), get, exists, delete, iter �
 | Async / HTTP server | `tokio`, `axum`, `tower-http` | `ServeDir` supports Range and HEAD |
 | HTTP client | `reqwest` with rustls | basic/bearer auth, client certs, proxy |
 | rsync | system `rsync` via `tokio::process` | parse `--itemize-changes` / `--out-format` for progress and per-file errors |
-| DB | `sqlx` (SQLite) | |
+| DB | `sqlx` 0.9 (SQLite) | 0.8 bundles an SQLite with RUSTSEC-2026-0459; 0.9 needs Rust 1.94 (MSRV) |
 | CLI | `clap` | |
 | UI | `askama` + htmx, `rust-embed` | no Node toolchain |
 | XML | `quick-xml` | streaming parse **and** streaming element-filtering for prune |
@@ -83,7 +84,8 @@ trait BlobStore { /* put_stream, put_hardlink(path), get, exists, delete, iter �
 | OIDC | `openidconnect` | MIT/Apache |
 | LDAP | `ldap3` | MIT/Apache, async, StartTLS/LDAPS with rustls |
 | Passwords | `argon2` | |
-| Scheduling | `croner` | |
+| Time | `jiff` | `chrono` is flagged unmaintained (RUSTSEC-2026-0543) |
+| Scheduling | own small cron parser on `jiff` | cron crates depend on `chrono` |
 | Logging / metrics | `tracing`, `metrics` + Prometheus exporter | |
 | API docs | `utoipa` | |
 | Packaging | `cargo-deb`, `cargo-generate-rpm`, `cross` or `cargo-zigbuild` | |
@@ -101,7 +103,16 @@ trait BlobStore { /* put_stream, put_hardlink(path), get, exists, delete, iter �
 - Logging: text/JSON output, plus a per-job file layer.
 - Test fixtures: generator for tiny RPM and APT repos signed with a test key. Test HTTP server with fault injection (timeouts, 5xx, 401/403/404 for selected paths, truncation, content changing mid-sync) and **basic auth**. Test rsync daemon container (with and without auth).
 
+Crates are created in the phase that first needs them, not all up front.
+
 **Exit criteria**: CI is green and produces static binaries. The pool and atomic publish are covered by tests, including a concurrent-reader test.
+
+**Status: done.** Results:
+- Crates `rr-core`, `rr-store`, `rr-db`, `rr-testkit` and the `rustyrepo` binary (`init`, `config check`, `version`).
+- MSRV is 1.94 (required by sqlx 0.9). The static musl binary is about 6.6 MB.
+- Blobs are stored read-only (0444), so a hardlinked tree cannot modify the pool. As a consequence, rsync must never be run with `--perms`/`--inplace` on staging (phase 1).
+- The fixture script `tests/fixtures/make-rpm-fixtures.sh` builds two signed generations of a small RPM repo (v1 gzip, v2 xz) with comps and updateinfo.
+- Added task: switch to a faster allocator for the musl build (musl's malloc is slow with many threads) in phase 7.
 
 ## Phase 1 – RPM mirror (CLI), all transports
 
@@ -113,7 +124,7 @@ trait BlobStore { /* put_stream, put_hardlink(path), get, exists, delete, iter �
 - `rr-pgp`: verify `repomd.xml.asc`.
 - `rr-sync`: pipeline for strategy `mirror` (concept §4.4). Mirror all files that `repomd.xml` references.
 - Snapshots, auto-following publications, retention of old `repodata/*`.
-- CLI: `init` (creates data dir, DB, master key; asks for the root password), `apply -f`, `export`, `sync <repo>` (in-process, with a lock file), `snapshot list`, `publish`, `gc`, `import <dir>`, `verify`.
+- CLI: `apply -f`, `export`, `sync <repo>` (in-process, with a lock file), `snapshot list`, `publish`, `gc`, `import <dir>`, `verify`.
 - Job statistics (new, reused, failed, skipped, bytes, duration).
 
 **Exit criteria**
@@ -172,7 +183,7 @@ trait BlobStore { /* put_stream, put_hardlink(path), get, exists, delete, iter �
 
 **Tasks**
 - `rr-auth` core: roles (`admin`, `operator`, `viewer`), an RBAC middleware on every API route, server-side sessions, CSRF protection, login rate limiting and lockout backoff, audit log entries for every auth event.
-- **Break-glass `root`**: argon2id password set at `init`; `rustyrepo root reset-password` (local only, needs DB file access); source-network allowlist; no API tokens; short sessions; WARN audit and UI banner on every login; optional webhook.
+- **Break-glass `root`**: argon2id password set with `rustyrepo init` / `rustyrepo root reset-password`; `rustyrepo root reset-password` (local only, needs DB file access); source-network allowlist; no API tokens; short sessions; WARN audit and UI banner on every login; optional webhook.
 - **OIDC**: discovery, Authorization Code + PKCE, ID token validation, claim-to-role mapping, logout, and handling of an IdP that is unreachable at startup (OIDC is then degraded, root still works).
 - **LDAP**: LDAPS/StartTLS, service bind → search → user bind, group-to-role mapping (`memberOf`, or a group search with nested-group support for AD via `LDAP_MATCHING_RULE_IN_CHAIN`), connection pooling, timeouts.
 - **CLI login** for LDAP users (`rustyrepo login` gives a short-lived token). For OIDC, use the device authorization grant if the IdP supports it, otherwise a personal token created in the UI.
@@ -204,7 +215,7 @@ trait BlobStore { /* put_stream, put_hardlink(path), get, exists, delete, iter �
 
 **Tasks**
 - Fuzzing of all parsers (XML, deb822, RPM header, ar/tar, rsync output). Tests against hostile upstreams: path traversal, oversized files, decompression bombs, symlinks in rsync trees (the rsync flag set must not follow or create links outside staging).
-- Performance profiling of large repos (EPEL, Ubuntu universe); memory budget tests for streaming.
+- Performance profiling of large repos (EPEL, Ubuntu universe); memory budget tests for streaming. Use a faster allocator (e.g. mimalloc) in the musl build.
 - GC dry-run and disk usage reports; scheduled pool integrity checks.
 - Documentation: admin guide, auth setup (OIDC/LDAP examples), vendor-repo/prune guide (including client configuration with our key), migration guide from reposync/createrepo_c/debmirror/rsync scripts, API reference, security notes.
 
