@@ -51,13 +51,23 @@ pub struct Summary {
     pub errors: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct CacheEntry {
     location: String,
     size: u64,
     mtime: u64,
     checksum: String,
     meta: PackageMeta,
+}
+
+/// A cache line, written from the packages without copying them.
+#[derive(Serialize)]
+struct CacheRef<'a> {
+    location: &'a str,
+    size: u64,
+    mtime: u64,
+    checksum: &'a str,
+    meta: &'a PackageMeta,
 }
 
 fn io_err(p: &Path, e: std::io::Error) -> RpmError {
@@ -95,10 +105,12 @@ pub fn scan(dir: &Path) -> Result<Vec<(String, PathBuf, u64, u64)>> {
     Ok(out)
 }
 
-/// Reads the header and hashes a package file.
+/// Reads the header and hashes a package file. The raw header bytes (only
+/// needed to verify the header signature) are dropped.
 pub fn read_rpm_file(path: &Path) -> Result<(PackageMeta, Checksum)> {
     let f = std::fs::File::open(path).map_err(|e| io_err(path, e))?;
-    let meta = read_package(BufReader::new(f))?;
+    let mut meta = read_package(BufReader::new(f))?;
+    meta.header_bytes = Vec::new();
     let mut f = std::fs::File::open(path).map_err(|e| io_err(path, e))?;
     let mut h = Hasher::new(ChecksumAlgo::Sha256);
     let mut buf = vec![0u8; 1 << 20];
@@ -112,17 +124,39 @@ pub fn read_rpm_file(path: &Path) -> Result<(PackageMeta, Checksum)> {
     Ok((meta, h.finalize()))
 }
 
-fn load_cache(repodata: &Path) -> HashMap<String, CacheEntry> {
+/// Reads the `--update` cache; lines are parsed by `workers` threads. A
+/// missing or damaged cache means everything is parsed again.
+fn load_cache(repodata: &Path, workers: usize) -> HashMap<String, CacheEntry> {
     let Ok(f) = std::fs::File::open(repodata.join(CACHE_FILE)) else { return HashMap::new() };
     let mut data = Vec::new();
     if decoder(f, Compression::Zstd).and_then(|mut r| r.read_to_end(&mut data)).is_err() {
         return HashMap::new();
     }
-    serde_json::Deserializer::from_slice(&data)
-        .into_iter::<CacheEntry>()
-        .map_while(|e| e.ok())
-        .map(|e| (e.location.clone(), e))
-        .collect()
+    let parse = |part: &[u8]| -> Vec<CacheEntry> {
+        serde_json::Deserializer::from_slice(part).into_iter::<CacheEntry>().map_while(|e| e.ok()).collect()
+    };
+    std::thread::scope(|s| {
+        let threads: Vec<_> =
+            line_chunks(&data, workers).into_iter().map(|part| s.spawn(move || parse(part))).collect();
+        threads.into_iter().flat_map(|t| t.join().expect("cache reader")).map(|e| (e.location.clone(), e)).collect()
+    })
+}
+
+/// Splits `data` into up to `n` pieces that end at a newline.
+fn line_chunks(data: &[u8], n: usize) -> Vec<&[u8]> {
+    let target = data.len() / n.max(1) + 1;
+    let mut out = Vec::new();
+    let mut rest = data;
+    while !rest.is_empty() {
+        let end = match rest.get(target..).and_then(|t| t.iter().position(|&b| b == b'\n')) {
+            Some(p) => target + p + 1,
+            None => rest.len(),
+        };
+        let (a, b) = rest.split_at(end);
+        out.push(a);
+        rest = b;
+    }
+    out
 }
 
 /// Writes one compressed metadata file named `<sha256>-<base><ext>` into `dir`.
@@ -164,32 +198,36 @@ pub fn write_md_file(
 pub fn createrepo(dir: &Path, opts: &Options) -> Result<Summary> {
     let files = scan(dir)?;
     let old_repodata = dir.join("repodata");
-    let cache = if opts.update { load_cache(&old_repodata) } else { HashMap::new() };
+    let mut cache = if opts.update { load_cache(&old_repodata, opts.workers) } else { HashMap::new() };
     let mut summary = Summary { packages: 0, ..Default::default() };
 
-    // Parse headers in parallel; reuse cache hits.
-    let next = AtomicUsize::new(0);
+    // Cache hits are moved out of the cache; the rest is parsed in parallel.
     type Parsed = std::result::Result<(PackageMeta, Checksum, bool), String>;
-    let results: Mutex<Vec<Option<Parsed>>> = Mutex::new((0..files.len()).map(|_| None).collect());
+    let results: Vec<Option<Parsed>> = files
+        .iter()
+        .map(|(rel, _, size, mtime)| match cache.remove(rel) {
+            Some(c) if c.size == *size && c.mtime == *mtime => {
+                Some(Checksum::sha256(&c.checksum).map(|ck| (c.meta, ck, true)).map_err(|e| e.to_string()))
+            }
+            _ => None,
+        })
+        .collect();
+    drop(cache);
+    let todo: Vec<usize> = (0..files.len()).filter(|&i| results[i].is_none()).collect();
+    let results = Mutex::new(results);
+    let next = AtomicUsize::new(0);
     std::thread::scope(|s| {
         for _ in 0..opts.workers.max(1) {
             s.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some((rel, path, size, mtime)) = files.get(i) else { break };
-                    let r = match cache.get(rel) {
-                        Some(c) if c.size == *size && c.mtime == *mtime => Checksum::sha256(&c.checksum)
-                            .map(|ck| (c.meta.clone(), ck, true))
-                            .map_err(|e| e.to_string()),
-                        _ => read_rpm_file(path).map(|(m, c)| (m, c, false)).map_err(|e| format!("{rel}: {e}")),
-                    };
+                while let Some(&i) = todo.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let (rel, path, _, _) = &files[i];
+                    let r = read_rpm_file(path).map(|(m, c)| (m, c, false)).map_err(|e| format!("{rel}: {e}"));
                     results.lock().unwrap()[i] = Some(r);
                 }
             });
         }
     });
     let mut pkgs = Vec::with_capacity(files.len());
-    let mut new_cache = Vec::with_capacity(files.len());
     for ((rel, _, size, mtime), r) in files.iter().zip(results.into_inner().unwrap()) {
         match r.expect("every file processed") {
             Ok((meta, checksum, reused)) => {
@@ -198,13 +236,6 @@ pub fn createrepo(dir: &Path, opts: &Options) -> Result<Summary> {
                 } else {
                     summary.parsed += 1;
                 }
-                new_cache.push(CacheEntry {
-                    location: rel.clone(),
-                    size: *size,
-                    mtime: *mtime,
-                    checksum: checksum.value.clone(),
-                    meta: meta.clone(),
-                });
                 pkgs.push(RepoPackage { meta, checksum, size: *size, time_file: *mtime, location: rel.clone() });
             }
             Err(e) => summary.errors.push(e),
@@ -225,15 +256,19 @@ pub fn createrepo(dir: &Path, opts: &Options) -> Result<Summary> {
         tags: Vec::new(),
         data: Vec::new(),
     };
-    // The three files are independent: write them in parallel.
-    let (primary, filelists, other) = std::thread::scope(|s| {
+    // The three files (and the cache for --update) are independent: write
+    // them in parallel.
+    let (primary, filelists, other, cache) = std::thread::scope(|s| {
         let p = s.spawn(|| write_md_file(&new_dir, "primary", "primary.xml", c, now, |w| write_primary(w, &refs)));
         let f =
             s.spawn(|| write_md_file(&new_dir, "filelists", "filelists.xml", c, now, |w| write_filelists(w, &refs)));
+        let k =
+            s.spawn(|| if opts.update { write_cache(&new_dir.join(CACHE_FILE), &pkgs, opts.workers) } else { Ok(()) });
         let o = write_md_file(&new_dir, "other", "other.xml", c, now, |w| write_other(w, &refs));
-        (p.join().expect("primary writer"), f.join().expect("filelists writer"), o)
+        (p.join().expect("primary writer"), f.join().expect("filelists writer"), o, k.join().expect("cache writer"))
     });
     md.data = vec![primary?, filelists?, other?];
+    cache?;
     if let Some(g) = &opts.groupfile {
         let data = std::fs::read(g).map_err(|e| io_err(g, e))?;
         md.data.push(write_md_file(&new_dir, "group", "comps.xml", Compression::None, now, |w| w.write_all(&data))?);
@@ -259,18 +294,6 @@ pub fn createrepo(dir: &Path, opts: &Options) -> Result<Summary> {
         }
     }
     std::fs::write(new_dir.join("repomd.xml"), md.to_xml()).map_err(|e| io_err(&new_dir, e))?;
-    {
-        let path = new_dir.join(CACHE_FILE);
-        let f = std::fs::File::create(&path).map_err(|e| io_err(&path, e))?;
-        let enc = Encoder::new(BufWriter::new(f), Compression::Zstd).map_err(|e| io_err(&path, e))?;
-        let mut w = BufWriter::with_capacity(256 * 1024, enc);
-        for e in &new_cache {
-            serde_json::to_writer(&mut w, e).map_err(|e| RpmError::Invalid(e.to_string()))?;
-            w.write_all(b"\n").map_err(|e| io_err(&path, e))?;
-        }
-        let enc = w.into_inner().map_err(|e| io_err(&path, e.into_error()))?;
-        enc.finish().and_then(|mut w| w.flush()).map_err(|e| io_err(&path, e))?;
-    }
     let old_tmp = dir.join(format!(".repodata.old.{}", std::process::id()));
     if old_repodata.exists() {
         std::fs::rename(&old_repodata, &old_tmp).map_err(|e| io_err(&old_repodata, e))?;
@@ -280,6 +303,40 @@ pub fn createrepo(dir: &Path, opts: &Options) -> Result<Summary> {
         std::fs::remove_dir_all(&old_tmp).map_err(|e| io_err(&old_tmp, e))?;
     }
     Ok(summary)
+}
+
+/// Writes the `--update` cache: one JSON line per package, zstd compressed.
+/// `workers` threads each encode a part into its own zstd frame; the frames
+/// are concatenated, which is still one valid zstd stream.
+fn write_cache(path: &Path, pkgs: &[RepoPackage], workers: usize) -> Result<()> {
+    let encode = |part: &[RepoPackage]| -> Result<Vec<u8>> {
+        let mut w = BufWriter::with_capacity(
+            256 * 1024,
+            Encoder::new(Vec::new(), Compression::Zstd).map_err(|e| io_err(path, e))?,
+        );
+        for p in part {
+            let e = CacheRef {
+                location: &p.location,
+                size: p.size,
+                mtime: p.time_file,
+                checksum: &p.checksum.value,
+                meta: &p.meta,
+            };
+            serde_json::to_writer(&mut w, &e).map_err(|e| RpmError::Invalid(e.to_string()))?;
+            w.write_all(b"\n").map_err(|e| io_err(path, e))?;
+        }
+        w.into_inner().map_err(|e| io_err(path, e.into_error()))?.finish().map_err(|e| io_err(path, e))
+    };
+    let size = pkgs.len().div_ceil(workers.max(1)).max(1);
+    let parts = std::thread::scope(|s| {
+        let threads: Vec<_> = pkgs.chunks(size).map(|part| s.spawn(move || encode(part))).collect();
+        threads.into_iter().map(|t| t.join().expect("cache writer")).collect::<Result<Vec<_>>>()
+    })?;
+    let mut f = BufWriter::new(std::fs::File::create(path).map_err(|e| io_err(path, e))?);
+    for part in parts {
+        f.write_all(&part).map_err(|e| io_err(path, e))?;
+    }
+    f.flush().map_err(|e| io_err(path, e))
 }
 
 fn ext_name(c: Compression) -> &'static str {
@@ -295,6 +352,17 @@ fn ext_name(c: Compression) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn line_chunks_end_at_newlines() {
+        let data = b"aaaa\nbb\ncccccc\nd\n";
+        for n in 1..8 {
+            let parts = line_chunks(data, n);
+            assert_eq!(parts.concat(), data);
+            assert!(parts.iter().all(|p| p.ends_with(b"\n")), "{n}: {parts:?}");
+        }
+        assert!(line_chunks(b"", 4).is_empty());
+    }
 
     #[test]
     fn creates_and_updates() {

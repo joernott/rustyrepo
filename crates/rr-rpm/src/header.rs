@@ -335,7 +335,7 @@ impl Header {
                 x if x == SENSE_GREATER | SENSE_EQUAL => Some("GE"),
                 _ => None,
             };
-            let (epoch, ver, rel) = if ver.is_empty() { (None, None, None) } else { split_evr(ver) };
+            let (epoch, ver, rel) = if ver.is_empty() { (None, None, None) } else { split_evr_metadata(ver) };
             let pre = requires
                 && fl & (SENSE_PREREQ | SENSE_SCRIPT_PRE | SENSE_SCRIPT_POST | SENSE_PRETRANS | SENSE_POSTTRANS) != 0;
             let d = Dep { name, flags: flags.map(str::to_string), epoch, ver, rel, pre };
@@ -355,6 +355,22 @@ pub fn split_evr(s: &str) -> (Option<String>, Option<String>, Option<String>) {
         _ => ("0", s),
     };
     let (ver, rel) = match rest.rsplit_once('-') {
+        Some((v, r)) => (v, Some(r.to_string())),
+        None => (rest, None),
+    };
+    (Some(epoch.to_string()), Some(ver.to_string()), rel)
+}
+
+/// Like [`split_evr`], but splits the release at the first `-` as createrepo_c
+/// does in primary.xml (`2023-07-R1-x` is ver `2023`, rel `07-R1-x`). rpm
+/// itself splits at the last one; solvers rejoin `ver-rel`, so both resolve
+/// the same.
+fn split_evr_metadata(s: &str) -> (Option<String>, Option<String>, Option<String>) {
+    let (epoch, rest) = match s.split_once(':') {
+        Some((e, r)) if e.bytes().all(|b| b.is_ascii_digit()) && !e.is_empty() => (e, r),
+        _ => ("0", s),
+    };
+    let (ver, rel) = match rest.split_once('-') {
         Some((v, r)) => (v, Some(r.to_string())),
         None => (rest, None),
     };
@@ -610,5 +626,7 @@ mod tests {
     fn evr() {
         assert_eq!(split_evr("1:2.0-3.el9"), (Some("1".into()), Some("2.0".into()), Some("3.el9".into())));
         assert_eq!(split_evr("2.0"), (Some("0".into()), Some("2.0".into()), None));
+        assert_eq!(split_evr("1-2-3"), (Some("0".into()), Some("1-2".into()), Some("3".into())));
+        assert_eq!(split_evr_metadata("2023-07-R1-x"), (Some("0".into()), Some("2023".into()), Some("07-R1-x".into())));
     }
 }
