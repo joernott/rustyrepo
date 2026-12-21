@@ -51,7 +51,7 @@ setpriv --reuid=rustyrepo --regid=rustyrepo --init-groups rustyrepo serve >/tmp/
 PID=$!
 for i in $(seq 50); do rustyrepo health >/dev/null 2>&1 && break; sleep 0.2; done
 rustyrepo health || { cat /tmp/serve.log; fail "daemon not ready"; }
-TOKEN=$(setpriv --reuid=rustyrepo --regid=rustyrepo --init-groups rustyrepo token create pkgtest)
+TOKEN=$(setpriv --reuid=rustyrepo --regid=rustyrepo --init-groups rustyrepo token create pkgtest --role viewer)
 RUSTYREPO_TOKEN=$TOKEN rustyrepo --server http://127.0.0.1:8081 status | grep -q "0 repositories" || fail "API"
 kill $PID; wait $PID || true
 
@@ -99,7 +99,7 @@ printf '%-34s ' "$IMAGE"
 C=rr-pkgtest-$$
 if $ENGINE run -d --name $C -v $C:/var/lib/rustyrepo "$IMAGE" >/dev/null \
     && sleep 3 && $ENGINE exec $C rustyrepo health >/dev/null \
-    && $ENGINE exec $C rustyrepo token create pkgtest >/dev/null 2>&1 \
+    && $ENGINE exec $C rustyrepo token create pkgtest --role viewer >/dev/null 2>&1 \
     && $ENGINE restart $C >/dev/null && sleep 3 \
     && $ENGINE exec $C rustyrepo token list | grep -q pkgtest \
     && [ "$($ENGINE exec $C stat -c %a /var/lib/rustyrepo/secrets/master.key)" = 600 ]; then

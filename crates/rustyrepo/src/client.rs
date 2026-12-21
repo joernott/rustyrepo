@@ -1,5 +1,7 @@
 //! Remote mode: the CLI talks to a running daemon through the REST API
-//! (`--server URL` or `RUSTYREPO_SERVER`, token in `RUSTYREPO_TOKEN`).
+//! (`--server URL` or `RUSTYREPO_SERVER`). The token comes from
+//! `RUSTYREPO_TOKEN` or from `rustyrepo login` (stored per server in
+//! `~/.config/rustyrepo/credentials.json`).
 
 use std::process::ExitCode;
 
@@ -9,8 +11,192 @@ use reqwest::{Method, StatusCode};
 use rr_core::time::to_rfc3339;
 use serde_json::{Value, json};
 
-use crate::cli::{Command, JobCommand, KeyCommand, PublicationCommand, RemoteCommand, RepoCommand, SnapshotCommand};
-use crate::commands::{Output, table};
+use crate::cli::{
+    Command, ContentUserCommand, JobCommand, KeyCommand, LoginArgs, PublicationCommand, RemoteCommand, RepoCommand,
+    SessionCommand, SnapshotCommand, TokenCommand,
+};
+use crate::commands::{Output, read_secret, table};
+
+/// Tokens from `rustyrepo login`, per server.
+mod credentials {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    use anyhow::{Context as _, Result};
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub struct Credential {
+        pub token: String,
+        pub id: i64,
+        pub principal: String,
+        pub expires_at: i64,
+    }
+
+    fn path() -> Option<PathBuf> {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+        Some(base.join("rustyrepo/credentials.json"))
+    }
+
+    fn load_all() -> BTreeMap<String, Credential> {
+        path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    fn save_all(all: &BTreeMap<String, Credential>) -> Result<()> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let p = path().context("no home directory for the credentials file")?;
+        std::fs::create_dir_all(p.parent().expect("has parent"))?;
+        let tmp = p.with_extension("tmp");
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        f.write_all(&serde_json::to_vec_pretty(all)?)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, &p).with_context(|| format!("writing {}", p.display()))?;
+        Ok(())
+    }
+
+    /// A stored, unexpired token for `server`.
+    pub fn get(server: &str) -> Option<Credential> {
+        load_all().remove(server).filter(|c| c.expires_at > rr_core::time::now())
+    }
+
+    pub fn set(server: &str, c: Credential) -> Result<()> {
+        let mut all = load_all();
+        all.insert(server.to_string(), c);
+        save_all(&all)
+    }
+
+    pub fn remove(server: &str) -> Result<Option<Credential>> {
+        let mut all = load_all();
+        let c = all.remove(server);
+        if c.is_some() {
+            save_all(&all)?;
+        }
+        Ok(c)
+    }
+}
+
+fn server_key(server: &str) -> String {
+    server.trim_end_matches('/').to_string()
+}
+
+fn http() -> Result<reqwest::Client> {
+    rr_fetch::http::init_crypto();
+    Ok(reqwest::Client::builder().user_agent(concat!("rustyrepo-cli/", env!("CARGO_PKG_VERSION"))).build()?)
+}
+
+async fn error_text(r: reqwest::Response) -> String {
+    let status = r.status();
+    let text = r.text().await.unwrap_or_default();
+    let msg =
+        serde_json::from_str::<Value>(&text).ok().and_then(|v| v["error"].as_str().map(str::to_string)).unwrap_or(text);
+    format!("{status}: {msg}")
+}
+
+fn store_login(server: &str, v: &Value) -> Result<()> {
+    let c = credentials::Credential {
+        token: v["token"].as_str().context("no token in the response")?.to_string(),
+        id: v["id"].as_i64().unwrap_or_default(),
+        principal: v["principal"].as_str().unwrap_or_default().to_string(),
+        expires_at: v["expires_at"].as_i64().unwrap_or_default(),
+    };
+    credentials::set(&server_key(server), c.clone())?;
+    println!("logged in as {} ({}) until {}", c.principal, v["role"].as_str().unwrap_or("?"), to_rfc3339(c.expires_at));
+    Ok(())
+}
+
+/// `rustyrepo login`
+pub async fn login(server: &str, a: LoginArgs) -> Result<ExitCode> {
+    let http = http()?;
+    let base = server_key(server);
+    if a.oidc {
+        let r = http
+            .post(format!("{base}/api/v1/auth/oidc/device"))
+            .json(&json!({"token_name": a.name}))
+            .send()
+            .await
+            .with_context(|| format!("connecting to {base}"))?;
+        if !r.status().is_success() {
+            bail!("{}", error_text(r).await);
+        }
+        let d: Value = r.json().await?;
+        match d["verification_uri_complete"].as_str() {
+            Some(u) => eprintln!("Open {u}\nand confirm the code {}", d["user_code"].as_str().unwrap_or_default()),
+            None => eprintln!(
+                "Open {} and enter the code {}",
+                d["verification_uri"].as_str().unwrap_or_default(),
+                d["user_code"].as_str().unwrap_or_default()
+            ),
+        }
+        let mut interval = d["interval"].as_u64().unwrap_or(5).max(1);
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(d["expires_in"].as_u64().unwrap_or(600));
+        while std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
+            let r = http
+                .post(format!("{base}/api/v1/auth/oidc/device/poll"))
+                .json(&json!({"handle": d["handle"]}))
+                .send()
+                .await?;
+            match r.status() {
+                StatusCode::OK => {
+                    store_login(server, &r.json().await?)?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                StatusCode::ACCEPTED => {
+                    let v: Value = r.json().await.unwrap_or_default();
+                    if v["status"] == "slow_down" {
+                        interval += 5;
+                    }
+                }
+                _ => bail!("{}", error_text(r).await),
+            }
+        }
+        bail!("the device login expired");
+    }
+    let username = match a.username.or_else(|| std::env::var("USER").ok()) {
+        Some(u) => u,
+        None => bail!("give --username"),
+    };
+    let password = read_secret(&format!("Password for {username}"), 1)?;
+    let mut token = json!({"name": a.name});
+    if let Some(e) = &a.expires {
+        token["expires_in"] = json!(e);
+    }
+    let r = http
+        .post(format!("{base}/api/v1/auth/login"))
+        .json(&json!({"username": username, "password": password, "token": token}))
+        .send()
+        .await
+        .with_context(|| format!("connecting to {base}"))?;
+    if !r.status().is_success() {
+        bail!("{}", error_text(r).await);
+    }
+    store_login(server, &r.json().await?)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `rustyrepo logout`: revokes the stored token and forgets it.
+pub async fn logout(server: &str, _env_token: Option<String>) -> Result<ExitCode> {
+    let Some(c) = credentials::remove(&server_key(server))? else {
+        println!("not logged in to {server}");
+        return Ok(ExitCode::SUCCESS);
+    };
+    let r = http()?
+        .delete(format!("{}/api/v1/auth/tokens/{}", server_key(server), c.id))
+        .bearer_auth(&c.token)
+        .send()
+        .await;
+    match r {
+        Ok(r) if r.status().is_success() || r.status() == StatusCode::UNAUTHORIZED => {}
+        Ok(r) => eprintln!("warning: revoking the token: {}", error_text(r).await),
+        Err(e) => eprintln!("warning: revoking the token: {e}"),
+    }
+    println!("logged out of {server}");
+    Ok(ExitCode::SUCCESS)
+}
 
 pub struct Api {
     base: String,
@@ -21,8 +207,9 @@ pub struct Api {
 impl Api {
     pub fn new(server: &str, token: Option<String>) -> Result<Self> {
         rr_fetch::http::init_crypto();
-        let token = token
-            .ok_or_else(|| anyhow!("--server needs a token: set RUSTYREPO_TOKEN (see `rustyrepo token create`)"))?;
+        let token = token.or_else(|| credentials::get(&server_key(server)).map(|c| c.token)).ok_or_else(|| {
+            anyhow!("not logged in: run `rustyrepo login`, or set RUSTYREPO_TOKEN to a service-account token")
+        })?;
         let http =
             reqwest::Client::builder().user_agent(concat!("rustyrepo-cli/", env!("CARGO_PKG_VERSION"))).build()?;
         Ok(Self { base: server.trim_end_matches('/').to_string(), token, http })
@@ -44,7 +231,7 @@ impl Api {
             .and_then(|v| v["error"].as_str().map(str::to_string))
             .unwrap_or(text);
         if status == StatusCode::UNAUTHORIZED {
-            bail!("{status}: {msg} (check RUSTYREPO_TOKEN)");
+            bail!("{status}: {msg} (log in again with `rustyrepo login`, or check RUSTYREPO_TOKEN)");
         }
         bail!("{status}: {msg}")
     }
@@ -376,6 +563,73 @@ pub async fn dispatch(api: &Api, cmd: Command, out: &Output) -> Result<ExitCode>
             KeyCommand::Export { name } => print!("{}", api.text(&format!("/keys/{name}")).await?),
             _ => bail!("this key command is only available on the server itself"),
         },
+        Command::Token { command } => match command {
+            TokenCommand::Create { name, role, repositories, expires } => {
+                let mut body = json!({"name": name, "role": role});
+                if !repositories.is_empty() {
+                    body["repositories"] = json!(repositories);
+                }
+                if let Some(e) = expires {
+                    body["expires_in"] = json!(e);
+                }
+                let v = api.post("/tokens", body).await?;
+                if out.json {
+                    print_json(&v);
+                } else {
+                    println!("{}", v["token"].as_str().unwrap_or_default());
+                    eprintln!("Store this token now; it cannot be shown again.");
+                }
+            }
+            TokenCommand::List => crate::commands::print_tokens(&api.get("/tokens").await?, out),
+            TokenCommand::Delete { name, id } => {
+                let id = match (name, id) {
+                    (_, Some(id)) => id,
+                    (Some(name), None) => api
+                        .get("/tokens")
+                        .await?
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|t| t["kind"] == "service" && t["name"] == name.as_str())
+                        .and_then(|t| t["id"].as_i64())
+                        .ok_or_else(|| anyhow!("no service token {name}"))?,
+                    (None, None) => bail!("give a token name or --id"),
+                };
+                api.delete(&format!("/tokens/{id}")).await?;
+                println!("token deleted");
+            }
+        },
+        Command::ContentUser { command } => match command {
+            ContentUserCommand::Set { name } => {
+                let pw = read_secret("Password", 8)?;
+                api.send(api.req(Method::PUT, &format!("/content-users/{name}")).json(&json!({"password": pw})))
+                    .await?;
+                println!("content user {name} saved");
+            }
+            ContentUserCommand::List => {
+                let v = api.get("/content-users").await?;
+                if out.json {
+                    print_json(&v);
+                } else {
+                    for u in v.as_array().into_iter().flatten() {
+                        println!("{}", u.as_str().unwrap_or_default());
+                    }
+                }
+            }
+            ContentUserCommand::Delete { name } => {
+                api.delete(&format!("/content-users/{name}")).await?;
+                println!("deleted content user {name}");
+            }
+        },
+        Command::Session { command } => match command {
+            SessionCommand::List => crate::commands::print_sessions(&api.get("/sessions").await?, out),
+            SessionCommand::End { principal } => {
+                let q: String = url_escape(&principal);
+                let r = api.send(api.req(Method::DELETE, &format!("/sessions?principal={q}"))).await?;
+                let v: Value = r.json().await.unwrap_or_default();
+                println!("{principal}: {} sessions ended, {} personal tokens revoked", v["sessions"], v["tokens"]);
+            }
+        },
         other => bail!("`{}` is not available with --server; run it on the server", command_name(&other)),
     }
     Ok(ExitCode::SUCCESS)
@@ -394,4 +648,13 @@ async fn wait_job(api: &Api, what: &str, id: i64, out: &Output) -> Result<ExitCo
 
 fn command_name(c: &Command) -> String {
     format!("{c:?}").split([' ', '(', '{']).next().unwrap_or("command").to_lowercase()
+}
+
+fn url_escape(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }

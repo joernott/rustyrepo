@@ -1,5 +1,6 @@
 //! SQLite persistence for Rustyrepo.
 
+pub mod auth;
 pub mod models;
 
 use std::path::Path;
@@ -9,6 +10,7 @@ use std::time::Duration;
 use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 
+pub use auth::*;
 pub use models::*;
 
 pub type Result<T, E = DbError> = std::result::Result<T, E>;

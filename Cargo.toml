@@ -25,3 +25,9 @@ strip = "debuginfo"
 [profile.dist]
 inherits = "release"
 strip = "symbols"
+
+# Password hashing is slow unoptimised; tests log in a lot.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

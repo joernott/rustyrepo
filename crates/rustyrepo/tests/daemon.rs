@@ -169,7 +169,7 @@ fn daemon_end_to_end() {
     )
     .unwrap();
     env.ok(&["apply", "-f", repos.to_str().unwrap()]);
-    let token = env.ok(&["token", "create", "ci"]).trim().to_string();
+    let token = env.ok(&["token", "create", "ci", "--role", "admin"]).trim().to_string();
     assert!(token.starts_with("rr_"));
     // The scheduler "missed" yesterday's 03:00 run: run-once catches up.
     rt.block_on(async {

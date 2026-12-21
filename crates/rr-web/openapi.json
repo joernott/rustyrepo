@@ -17,6 +17,9 @@
   "security": [
     {
       "bearer": []
+    },
+    {
+      "session": []
     }
   ],
   "paths": {
@@ -37,7 +40,8 @@
           "default": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "x-required-role": "viewer"
       }
     },
     "/api/v1/apply": {
@@ -81,7 +85,8 @@
               }
             }
           }
-        }
+        },
+        "x-required-role": "admin"
       }
     },
     "/api/v1/export": {
@@ -101,7 +106,8 @@
           "default": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "x-required-role": "admin"
       }
     },
     "/api/v1/remotes": {
@@ -124,7 +130,8 @@
           "default": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "x-required-role": "viewer"
       }
     },
     "/api/v1/remotes/{name}": {
@@ -154,7 +161,8 @@
           "default": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "x-required-role": "viewer"
       },
       "delete": {
         "summary": "Delete a remote",
@@ -165,7 +173,8 @@
           "default": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "x-required-role": "admin"
       }
     },
     "/api/v1/remotes/{name}/skips": {
@@ -198,7 +207,8 @@
           "default": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "x-required-role": "viewer"
       }
     },
     "/api/v1/remotes/{name}/recheck": {
@@ -228,7 +238,8 @@
           "default": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "x-required-role": "operator"
       }
     },
     "/api/v1/repositories": {
@@ -251,7 +262,8 @@
           "default": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "x-required-role": "viewer"
       }
     },
     "/api/v1/repositories/{name}": {
@@ -281,7 +293,8 @@
           "default": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "x-required-role": "viewer"
       },
       "delete": {
         "summary": "Unpublish and delete a repository",
@@ -292,7 +305,8 @@
           "default": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "x-required-role": "admin"
       }
     },
     "/api/v1/repositories/{name}/sync": {
@@ -337,7 +351,8 @@
               }
             }
           }
-        }
+        },
+        "x-required-role": "operator"
       }
     },
     "/api/v1/repositories/{name}/snapshots": {
@@ -370,7 +385,8 @@
           "default": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "x-required-role": "viewer"
       }
     },
     "/api/v1/repositories/{name}/uploads": {
@@ -403,7 +419,8 @@
           "default": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "x-required-role": "viewer"
       },
       "post": {
         "summary": "Upload packages (multipart, one part per file) and queue an upload job",
@@ -449,7 +466,8 @@
               }
             }
           }
-        }
+        },
+        "x-required-role": "operator"
       }
     },
     "/api/v1/repositories/{name}/uploads/remove": {
@@ -500,7 +518,8 @@
               }
             }
           }
-        }
+        },
+        "x-required-role": "operator"
       }
     },
     "/api/v1/snapshots/{id}": {
@@ -539,7 +558,8 @@
               "type": "boolean"
             }
           }
-        ]
+        ],
+        "x-required-role": "viewer"
       },
       "delete": {
         "summary": "Delete an unpublished snapshot",
@@ -550,7 +570,8 @@
           "default": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "x-required-role": "admin"
       }
     },
     "/api/v1/publications": {
@@ -573,7 +594,8 @@
           "default": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "x-required-role": "viewer"
       }
     },
     "/api/v1/publications/{path}": {
@@ -623,7 +645,8 @@
               }
             }
           }
-        }
+        },
+        "x-required-role": "operator"
       },
       "delete": {
         "summary": "Unpublish",
@@ -634,7 +657,8 @@
           "default": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "x-required-role": "admin"
       }
     },
     "/api/v1/jobs": {
@@ -688,7 +712,8 @@
               "type": "integer"
             }
           }
-        ]
+        ],
+        "x-required-role": "viewer"
       }
     },
     "/api/v1/jobs/{id}": {
@@ -718,7 +743,8 @@
           "default": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "x-required-role": "viewer"
       }
     },
     "/api/v1/jobs/{id}/cancel": {
@@ -748,7 +774,8 @@
           "default": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "x-required-role": "operator"
       }
     },
     "/api/v1/jobs/{id}/log": {
@@ -787,7 +814,8 @@
               "type": "integer"
             }
           }
-        ]
+        ],
+        "x-required-role": "viewer"
       }
     },
     "/api/v1/jobs/{id}/events": {
@@ -817,7 +845,8 @@
           "default": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "x-required-role": "viewer"
       }
     },
     "/api/v1/maintenance/gc": {
@@ -837,7 +866,8 @@
           "default": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "x-required-role": "operator"
       }
     },
     "/api/v1/maintenance/verify": {
@@ -857,7 +887,8 @@
           "default": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "x-required-role": "operator"
       }
     },
     "/api/v1/keys": {
@@ -880,7 +911,8 @@
           "default": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "x-required-role": "viewer"
       },
       "post": {
         "summary": "Generate a signing key",
@@ -927,7 +959,8 @@
               }
             }
           }
-        }
+        },
+        "x-required-role": "admin"
       }
     },
     "/api/v1/keys/{name}": {
@@ -957,7 +990,8 @@
           "default": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "x-required-role": "viewer"
       },
       "delete": {
         "summary": "Delete a signing key",
@@ -968,7 +1002,8 @@
           "default": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "x-required-role": "admin"
       }
     },
     "/api/v1/audit": {
@@ -1000,7 +1035,8 @@
               "type": "integer"
             }
           }
-        ]
+        ],
+        "x-required-role": "admin"
       }
     },
     "/api/v1/openapi.json": {
@@ -1020,7 +1056,596 @@
           "default": {
             "$ref": "#/components/responses/Error"
           }
+        },
+        "x-required-role": "public",
+        "security": []
+      }
+    },
+    "/api/v1/auth/providers": {
+      "get": {
+        "summary": "Available login methods",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "public",
+        "security": []
+      }
+    },
+    "/api/v1/auth/login": {
+      "post": {
+        "summary": "Log in with a password (root or LDAP). Sets the session cookie, or with `token` returns a personal token (CLI login).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "username",
+                  "password"
+                ],
+                "properties": {
+                  "username": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string"
+                  },
+                  "token": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "expires_in": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Session (principal, role, csrf, expires_at) or token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed logins (Retry-After)"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "public",
+        "security": []
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "summary": "End the session; `logout_url` ends the identity provider session too",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "authenticated"
+      }
+    },
+    "/api/v1/auth/me": {
+      "get": {
+        "summary": "The caller: principal, kind, role, CSRF token, session end",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "authenticated"
+      }
+    },
+    "/api/v1/auth/oidc/login": {
+      "get": {
+        "summary": "Start an OIDC login (redirect to the identity provider)",
+        "parameters": [
+          {
+            "name": "return_to",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Redirect to the identity provider"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "public",
+        "security": []
+      }
+    },
+    "/api/v1/auth/oidc/callback": {
+      "get": {
+        "summary": "OIDC redirect URI",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Logged in; redirect to return_to"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "public",
+        "security": []
+      }
+    },
+    "/api/v1/auth/oidc/device": {
+      "post": {
+        "summary": "Start an OIDC device login (CLI)",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "token_name": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "public",
+        "security": []
+      }
+    },
+    "/api/v1/auth/oidc/device/poll": {
+      "post": {
+        "summary": "Poll a device login; 202 while pending, then a personal token",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "handle"
+                ],
+                "properties": {
+                  "handle": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewToken"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Pending"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "public",
+        "security": []
+      }
+    },
+    "/api/v1/auth/tokens": {
+      "get": {
+        "summary": "Own personal tokens",
+        "responses": {
+          "200": {
+            "description": "Tokens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Token"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "personal"
+      },
+      "post": {
+        "summary": "Create a personal token (expires; role at most the caller's)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "expires_in": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "viewer",
+                      "operator",
+                      "admin"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewToken"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "personal"
+      }
+    },
+    "/api/v1/auth/tokens/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
         }
+      ],
+      "delete": {
+        "summary": "Delete an own personal token",
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "personal"
+      }
+    },
+    "/api/v1/tokens": {
+      "get": {
+        "summary": "All API tokens",
+        "responses": {
+          "200": {
+            "description": "Tokens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Token"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "admin"
+      },
+      "post": {
+        "summary": "Create a service-account token",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "role"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "viewer",
+                      "operator",
+                      "admin"
+                    ]
+                  },
+                  "repositories": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "expires_in": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewToken"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "admin"
+      }
+    },
+    "/api/v1/tokens/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "delete": {
+        "summary": "Delete any token",
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "admin"
+      }
+    },
+    "/api/v1/content-users": {
+      "get": {
+        "summary": "Users of the content listener",
+        "responses": {
+          "200": {
+            "description": "Names",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "admin"
+      }
+    },
+    "/api/v1/content-users/{name}": {
+      "parameters": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "summary": "Create a content user or set the password",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "password"
+                ],
+                "properties": {
+                  "password": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Saved"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "admin"
+      },
+      "delete": {
+        "summary": "Delete a content user",
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "admin"
+      }
+    },
+    "/api/v1/sessions": {
+      "get": {
+        "summary": "Active login sessions",
+        "responses": {
+          "200": {
+            "description": "Sessions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "admin"
+      },
+      "delete": {
+        "summary": "End all sessions of a principal and revoke their personal tokens",
+        "parameters": [
+          {
+            "name": "principal",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "admin"
       }
     }
   },
@@ -1029,6 +1654,12 @@
       "bearer": {
         "type": "http",
         "scheme": "bearer"
+      },
+      "session": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "rr_session",
+        "description": "Session cookie from /api/v1/auth/login or the OIDC login. State-changing requests also need the X-CSRF-Token header (value from the login response or /api/v1/auth/me)."
       }
     },
     "responses": {
@@ -1111,6 +1742,90 @@
               "integer",
               "null"
             ]
+          }
+        }
+      },
+      "Token": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "service",
+              "personal"
+            ]
+          },
+          "owner": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "viewer",
+              "operator",
+              "admin"
+            ]
+          },
+          "repositories": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "last_used": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      },
+      "NewToken": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "principal": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "viewer",
+              "operator",
+              "admin"
+            ]
+          },
+          "expires_at": {
+            "type": "integer"
           }
         }
       }

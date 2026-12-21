@@ -51,7 +51,18 @@ pub async fn serve(config: Config, logs: JobLogs) -> Result<ExitCode> {
     let admin = Listener::bind("admin", &ctx.config.admin).await?;
     let runner = JobRunner::new(ctx.clone(), logs);
     runner.recover().await.context("recovering interrupted jobs")?;
-    let state = AppState::new(runner.clone()).await;
+    let state = AppState::new(runner.clone()).await?;
+    // LDAP/OIDC problems do not stop the daemon: root and tokens still work.
+    if let Some(l) = &state.auth.ldap
+        && let Err(e) = l.ready().await
+    {
+        warn!("LDAP: {e}; LDAP logins fail until the directory is reachable");
+    }
+    if let Some(o) = &state.auth.oidc
+        && let Err(e) = o.ready().await
+    {
+        warn!("OIDC: {e}; OIDC logins fail until the identity provider is reachable");
+    }
     let stop = CancellationToken::new();
 
     let mut tasks = Vec::new();
@@ -66,14 +77,22 @@ pub async fn serve(config: Config, logs: JobLogs) -> Result<ExitCode> {
         let stop = stop.clone();
         async move { s.run(stop).await }
     }));
-    // Access rules can change through the CLI too.
+    // Access rules can change through the CLI too; expired sessions and
+    // tokens are removed.
     tasks.push(tokio::spawn({
         let state = state.clone();
         let stop = stop.clone();
         async move {
+            let mut n = 0u32;
             loop {
                 tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_secs(30)) => state.reload_access().await,
+                    _ = tokio::time::sleep(Duration::from_secs(30)) => {
+                        state.reload_access().await;
+                        n += 1;
+                        if n.is_multiple_of(20) {
+                            state.purge_auth().await;
+                        }
+                    }
                     _ = stop.cancelled() => return,
                 }
             }

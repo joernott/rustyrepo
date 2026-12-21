@@ -20,46 +20,71 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 use crate::AppState;
-use crate::auth::Actor;
+use crate::auth::{Access, Actor};
+use rr_auth::Role;
 
-/// Every route of the API: (method, path). The OpenAPI document must list
-/// exactly these (checked by a test).
-pub const ROUTES: &[(&str, &str)] = &[
-    ("get", "/api/v1/status"),
-    ("post", "/api/v1/apply"),
-    ("get", "/api/v1/export"),
-    ("get", "/api/v1/remotes"),
-    ("get", "/api/v1/remotes/{name}"),
-    ("delete", "/api/v1/remotes/{name}"),
-    ("get", "/api/v1/remotes/{name}/skips"),
-    ("post", "/api/v1/remotes/{name}/recheck"),
-    ("get", "/api/v1/repositories"),
-    ("get", "/api/v1/repositories/{name}"),
-    ("delete", "/api/v1/repositories/{name}"),
-    ("post", "/api/v1/repositories/{name}/sync"),
-    ("get", "/api/v1/repositories/{name}/snapshots"),
-    ("get", "/api/v1/repositories/{name}/uploads"),
-    ("post", "/api/v1/repositories/{name}/uploads"),
-    ("post", "/api/v1/repositories/{name}/uploads/remove"),
-    ("get", "/api/v1/snapshots/{id}"),
-    ("delete", "/api/v1/snapshots/{id}"),
-    ("get", "/api/v1/publications"),
-    ("put", "/api/v1/publications/{path}"),
-    ("delete", "/api/v1/publications/{path}"),
-    ("get", "/api/v1/jobs"),
-    ("get", "/api/v1/jobs/{id}"),
-    ("post", "/api/v1/jobs/{id}/cancel"),
-    ("get", "/api/v1/jobs/{id}/log"),
-    ("get", "/api/v1/jobs/{id}/events"),
-    ("post", "/api/v1/maintenance/gc"),
-    ("post", "/api/v1/maintenance/verify"),
-    ("get", "/api/v1/keys"),
-    ("post", "/api/v1/keys"),
-    ("get", "/api/v1/keys/{name}"),
-    ("delete", "/api/v1/keys/{name}"),
-    ("get", "/api/v1/audit"),
-    ("get", "/api/v1/openapi.json"),
+/// Every route of the API: (method, path, who may call it). The OpenAPI
+/// document must list exactly these (checked by a test), and the
+/// authorisation middleware refuses routes missing here.
+pub const ROUTES: &[(&str, &str, Access)] = &[
+    ("get", "/api/v1/status", VIEWER),
+    ("post", "/api/v1/apply", ADMIN),
+    ("get", "/api/v1/export", ADMIN),
+    ("get", "/api/v1/remotes", VIEWER),
+    ("get", "/api/v1/remotes/{name}", VIEWER),
+    ("delete", "/api/v1/remotes/{name}", ADMIN),
+    ("get", "/api/v1/remotes/{name}/skips", VIEWER),
+    ("post", "/api/v1/remotes/{name}/recheck", OPERATOR),
+    ("get", "/api/v1/repositories", VIEWER),
+    ("get", "/api/v1/repositories/{name}", VIEWER),
+    ("delete", "/api/v1/repositories/{name}", ADMIN),
+    ("post", "/api/v1/repositories/{name}/sync", OPERATOR),
+    ("get", "/api/v1/repositories/{name}/snapshots", VIEWER),
+    ("get", "/api/v1/repositories/{name}/uploads", VIEWER),
+    ("post", "/api/v1/repositories/{name}/uploads", OPERATOR),
+    ("post", "/api/v1/repositories/{name}/uploads/remove", OPERATOR),
+    ("get", "/api/v1/snapshots/{id}", VIEWER),
+    ("delete", "/api/v1/snapshots/{id}", ADMIN),
+    ("get", "/api/v1/publications", VIEWER),
+    ("put", "/api/v1/publications/{path}", OPERATOR),
+    ("delete", "/api/v1/publications/{path}", ADMIN),
+    ("get", "/api/v1/jobs", VIEWER),
+    ("get", "/api/v1/jobs/{id}", VIEWER),
+    ("post", "/api/v1/jobs/{id}/cancel", OPERATOR),
+    ("get", "/api/v1/jobs/{id}/log", VIEWER),
+    ("get", "/api/v1/jobs/{id}/events", VIEWER),
+    ("post", "/api/v1/maintenance/gc", OPERATOR),
+    ("post", "/api/v1/maintenance/verify", OPERATOR),
+    ("get", "/api/v1/keys", VIEWER),
+    ("post", "/api/v1/keys", ADMIN),
+    ("get", "/api/v1/keys/{name}", VIEWER),
+    ("delete", "/api/v1/keys/{name}", ADMIN),
+    ("get", "/api/v1/audit", ADMIN),
+    ("get", "/api/v1/tokens", ADMIN),
+    ("post", "/api/v1/tokens", ADMIN),
+    ("delete", "/api/v1/tokens/{id}", ADMIN),
+    ("get", "/api/v1/content-users", ADMIN),
+    ("put", "/api/v1/content-users/{name}", ADMIN),
+    ("delete", "/api/v1/content-users/{name}", ADMIN),
+    ("get", "/api/v1/sessions", ADMIN),
+    ("delete", "/api/v1/sessions", ADMIN),
+    ("get", "/api/v1/auth/providers", Access::Public),
+    ("post", "/api/v1/auth/login", Access::Public),
+    ("post", "/api/v1/auth/logout", Access::Authenticated),
+    ("get", "/api/v1/auth/me", Access::Authenticated),
+    ("get", "/api/v1/auth/oidc/login", Access::Public),
+    ("get", "/api/v1/auth/oidc/callback", Access::Public),
+    ("post", "/api/v1/auth/oidc/device", Access::Public),
+    ("post", "/api/v1/auth/oidc/device/poll", Access::Public),
+    ("get", "/api/v1/auth/tokens", Access::Personal),
+    ("post", "/api/v1/auth/tokens", Access::Personal),
+    ("delete", "/api/v1/auth/tokens/{id}", Access::Personal),
+    ("get", "/api/v1/openapi.json", Access::Public),
 ];
+
+const VIEWER: Access = Access::Role(Role::Viewer);
+const OPERATOR: Access = Access::Role(Role::Operator);
+const ADMIN: Access = Access::Role(Role::Admin);
 
 pub const OPENAPI: &str = include_str!("../openapi.json");
 
@@ -92,7 +117,8 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/api/v1/keys/{name}", get(key).delete(delete_key))
         .route("/api/v1/audit", get(audit))
         .route("/api/v1/openapi.json", get(openapi))
-        .route_layer(axum::middleware::from_fn_with_state(state.clone(), crate::auth::require_token))
+        .merge(crate::auth_api::router())
+        .route_layer(axum::middleware::from_fn_with_state(state.clone(), crate::auth::authorize))
         .route_layer(axum::middleware::from_fn_with_state(state, count_request))
 }
 
@@ -108,10 +134,10 @@ async fn count_request(
 // ------------------------------------------------------------------ errors
 
 #[derive(Debug)]
-pub struct ApiError(StatusCode, String);
+pub struct ApiError(pub StatusCode, pub String);
 
 impl ApiError {
-    fn bad(msg: impl Into<String>) -> Self {
+    pub fn bad(msg: impl Into<String>) -> Self {
         Self(StatusCode::BAD_REQUEST, msg.into())
     }
 }
@@ -153,9 +179,9 @@ impl From<JobError> for ApiError {
     }
 }
 
-type ApiResult<T = Json<Value>> = Result<T, ApiError>;
+pub(crate) type ApiResult<T = Json<Value>> = Result<T, ApiError>;
 
-fn to_json<T: serde::Serialize>(v: &T) -> Json<Value> {
+pub(crate) fn to_json<T: serde::Serialize>(v: &T) -> Json<Value> {
     Json(serde_json::to_value(v).unwrap_or_default())
 }
 
@@ -163,7 +189,7 @@ fn accepted(job: i64) -> (StatusCode, Json<Value>) {
     (StatusCode::ACCEPTED, Json(json!({"job": job})))
 }
 
-async fn audit_log(state: &AppState, actor: &Actor, action: &str, target: Option<&str>, details: Value) {
+pub(crate) async fn audit_log(state: &AppState, actor: &Actor, action: &str, target: Option<&str>, details: Value) {
     let _ = state.runner.context().db.audit(&actor.0, action, target, Some("api"), &details).await;
 }
 
@@ -652,7 +678,7 @@ mod tests {
                 documented.push((method.clone(), path.clone()));
             }
         }
-        let mut routes: Vec<(String, String)> = ROUTES.iter().map(|(m, p)| (m.to_string(), p.to_string())).collect();
+        let mut routes: Vec<(String, String)> = ROUTES.iter().map(|(m, p, _)| (m.to_string(), p.to_string())).collect();
         documented.sort();
         routes.sort();
         assert_eq!(documented, routes);

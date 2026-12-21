@@ -115,10 +115,30 @@ pub enum Command {
     Serve,
     /// Show daemon status (with --server) or jobs running and queued.
     Status,
-    /// Manage API tokens (service accounts).
+    /// Manage API tokens of service accounts.
     Token {
         #[command(subcommand)]
         command: TokenCommand,
+    },
+    /// Log in to the server given with --server (LDAP password or OIDC
+    /// device login) and store a personal token for later commands.
+    Login(LoginArgs),
+    /// Revoke and forget the stored token for --server.
+    Logout,
+    /// The break-glass account `root` (on the server; needs the database).
+    Root {
+        #[command(subcommand)]
+        command: RootCommand,
+    },
+    /// Check the LDAP and OIDC settings of this host's configuration.
+    Auth {
+        #[command(subcommand)]
+        command: AuthCommand,
+    },
+    /// Show or end login sessions of the web UI.
+    Session {
+        #[command(subcommand)]
+        command: SessionCommand,
     },
     /// Manage users for basic authentication on the content listener.
     ContentUser {
@@ -134,13 +154,73 @@ pub enum Command {
 
 #[derive(Subcommand, Debug)]
 pub enum TokenCommand {
-    /// Create a token; it is printed once.
+    /// Create a service-account token; it is printed once.
     Create {
         name: String,
+        /// viewer, operator or admin.
+        #[arg(long)]
+        role: rr_auth::Role,
+        /// Limit the token to these repositories (repeatable).
+        #[arg(long = "repo")]
+        repositories: Vec<String>,
+        /// Lifetime, e.g. `90d` (default: no expiry).
+        #[arg(long)]
+        expires: Option<String>,
     },
+    /// List all tokens (service accounts and personal tokens).
     List,
+    /// Delete a service-account token by name, or any token by --id.
     Delete {
-        name: String,
+        name: Option<String>,
+        #[arg(long, conflicts_with = "name")]
+        id: Option<i64>,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct LoginArgs {
+    /// LDAP user name (default: $USER).
+    #[arg(long, short)]
+    pub username: Option<String>,
+    /// Log in with the identity provider (device login in a browser).
+    #[arg(long, conflicts_with = "username")]
+    pub oidc: bool,
+    /// Name of the personal token.
+    #[arg(long, default_value = "cli")]
+    pub name: String,
+    /// Token lifetime (default: the session lifetime).
+    #[arg(long)]
+    pub expires: Option<String>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RootCommand {
+    /// Set a new password (read from the terminal, or one line from stdin)
+    /// and end all root sessions.
+    ResetPassword,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AuthCommand {
+    /// Look a user up in LDAP and show groups and role; with a password
+    /// (prompted), also check it.
+    TestLdap {
+        username: String,
+        /// Also check the password.
+        #[arg(long)]
+        password: bool,
+    },
+    /// Load the identity provider's metadata.
+    TestOidc,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SessionCommand {
+    List,
+    /// End all sessions of a principal (`root`, `ldap:alice`, `oidc:bob`) and
+    /// revoke their personal tokens.
+    End {
+        principal: String,
     },
 }
 
@@ -366,12 +446,24 @@ pub async fn run(cli: Cli) -> Result<ExitCode> {
         load_config(&cli.config)?
     };
     let out = commands::Output { json: cli.json };
+    if matches!(cli.command, Command::Login(_) | Command::Logout) && cli.server.is_none() {
+        bail!("login and logout need --server (or RUSTYREPO_SERVER)");
+    }
     if let Some(server) = &cli.server
-        && !matches!(cli.command, Command::Version | Command::Createrepo(_) | Command::Health)
+        && !matches!(
+            cli.command,
+            Command::Version | Command::Createrepo(_) | Command::Health | Command::Root { .. } | Command::Auth { .. }
+        )
     {
         rr_core::logging::init(config.log.format, "warn", None);
-        let api = crate::client::Api::new(server, cli.token.clone())?;
-        return crate::client::dispatch(&api, cli.command, &out).await;
+        match cli.command {
+            Command::Login(a) => return crate::client::login(server, a).await,
+            Command::Logout => return crate::client::logout(server, cli.token.clone()).await,
+            cmd => {
+                let api = crate::client::Api::new(server, cli.token.clone())?;
+                return crate::client::dispatch(&api, cmd, &out).await;
+            }
+        }
     }
     let job_logs = JobLogs::new(&config.paths().job_logs);
     let uses_jobs =
@@ -420,6 +512,7 @@ pub async fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Createrepo(a) => commands::createrepo(a, &out).await,
+        Command::Auth { command } => commands::auth_test(&config, command).await,
         cmd => {
             if !config.database_path().exists() {
                 bail!("{} does not exist; run `rustyrepo init` first", config.database_path().display());
@@ -440,5 +533,21 @@ async fn init(config: &Config) -> Result<()> {
     println!("initialised data directory {}", paths.root.display());
     println!("database   {}", db_path.display());
     println!("master key {} (back it up!)", config.master_key.display());
+    let db = rr_db::Db::open(&db_path).await?;
+    if db.local_password("root").await?.is_none() {
+        use std::io::IsTerminal;
+        if std::io::stdin().is_terminal() {
+            eprintln!("Set the password of the break-glass account root (empty: later).");
+            let pw = commands::read_secret("root password", 0)?;
+            if pw.is_empty() {
+                eprintln!("skipped; set it with `rustyrepo root reset-password`");
+            } else {
+                commands::set_root_password(&db, pw).await?;
+                println!("root password set");
+            }
+        } else {
+            println!("root has no password yet; set it with `rustyrepo root reset-password`");
+        }
+    }
     Ok(())
 }
