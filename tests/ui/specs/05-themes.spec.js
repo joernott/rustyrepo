@@ -12,7 +12,11 @@ test('the colour scheme defaults to fancy, can be switched and is remembered', a
   // On the login page.
   await page.getByLabel('Colour scheme').selectOption('dark');
   expect(await theme(page)).toBe('dark');
-  await expect(page.locator('.credit')).toBeHidden();
+  await expect(page.locator('.credit .fancy-only')).toBeHidden();
+  // The other credits stay in every scheme.
+  await expect(page.locator('.credit')).toContainText('Rustyrepo on GitHub');
+  await expect(page.locator('.credit')).toContainText('Alte DIN 1451 Mittelschrift');
+  await expect(page.locator('.credit')).toContainText('Rust with Claude');
   await page.reload();
   expect(await theme(page)).toBe('dark');
   await expect(page.getByLabel('Colour scheme')).toHaveValue('dark');
@@ -90,4 +94,22 @@ test('the break-glass notice is a bar at the bottom of the window', async ({ pag
   await ldapLogin(page, users.viewer);
   await expect(page.locator('.notices .banner')).toHaveCount(0);
   await logout(page);
+});
+
+test('the documentation is part of the program', async ({ page }) => {
+  await ldapLogin(page, users.viewer);
+  await page.getByRole('link', { name: 'Documentation', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Documentation', exact: true })).toBeVisible();
+  await page.getByRole('link', { name: 'Administration guide' }).first().click();
+  await expect(page.getByRole('heading', { name: 'Documentation / Administration guide' })).toBeVisible();
+  await expect(page.locator('.doc pre').first()).toBeVisible();
+  await expect(page.locator('.doc table').first()).toBeVisible();
+  // A link between documents stays inside the UI.
+  expect(await page.locator('.doc a[href^="#/docs/security"]').count()).toBeGreaterThan(0);
+
+  // The "?" next to a headline opens the matching chapter.
+  await page.goto('/ui/#/repositories');
+  const [docs] = await Promise.all([page.waitForEvent('popup'), page.locator('.head a.help').click()]);
+  await expect(docs).toHaveURL(/#\/docs\/admin-guide\/repositoriesname$/);
+  await expect(docs.locator('#doc-repositoriesname')).toBeInViewport();
 });

@@ -19,3 +19,10 @@ compiled into the binary:
   (https://www.magnific.com). Magnific free licence with attribution: use in
   software and derivative works are allowed; the content may not be
   sublicensed or offered for download on its own.
+
+- Logos of operating systems (crates/rr-web/ui/assets/os/*.svg, except
+  generic.svg), from the Simple Icons project
+  (https://simpleicons.org), version 15.22.0, released under CC0 1.0
+  (crates/rr-web/ui/assets/os/CC0-1.0.md); a fill colour was added. The
+  logos are trademarks of their respective owners and are used only to name
+  the operating system a repository is for.

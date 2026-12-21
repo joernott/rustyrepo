@@ -303,11 +303,78 @@ async fn apply(
     }
     let ctx = s.runner.context();
     let report = rr_sync::apply::apply(ctx, &file, q.dry_run).await?;
+    let mut out = serde_json::to_value(&report).unwrap_or_default();
     if !q.dry_run {
         audit_log(&s, &actor, "apply", None, json!({"changes": report.changed()})).await;
         s.reload_access().await;
+        let touched = |kind: &str| -> Vec<String> {
+            report
+                .changes
+                .iter()
+                .filter(|c| c.kind == kind && c.action != rr_sync::apply::Action::Unchanged)
+                .map(|c| c.name.clone())
+                .collect()
+        };
+        if let Some(w) = write_back(&s, &touched("remote"), &touched("repository")).await {
+            out["config_warning"] = json!(w);
+        }
     }
-    Ok(to_json(&report))
+    Ok(Json(out))
+}
+
+/// Writes the stored definitions of the named remotes and repositories to
+/// the daemon's file in the configuration directory, so that the next
+/// reload does not undo what the API just did. Returns a warning when that
+/// was not possible (the change itself is in effect).
+async fn write_back(s: &AppState, remotes: &[String], repositories: &[String]) -> Option<String> {
+    let managed = s.managed_config()?;
+    if remotes.is_empty() && repositories.is_empty() {
+        return None;
+    }
+    let result = async {
+        let mut set = rr_sync::apply::export(s.runner.context()).await.map_err(|e| e.to_string())?;
+        set.remotes.retain(|r| remotes.contains(&r.name));
+        set.repositories.retain(|r| repositories.contains(&r.name));
+        tokio::task::spawn_blocking(move || managed.update(&set, &[]).map_err(|e| e.to_string()))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+    .await;
+    result.err().map(|e| {
+        let w = format!("the change is in effect, but could not be written to the configuration directory: {e}");
+        tracing::warn!("{w}");
+        w
+    })
+}
+
+/// Refuses to delete what a configuration file declares (the next reload
+/// would create it again); returns the managed file to clean up after.
+async fn deletable(s: &AppState, collection: &'static str, name: &str) -> Result<(), ApiError> {
+    let Some(managed) = s.managed_config() else { return Ok(()) };
+    let n = name.to_string();
+    let found = tokio::task::spawn_blocking(move || managed.declared_elsewhere(collection, &n))
+        .await
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    match found {
+        Some(file) => Err(ApiError(
+            StatusCode::CONFLICT,
+            format!(
+                "{name} is declared in {}; remove it there and run `rustyrepo reload`, then delete it",
+                file.display()
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
+async fn forget(s: &AppState, collection: &'static str, name: &str) {
+    let Some(managed) = s.managed_config() else { return };
+    let n = name.to_string();
+    let r = tokio::task::spawn_blocking(move || managed.update(&Default::default(), &[(collection, &n)])).await;
+    if let Ok(Err(e)) = r {
+        tracing::warn!("{name} was deleted, but is still in the configuration directory: {e}");
+    }
 }
 
 #[derive(Deserialize)]
@@ -358,7 +425,9 @@ async fn delete_remote(
     Extension(a): Extension<Actor>,
     Path(name): Path<String>,
 ) -> ApiResult<StatusCode> {
+    deletable(&s, "remotes", &name).await?;
     s.runner.context().db.delete_remote(&name).await?;
+    forget(&s, "remotes", &name).await;
     audit_log(&s, &a, "remote.delete", Some(&name), json!({})).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -417,7 +486,9 @@ async fn delete_repository(
     Extension(a): Extension<Actor>,
     Path(name): Path<String>,
 ) -> ApiResult<StatusCode> {
+    deletable(&s, "repositories", &name).await?;
     rr_sync::publish::delete_repository(s.runner.context(), &name).await?;
+    forget(&s, "repositories", &name).await;
     audit_log(&s, &a, "repository.delete", Some(&name), json!({})).await;
     s.reload_access().await;
     Ok(StatusCode::NO_CONTENT)

@@ -290,6 +290,8 @@ pub enum Strategy {
     Mirror,
     Prune,
     Rebuild,
+    /// No upstream: the repository consists of uploaded packages only.
+    Hosted,
 }
 
 impl Strategy {
@@ -298,6 +300,16 @@ impl Strategy {
             Self::Mirror => "mirror",
             Self::Prune => "prune",
             Self::Rebuild => "rebuild",
+            Self::Hosted => "hosted",
+        }
+    }
+
+    /// Value of the `strategy` column: hosted repositories are built the
+    /// way `rebuild` builds them, and the column predates the name.
+    pub fn stored_as(self) -> &'static str {
+        match self {
+            Self::Hosted => "rebuild",
+            other => other.as_str(),
         }
     }
 }
@@ -447,9 +459,14 @@ pub struct RepositorySpec {
     /// Required only when the repository has no remotes.
     #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
     pub format: Option<Format>,
+    /// Operating system the packages are for (`debian`, `almalinux`, ...).
+    /// Only shown in the web UI, which guesses it when this is not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remotes: Vec<String>,
-    /// `upload` to allow uploaded packages (strategy `rebuild`).
+    /// `upload` to allow uploaded packages (strategy `rebuild`; strategy
+    /// `hosted` always takes uploads).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
     #[serde(default)]
@@ -478,10 +495,31 @@ pub struct RepositorySpec {
 }
 
 impl RepositorySpec {
+    /// Whether packages can be uploaded into this repository.
+    pub fn accepts_uploads(&self) -> bool {
+        match self.strategy {
+            Strategy::Hosted => true,
+            Strategy::Rebuild => self.sources.iter().any(|s| s == "upload"),
+            Strategy::Mirror | Strategy::Prune => false,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         validate_name(&self.name)?;
         let n = &self.name;
-        if self.remotes.is_empty() && self.sources.is_empty() {
+        if let Some(os) = &self.os
+            && (os.is_empty()
+                || os.len() > 40
+                || !os.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
+        {
+            return Err(format!("repository {n}: invalid os {os:?} (lower-case letters, digits and '-')"));
+        }
+        if self.strategy == Strategy::Hosted && !self.remotes.is_empty() {
+            return Err(format!(
+                "repository {n}: strategy hosted takes uploads only; use mirror, prune or rebuild with a remote"
+            ));
+        }
+        if self.remotes.is_empty() && self.sources.is_empty() && self.strategy != Strategy::Hosted {
             return Err(format!("repository {n}: needs at least one remote or source"));
         }
         if self.remotes.is_empty() && self.format.is_none() {
@@ -491,6 +529,12 @@ impl RepositorySpec {
             if s != "upload" {
                 return Err(format!("repository {n}: unknown source {s:?}"));
             }
+        }
+        if self.remotes.is_empty() && matches!(self.strategy, Strategy::Mirror | Strategy::Prune) {
+            return Err(format!(
+                "repository {n}: strategy {} needs a remote; a repository of uploaded packages only uses strategy hosted",
+                self.strategy.as_str()
+            ));
         }
         match self.strategy {
             Strategy::Mirror => {
@@ -512,7 +556,7 @@ impl RepositorySpec {
                     return Err(format!("repository {n}: strategy prune needs signing_key"));
                 }
             }
-            Strategy::Rebuild => {}
+            Strategy::Rebuild | Strategy::Hosted => {}
         }
         if self.resign && self.strategy != Strategy::Mirror {
             return Err(format!("repository {n}: resign only applies to strategy mirror"));
@@ -670,6 +714,32 @@ impl ApplyFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosted_strategy() {
+        let parse = |text: &str| -> Result<(), String> {
+            let r: RepositorySpec = toml::from_str(text).map_err(|e| e.to_string())?;
+            r.validate()
+        };
+        // Uploads only: no remote, no `sources` needed.
+        let spec: RepositorySpec =
+            toml::from_str("name = \"own\"\ntype = \"deb\"\nstrategy = \"hosted\"\nos = \"debian\"").unwrap();
+        spec.validate().unwrap();
+        assert!(spec.accepts_uploads());
+        assert_eq!(spec.strategy.stored_as(), "rebuild");
+        // The older spelling keeps working.
+        parse("name = \"own\"\ntype = \"rpm\"\nstrategy = \"rebuild\"\nsources = [\"upload\"]").unwrap();
+        let e = parse("name = \"own\"\nremotes = [\"up\"]\nstrategy = \"hosted\"").unwrap_err();
+        assert!(e.contains("uploads only"), "{e}");
+        let e = parse("name = \"own\"\ntype = \"rpm\"\nstrategy = \"hosted\"\nos = \"Debian 13\"").unwrap_err();
+        assert!(e.contains("invalid os"), "{e}");
+        // The message for the other strategies says what to use instead.
+        for s in ["mirror", "prune"] {
+            let e = parse(&format!("name = \"own\"\ntype = \"rpm\"\nsources = [\"upload\"]\nstrategy = \"{s}\""))
+                .unwrap_err();
+            assert!(e.contains("strategy hosted"), "{e}");
+        }
+    }
 
     #[test]
     fn cidr() {

@@ -1,0 +1,113 @@
+# Rustyrepo behind Traefik as reverse proxy.
+#
+#   https://<host>/            web UI and API (redirects to /ui/)
+#   http(s)://<host>/<path>    the published repositories, for dnf and apt
+#   https://<host>:10443/      Traefik's own dashboard (password protected)
+#
+# Before the first start (see docs/admin-guide.md, "Docker Compose with
+# Traefik"):
+#   1. htpasswd -nB admin > traefik/dashboard-users     # dashboard login
+#   2. put the certificate into certs/tls.crt and certs/tls.key
+#      (without them Traefik answers with a self-signed certificate)
+#   3. adjust conf.d/50-compose.yaml (who may log in as root)
+#   docker compose up -d
+#   docker compose exec -T rustyrepo rustyrepo root reset-password
+#
+# The UI and the repositories share one host name: requests for /ui, /api
+# and / go to the admin listener, everything else to the content listener.
+# Publications therefore must not be called "ui" or "api". To separate them
+# by host name instead, replace the two rules below with
+# Host(`admin.example.org`) and Host(`repo.example.org`).
+name: rustyrepo
+
+services:
+  traefik:
+    image: docker.io/library/traefik:v3.6
+    restart: unless-stopped
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.docker.network=rustyrepo_proxy
+      - --providers.file.directory=/etc/traefik/dynamic
+      - --providers.file.watch=true
+      - --entrypoints.web.address=:80
+      - --entrypoints.websecure.address=:443
+      - --entrypoints.websecure.http.tls=true
+      - --entrypoints.dashboard.address=:10443
+      - --entrypoints.dashboard.http.tls=true
+      # Large packages: no limit on how long a download may take.
+      - --entrypoints.web.transport.respondingtimeouts.readtimeout=0
+      - --entrypoints.websecure.transport.respondingtimeouts.readtimeout=0
+      - --api.dashboard=true
+      - --ping=true
+      - --accesslog=true
+      - --log.level=INFO
+    ports:
+      - "80:80"
+      - "443:443"
+      - "10443:10443"
+    volumes:
+      # Read-only access to the Docker API, to find the labels below. Whoever
+      # controls this socket controls the host; see the Traefik documentation
+      # for a socket proxy if that is a concern.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./traefik/dynamic:/etc/traefik/dynamic:ro
+      - ./traefik/dashboard-users:/etc/traefik/dashboard-users:ro
+      - ./certs:/certs:ro
+    networks: [proxy]
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 30s
+      timeout: 5s
+    labels:
+      - traefik.enable=true
+      # Traefik's dashboard and API, on their own port, behind a login.
+      - traefik.http.routers.dashboard.rule=PathPrefix(`/`)
+      - traefik.http.routers.dashboard.entrypoints=dashboard
+      - traefik.http.routers.dashboard.service=api@internal
+      - traefik.http.routers.dashboard.middlewares=dashboard-auth
+      - traefik.http.middlewares.dashboard-auth.basicauth.usersfile=/etc/traefik/dashboard-users
+
+  rustyrepo:
+    image: ghcr.io/joernott/rustyrepo:0.1
+    restart: unless-stopped
+    environment:
+      TZ: Europe/Berlin
+    volumes:
+      # Packages, database, master key, and the changes made in the web UI
+      # (config/zz-rustyrepo-managed.yaml). Back it up.
+      - data:/var/lib/rustyrepo
+      # Site settings; further *.yaml files can be mounted next to it.
+      - ./conf.d/50-compose.yaml:/etc/rustyrepo/conf.d/50-compose.yaml:ro
+    networks: [proxy]
+    labels:
+      - traefik.enable=true
+      # Repositories: plain HTTP and HTTPS (packages are signed; many
+      # installers start with HTTP).
+      - traefik.http.routers.rustyrepo-content.rule=PathPrefix(`/`)
+      - traefik.http.routers.rustyrepo-content.entrypoints=web,websecure
+      - traefik.http.routers.rustyrepo-content.service=rustyrepo-content
+      - traefik.http.services.rustyrepo-content.loadbalancer.server.port=8080
+      # Web UI and API: HTTPS only. The longer rule wins over the one above.
+      - traefik.http.routers.rustyrepo-admin.rule=Path(`/`) || PathPrefix(`/ui`) || PathPrefix(`/api/`)
+      - traefik.http.routers.rustyrepo-admin.entrypoints=websecure
+      - traefik.http.routers.rustyrepo-admin.service=rustyrepo-admin
+      - traefik.http.services.rustyrepo-admin.loadbalancer.server.port=8081
+      # The same paths over plain HTTP are sent to HTTPS.
+      - traefik.http.routers.rustyrepo-admin-http.rule=Path(`/`) || PathPrefix(`/ui`) || PathPrefix(`/api/`)
+      - traefik.http.routers.rustyrepo-admin-http.entrypoints=web
+      - traefik.http.routers.rustyrepo-admin-http.service=rustyrepo-admin
+      - traefik.http.routers.rustyrepo-admin-http.middlewares=to-https
+      - traefik.http.middlewares.to-https.redirectscheme.scheme=https
+      - traefik.http.middlewares.to-https.redirectscheme.permanent=true
+
+networks:
+  proxy:
+    # A fixed subnet, so that rustyrepo can be told which addresses are the
+    # proxy (auth.trusted_proxies in conf.d/50-compose.yaml).
+    ipam:
+      config:
+        - subnet: 172.31.253.0/24
+
+volumes:
+  data:

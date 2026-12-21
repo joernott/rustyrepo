@@ -441,6 +441,35 @@ fn yaml_directory_declarations_and_reload() {
     assert!(lines.iter().any(|l| l["message"] == "configuration reloaded" && l["level"] == "INFO"), "{log}");
     assert!(lines.iter().all(|l| l["timestamp"].is_string()), "{log}");
 
+    // Changes made through the API (and so the web UI) are written to the
+    // daemon's own file in the directory, and a reload keeps them although
+    // 40-more.yaml declares `extra` differently.
+    let token = env.ok(&["token", "create", "ci", "--role", "admin"]).trim().to_string();
+    let change = env.dir.path().join("change.yaml");
+    std::fs::write(
+        &change,
+        "repositories:\n  extra:\n    remotes: [up]\n    schedule: '0 4 * * *'\n  own:\n    type: deb\n    strategy: hosted\n",
+    )
+    .unwrap();
+    let (ok, out, err) = env.remote(&token, &["apply", "-f", change.to_str().unwrap()]);
+    assert!(ok, "{out}\n{err}");
+    let managed = conf.join("zz-rustyrepo-managed.yaml");
+    let text = std::fs::read_to_string(&managed).unwrap();
+    assert!(text.contains("extra:") && text.contains("0 4 * * *") && text.contains("strategy: hosted"), "{text}");
+    assert!(!text.contains("el9:"), "only what was changed: {text}");
+    let (ok, out, err) = env.cli(&["reload"]);
+    assert!(ok && !out.contains("update"), "{out}\n{err}");
+    assert!(env.ok(&["--json", "repo", "show", "extra"]).contains("0 4 * * *"));
+    // What another file declares cannot be deleted through the API; what
+    // only the daemon's file holds can, and leaves it.
+    let (ok, _, err) = env.remote(&token, &["repo", "delete", "extra"]);
+    assert!(!ok && err.contains("40-more.yaml"), "{err}");
+    let (ok, out, err) = env.remote(&token, &["repo", "delete", "own"]);
+    assert!(ok, "{out}\n{err}");
+    assert!(!std::fs::read_to_string(&managed).unwrap().contains("own:"));
+    let (ok, out, err) = env.cli(&["reload"]);
+    assert!(ok && !out.contains("own"), "{out}\n{err}");
+
     // An invalid file: the command fails and names it, the daemon is not
     // touched and keeps running with what it has.
     write("95-broken.yaml", "log:\n  levell: debug\n");

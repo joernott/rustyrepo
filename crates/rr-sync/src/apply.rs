@@ -194,7 +194,7 @@ pub async fn apply(ctx: &Context, file: &ApplyFile, dry_run: bool) -> Result<App
             ctx.db.repository(&spec.name).await?.id
         } else {
             let v = serde_json::to_value(&spec).map_err(|e| SyncError::Other(e.to_string()))?;
-            ctx.db.upsert_repository(&spec.name, format.as_str(), spec.strategy.as_str(), &v).await?
+            ctx.db.upsert_repository(&spec.name, format.as_str(), spec.strategy.stored_as(), &v).await?
         };
         let wanted: Vec<&str> = spec.publications.iter().map(|p| p.path.as_str()).collect();
         for p in ctx.db.publications(Some(id)).await? {

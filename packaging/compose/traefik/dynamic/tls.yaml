@@ -1,0 +1,17 @@
+# The certificate Traefik answers with on 443 and 10443. Replace the two
+# files in ../certs (PEM; the certificate followed by its chain) and Traefik
+# picks them up without a restart. Without them it uses a self-signed
+# certificate.
+#
+# To let Traefik get certificates from Let's Encrypt instead, remove this
+# file and configure a certificate resolver:
+# https://doc.traefik.io/traefik/https/acme/
+tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: /certs/tls.crt
+        keyFile: /certs/tls.key
+  options:
+    default:
+      minVersion: VersionTLS12

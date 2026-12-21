@@ -1,0 +1,2 @@
+Put the TLS certificate here as tls.crt (certificate and chain, PEM) and its
+key as tls.key. Neither is part of the repository.

@@ -290,8 +290,7 @@ repositories:
 
   internal-el9:
     type: rpm
-    strategy: rebuild
-    sources: [upload]
+    strategy: hosted
     signing_key: rustyrepo-2027
     filters:
       keep_newest: 5

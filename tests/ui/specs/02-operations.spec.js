@@ -58,7 +58,19 @@ test('admin operations', async ({ page, request }) => {
     await page.getByRole('link', { name: 'Repositories' }).click();
     await page.getByRole('link', { name: 'New repository' }).click();
     await page.getByLabel('Name', { exact: true }).fill('el9');
-    await page.getByLabel('Remote', { exact: true }).selectOption('fixtures');
+    // Without a remote only "hosted" fits; with one, the strategies that sync.
+    await expect(page.getByLabel('Strategy', { exact: true }).locator('option')).toHaveText([/^hosted/]);
+    await page.getByLabel('Packages come from').selectOption('fixtures');
+    await expect(page.getByLabel('Strategy', { exact: true }).locator('option')).toHaveText([/^mirror/, /^prune/, /^rebuild/]);
+    await expect(page.getByLabel('Type', { exact: true })).toBeDisabled();
+    await expect(page.getByLabel('Architectures')).toBeHidden();
+    await page.getByLabel('Strategy', { exact: true }).selectOption('prune');
+    // Architectures: suggestions of the type, or anything typed.
+    await page.getByLabel('Architectures').fill('x86_64');
+    await page.getByLabel('Architectures').fill('loongarch64');
+    await page.getByLabel('Architectures').press('Enter');
+    await expect(page.locator('.chip')).toHaveText(['x86_64×', 'loongarch64×']);
+    await page.getByLabel('Strategy', { exact: true }).selectOption('mirror');
     await page.getByLabel('publication path').fill('el9/os');
     await page.getByRole('button', { name: 'Add publication' }).click();
     await page.getByLabel('publication path').nth(1).fill('el9/prod');
@@ -66,6 +78,12 @@ test('admin operations', async ({ page, request }) => {
     await page.getByRole('button', { name: 'Save' }).click();
     await expect(page).toHaveURL(/#\/repositories\/el9$/);
     await expect(page.getByRole('cell', { name: 'el9/prod' })).toBeVisible();
+    // The headline carries the way back and the logo guessed from the name.
+    await expect(page.getByRole('heading', { name: /^Repositories \/ .*el9$/ })).toBeVisible();
+    await expect(page.locator('h1 img.os')).toHaveAttribute('src', 'assets/os/redhat.svg');
+    await page.getByRole('heading').getByRole('link', { name: 'Repositories' }).click();
+    await expect(page.locator('td img.os')).toHaveCount(1);
+    await page.getByRole('link', { name: 'el9' }).click();
   });
 
   await test.step('sync and follow the job log', async () => {
@@ -116,9 +134,13 @@ test('admin operations', async ({ page, request }) => {
   await test.step('upload packages to a rebuild repository and remove one', async () => {
     await page.goto('/ui/#/repositories/new');
     await page.getByLabel('Name', { exact: true }).fill('local');
+    // The example path follows the type.
+    await page.getByLabel('Type', { exact: true }).selectOption('deb');
+    await expect(page.getByLabel('publication path')).toHaveAttribute('placeholder', 'debian/trixie');
     await page.getByLabel('Type', { exact: true }).selectOption('rpm');
-    await page.getByLabel('Strategy', { exact: true }).selectOption('rebuild');
-    await page.getByLabel('Allow uploads').check();
+    await expect(page.getByLabel('publication path')).toHaveAttribute('placeholder', 'el9/os/x86_64');
+    await expect(page.getByLabel('Strategy', { exact: true })).toHaveValue('hosted');
+    await expect(page.getByLabel('Schedule (cron)')).toBeHidden();
     await page.getByLabel('Signing key').selectOption('repo');
     await page.getByLabel('publication path').fill('local');
     await page.getByRole('button', { name: 'Save' }).click();

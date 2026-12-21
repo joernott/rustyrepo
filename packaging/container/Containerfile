@@ -16,7 +16,8 @@ RUN apt-get update \
  && groupadd -r -g 10001 rustyrepo \
  && useradd -r -u 10001 -g rustyrepo -d /var/lib/rustyrepo -s /usr/sbin/nologin rustyrepo \
  && install -d -o rustyrepo -g rustyrepo -m 0750 /var/lib/rustyrepo \
- && install -d -m 0755 /etc/rustyrepo/conf.d
+ && install -d -m 0755 /etc/rustyrepo/conf.d \
+ && ln -s /var/lib/rustyrepo/config/zz-rustyrepo-managed.yaml /etc/rustyrepo/conf.d/zz-rustyrepo-managed.yaml
 
 ARG TARGETPLATFORM
 COPY --chmod=0755 ${TARGETPLATFORM}/rustyrepo /usr/bin/rustyrepo

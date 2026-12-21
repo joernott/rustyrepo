@@ -25,6 +25,8 @@ UMask=0027
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/var/lib/rustyrepo
+# Changes made in the web UI or through the API are written to this one file.
+ReadWritePaths=-/etc/rustyrepo/conf.d/zz-rustyrepo-managed.yaml
 # /var/log/rustyrepo, for log.file.
 LogsDirectory=rustyrepo
 LogsDirectoryMode=0750

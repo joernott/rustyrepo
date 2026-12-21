@@ -209,8 +209,7 @@ and publishes atomically:
 repositories:
   internal-el9:
     type: rpm
-    strategy: rebuild
-    sources: [upload]
+    strategy: hosted
     signing_key: repo
     upload_gpg_keys: [/etc/rustyrepo/keys/build-signing.asc]   # optional: require signed packages
     publications:
