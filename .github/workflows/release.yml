@@ -33,7 +33,7 @@ jobs:
             platform: linux/arm64
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Tag matches the crate version
         run: |
           v=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="rustyrepo") | .version')
@@ -58,7 +58,7 @@ jobs:
           install -D -m 0755 target/${{ matrix.target }}/dist/rustyrepo packaging/container/${{ matrix.platform }}/rustyrepo
           docker build -t "rustyrepo:${GITHUB_REF_NAME#v}" -f packaging/container/Containerfile packaging/container
           TARGET=${{ matrix.target }} ENGINE=docker packaging/test-packages.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.target }}
           path: |
@@ -75,8 +75,8 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: dist-*
           path: dist
@@ -89,15 +89,15 @@ jobs:
           for f in *; do
             cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
           done
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             dist/rustyrepo*
             dist/SHA256SUMS
 
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -109,14 +109,14 @@ jobs:
           install -m 0755 "dist/rustyrepo-$v-x86_64-unknown-linux-musl" packaging/container/linux/amd64/rustyrepo
           install -m 0755 "dist/rustyrepo-$v-aarch64-unknown-linux-musl" packaging/container/linux/arm64/rustyrepo
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ env.IMAGE }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
       - id: push
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: packaging/container
           file: packaging/container/Containerfile
@@ -128,7 +128,7 @@ jobs:
           sbom: true
       - name: Sign the image
         run: cosign sign --yes "${IMAGE}@${{ steps.push.outputs.digest }}"
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@v4
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.push.outputs.digest }}

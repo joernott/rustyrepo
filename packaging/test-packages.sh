@@ -109,12 +109,20 @@ SCRIPT
 chmod 755 "$WORK/test.sh"
 
 FAILED=0
+# In GitHub Actions a failure also becomes an annotation of the run, which is
+# readable without opening the log.
+annotate() { # title file
+    [ -n "${GITHUB_ACTIONS:-}" ] || return 0
+    printf '::error title=%s::%s\n' "$1" \
+        "$(tail -c 3000 "$2" | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')"
+}
 run() { # image kind
     printf '%-34s ' "$1"
     if $ENGINE run --rm -v "$WORK:/pkg:ro" "$1" /pkg/test.sh "$2" >"$WORK/log" 2>&1; then
         echo ok
     else
         echo FAILED; sed 's/^/    /' "$WORK/log"; FAILED=1
+        annotate "package test $1" "$WORK/log"
     fi
 }
 for img in debian:12 debian:13 ubuntu:22.04 ubuntu:24.04; do run "docker.io/library/$img" deb; done
@@ -124,20 +132,41 @@ for img in almalinux:8 almalinux:9 almalinux:10; do run "docker.io/library/$img"
 IMAGE=${IMAGE:-rustyrepo:$VERSION}
 printf '%-34s ' "$IMAGE"
 C=rr-pkgtest-$$
+# Whether the output of a command contains a text. Not `command | grep -q`:
+# grep stops reading at the first match, the command may then die of SIGPIPE,
+# and with pipefail that is a failure although the text is there.
+has() { # text command...
+    local text=$1 out
+    shift
+    out=$("$@" 2>/dev/null) && [[ $out == *"$text"* ]]
+}
+ready() {
+    for _ in $(seq 60); do
+        $ENGINE exec $C rustyrepo health >/dev/null 2>&1 && return 0
+        sleep 0.5
+    done
+    return 1
+}
+exec 9>"$WORK/trace"; BASH_XTRACEFD=9; set -x
 if $ENGINE run -d --name $C -v $C:/var/lib/rustyrepo "$IMAGE" >/dev/null \
-    && sleep 3 && $ENGINE exec $C rustyrepo health >/dev/null \
+    && ready \
     && $ENGINE exec $C rustyrepo token create pkgtest --role viewer >/dev/null 2>&1 \
-    && $ENGINE restart $C >/dev/null && sleep 3 \
-    && $ENGINE exec $C rustyrepo token list | grep -q pkgtest \
-    && $ENGINE exec $C rustyrepo reload | grep -q "configuration reloaded" \
-    && $ENGINE logs $C 2>/dev/null | grep -q '"message":"configuration reloaded"' \
+    && $ENGINE restart $C >/dev/null && ready \
+    && has pkgtest $ENGINE exec $C rustyrepo token list \
+    && has "configuration reloaded" $ENGINE exec $C rustyrepo reload \
+    && has '"message":"configuration reloaded"' $ENGINE logs $C \
     && $ENGINE exec $C sh -c 'printf "repositories:\n  own:\n    type: deb\n    strategy: hosted\n" >/tmp/own.yaml \
         && RUSTYREPO_TOKEN=$(rustyrepo token create pkgadmin --role admin 2>/dev/null) rustyrepo --server http://127.0.0.1:8081 apply -f /tmp/own.yaml >/dev/null \
         && grep -q own /var/lib/rustyrepo/config/zz-rustyrepo-managed.yaml && rustyrepo reload >/dev/null' \
     && [ "$($ENGINE exec $C stat -c %a /var/lib/rustyrepo/secrets/master.key)" = 600 ]; then
     echo ok
 else
-    echo FAILED; $ENGINE logs $C 2>&1 | tail -20 | sed 's/^/    /'; FAILED=1
+    set +x
+    # The last command of the trace is the one that failed.
+    { $ENGINE logs $C 2>&1 | tail -20; tail -4 "$WORK/trace"; } >"$WORK/log"
+    echo FAILED; sed 's/^/    /' "$WORK/log"; FAILED=1
+    annotate "container test" "$WORK/log"
 fi
+set +x
 $ENGINE rm -f $C >/dev/null; $ENGINE volume rm $C >/dev/null
 exit $FAILED
