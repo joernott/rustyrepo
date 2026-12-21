@@ -74,8 +74,8 @@ provenance attestation:
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS
-gh attestation verify rustyrepo_1.0.0-1_amd64.deb --repo OWNER/rustyrepo
-cosign verify ghcr.io/OWNER/rustyrepo:1.0.0 \
+gh attestation verify rustyrepo_0.1.0-1_amd64.deb --repo OWNER/rustyrepo
+cosign verify ghcr.io/OWNER/rustyrepo:0.1.0 \
     --certificate-identity-regexp 'https://github.com/OWNER/rustyrepo/' \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -83,7 +83,7 @@ cosign verify ghcr.io/OWNER/rustyrepo:1.0.0 \
 ### Debian and Ubuntu
 
 ```sh
-apt install ./rustyrepo_1.0.0-1_amd64.deb
+apt install ./rustyrepo_0.1.0-1_amd64.deb
 rustyrepo root reset-password        # break-glass password, see auth.md
 systemctl enable --now rustyrepo
 ```
@@ -91,7 +91,7 @@ systemctl enable --now rustyrepo
 ### RHEL, AlmaLinux, Rocky Linux, Oracle Linux (EL 8 to 10)
 
 ```sh
-dnf install ./rustyrepo-1.0.0-1.x86_64.rpm
+dnf install ./rustyrepo-0.1.0-1.x86_64.rpm
 rustyrepo root reset-password
 systemctl enable --now rustyrepo
 ```
@@ -124,7 +124,7 @@ first (at least `data_dir` if the data should live elsewhere, see
 For other distributions, or to run without packages:
 
 ```sh
-install -m 0755 rustyrepo-1.0.0-x86_64-unknown-linux-musl /usr/bin/rustyrepo
+install -m 0755 rustyrepo-0.1.0-x86_64-unknown-linux-musl /usr/bin/rustyrepo
 groupadd -r rustyrepo
 useradd -r -g rustyrepo -d /var/lib/rustyrepo -s /usr/sbin/nologin rustyrepo
 install -d -o root -g rustyrepo -m 0750 /etc/rustyrepo
@@ -201,6 +201,24 @@ hardlinked from `tmp/` and `staging/` into the pool and from the pool into
 `trees/`; hardlinks do not cross file systems. The database may live
 elsewhere (`database`), but keep it on a local file system, not NFS.
 
+**`data_dir` on NFS.** The pool, trees and staging may live on an NFS share
+(tested with NFS v3): hardlinks, renames and file locks work there. Keep the
+database local and mount the share at boot, before the daemon starts:
+
+```text
+# /etc/fstab
+nfs-server:/export/rustyrepo  /srv/rustyrepo  nfs  rw,nfsvers=3,hard,nosuid,nodev,noexec,_netdev  0  0
+```
+```toml
+# /etc/rustyrepo/rustyrepo.toml
+data_dir = "/srv/rustyrepo"
+database = "/var/lib/rustyrepo/rustyrepo.db"
+```
+
+The exported directory must be owned by the `rustyrepo` user (same uid on the
+server) and must not be squashed to `nobody`. Add the mount to the unit, see
+below.
+
 ### The systemd unit
 
 `rustyrepo.service` runs `/usr/bin/rustyrepo -c /etc/rustyrepo/rustyrepo.toml serve`
@@ -221,9 +239,16 @@ The unit is sandboxed: `ProtectSystem=strict` with write access only to
   systemctl edit rustyrepo
   ```
   ```ini
+  [Unit]
+  RequiresMountsFor=/srv/rustyrepo
+
   [Service]
   ReadWritePaths=/srv/rustyrepo
   ```
+
+  `RequiresMountsFor` starts the daemon only after the file system is
+  mounted; without it the daemon would create an empty `data_dir` on the
+  mount point.
 - Files below `/home`, `/root` and `/run/user` are invisible to the daemon.
   Put upstream password files, client certificates, SSH keys and trusted GPG
   keys below `/etc/rustyrepo` (group `rustyrepo`, mode 0640) or in system

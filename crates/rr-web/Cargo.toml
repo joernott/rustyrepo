@@ -16,12 +16,12 @@ httpdate = "1.0.4"
 hyper = "1.13.1"
 hyper-util = { version = "0.1.22", features = ["server-auto", "tokio", "service"] }
 percent-encoding = "2.3.2"
-rr-auth = { version = "1.0.0", path = "../rr-auth" }
-rr-core = { version = "1.0.0", path = "../rr-core" }
-rr-db = { version = "1.0.0", path = "../rr-db" }
-rr-jobs = { version = "1.0.0", path = "../rr-jobs" }
-rr-pgp = { version = "1.0.0", path = "../rr-pgp" }
-rr-sync = { version = "1.0.0", path = "../rr-sync" }
+rr-auth = { version = "0.1.0", path = "../rr-auth" }
+rr-core = { version = "0.1.0", path = "../rr-core" }
+rr-db = { version = "0.1.0", path = "../rr-db" }
+rr-jobs = { version = "0.1.0", path = "../rr-jobs" }
+rr-pgp = { version = "0.1.0", path = "../rr-pgp" }
+rr-sync = { version = "0.1.0", path = "../rr-sync" }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
 rustls-pki-types = "1.16.0"
 serde = { version = "1.0.230", features = ["derive"] }

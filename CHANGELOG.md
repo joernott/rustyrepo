@@ -5,11 +5,12 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow uses the
 section of the tagged version as the release notes.
 
-## [1.0.0] - unreleased
+## [0.1.0] - unreleased
 
-First release. Rustyrepo replaces reposync, rsync scripts and createrepo_c
-with one program: a CLI and a daemon that mirror, filter, re-sign, rebuild
-and serve RPM and APT repositories.
+First release, a minimum viable product. It has not been tested extensively
+yet; more iterations follow before 1.0.0. Rustyrepo replaces reposync, rsync
+scripts and createrepo_c with one program: a CLI and a daemon that mirror,
+filter, re-sign, rebuild and serve RPM and APT repositories.
 
 ### Repositories
 - RPM (rpm-md) and APT repositories with three strategies: `mirror`

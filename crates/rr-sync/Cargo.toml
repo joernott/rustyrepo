@@ -9,13 +9,13 @@ rust-version.workspace = true
 [dependencies]
 futures-util = "0.3.34"
 jiff = "1.1.1"
-rr-core = { version = "1.0.0", path = "../rr-core" }
-rr-db = { version = "1.0.0", path = "../rr-db" }
-rr-deb = { version = "1.0.0", path = "../rr-deb" }
-rr-fetch = { version = "1.0.0", path = "../rr-fetch" }
-rr-pgp = { version = "1.0.0", path = "../rr-pgp" }
-rr-rpm = { version = "1.0.0", path = "../rr-rpm" }
-rr-store = { version = "1.0.0", path = "../rr-store" }
+rr-core = { version = "0.1.0", path = "../rr-core" }
+rr-db = { version = "0.1.0", path = "../rr-db" }
+rr-deb = { version = "0.1.0", path = "../rr-deb" }
+rr-fetch = { version = "0.1.0", path = "../rr-fetch" }
+rr-pgp = { version = "0.1.0", path = "../rr-pgp" }
+rr-rpm = { version = "0.1.0", path = "../rr-rpm" }
+rr-store = { version = "0.1.0", path = "../rr-store" }
 rustix = { version = "1.1.6", features = ["fs"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

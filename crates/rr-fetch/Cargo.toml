@@ -10,8 +10,8 @@ rust-version.workspace = true
 async-trait = "0.1.92"
 futures-util = "0.3.34"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "stream", "http2"] }
-rr-core = { version = "1.0.0", path = "../rr-core" }
-rr-store = { version = "1.0.0", path = "../rr-store" }
+rr-core = { version = "0.1.0", path = "../rr-core" }
+rr-store = { version = "0.1.0", path = "../rr-store" }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
 thiserror = "2.0.21"
 tokio = { version = "1.55.0", features = ["rt", "macros", "time", "process", "fs", "io-util", "sync"] }
