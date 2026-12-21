@@ -1,0 +1,65 @@
+Package: foo
+Architecture: arm64
+Version: 1.0-1
+Priority: optional
+Section: utils
+Maintainer: Test Vendor <test-vendor@example.invalid>
+Installed-Size: 8
+Filename: pool/main/f/foo/foo_1.0-1_arm64.deb
+Size: 876
+MD5sum: 8bb21a0b818dc91c7a4c3ada4a2930ff
+SHA1: a47f9af5f158b4639ab32b9f797972cc11cae503
+SHA256: 27c73468b553465fe670b1df8bb34ebf20b6e5af213f4284d450f390adaa8437
+SHA512: 7badb55aaef769e9491a6084255383bb0979aff746ce45f09ab7e0417b0c0e7f5f386287b81f7fcfd89bc0a7a54ef36206854825472c2800768f7c0e1f4af88d
+Description: Foo for ARM
+ Foo for ARM. Test package for Rustyrepo.
+
+Package: hello
+Architecture: all
+Version: 1.0-1
+Priority: optional
+Section: utils
+Maintainer: Test Vendor <test-vendor@example.invalid>
+Installed-Size: 8
+Filename: pool/main/h/hello/hello_1.0-1_all.deb
+Size: 876
+MD5sum: 8d070b1c8172f91c1120bd35a044b689
+SHA1: 3b6ca07736303bca21d5a754f47462ab2ff914e1
+SHA256: e72f0d839c61b2dd8d13a71e90c55e9320d9de929c5ab74a88d486f36fb725bc
+SHA512: d12f358a1f9f419b6574f14c65e6815c21145e46f3c939bb1bd11b6b9ca8eec7dc03a3f3361c5c609b2398d992c1f79fec16497bb5fe8d4f37d30e5dd3e0e528
+Description: Hello world
+ Hello world. Test package for Rustyrepo.
+
+Package: hello
+Architecture: all
+Version: 1.1-1
+Priority: optional
+Section: utils
+Maintainer: Test Vendor <test-vendor@example.invalid>
+Installed-Size: 8
+Depends: world (>= 2.0)
+Filename: pool/main/h/hello/hello_1.1-1_all.deb
+Size: 892
+MD5sum: 8331df6c2abd8ebb1b0f4ed920b5e27c
+SHA1: 15dd554773c75a6b5aea505923d49bc4132f1eae
+SHA256: 83c9069f1ee7a35f07846f3552f3f02f599c4e0b0287e557498b359a9c53b998
+SHA512: e7bc4d0f9f882e0cbed027fa775af593b527fcc0b1000172916740ca4387c6588f7bb1e52dbaa0b4bf5338e547ab2141281668c241839ecf978629e052a8234e
+Description: Hello world
+ Hello world. Test package for Rustyrepo.
+
+Package: world
+Architecture: all
+Version: 2.0-1
+Priority: optional
+Section: utils
+Maintainer: Test Vendor <test-vendor@example.invalid>
+Installed-Size: 8
+Filename: pool/main/w/world/world_2.0-1_all.deb
+Size: 868
+MD5sum: ffa0197386b5fb459c290d6fd7eb5faf
+SHA1: 68f40936ac3ae295124d1ac1e1b0df802c002018
+SHA256: 748a8b287e150e09ad00e71df9ed321f1381ce9a52aaa4b449d0ab0e15582c5f
+SHA512: 5e7b79d2b8115260cfa4b2ee8ccf0ea2f317b98714450d59f9232e389b474c42f786f46e4388685418ad29b1ed49a6e5ef9bfb2555e920df53f6f2bf9e1daf0d
+Description: The world
+ The world. Test package for Rustyrepo.
+

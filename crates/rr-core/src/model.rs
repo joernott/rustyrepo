@@ -354,6 +354,34 @@ pub enum Follow {
     Latest,
 }
 
+/// Settings for APT repositories we generate (`rebuild` with uploads).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AptOptions {
+    /// Suite (and codename) of the generated repository, default `stable`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suite: Option<String>,
+    /// Component uploads go into, default `main`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component: Option<String>,
+    /// Architectures to publish (`all` packages appear in each), default `amd64`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub architectures: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+impl AptOptions {
+    pub fn suite(&self) -> &str {
+        self.suite.as_deref().unwrap_or("stable")
+    }
+    pub fn component(&self) -> &str {
+        self.component.as_deref().unwrap_or("main")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RepositorySpec {
@@ -371,6 +399,9 @@ pub struct RepositorySpec {
     /// Strategy `mirror`: replace the upstream signature with ours.
     #[serde(default, skip_serializing_if = "is_default")]
     pub resign: bool,
+    /// APT: suite, component and architectures of generated repositories.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apt: Option<AptOptions>,
     /// Uploaded packages must be signed by one of these keys (optional).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upload_gpg_keys: Vec<std::path::PathBuf>,
@@ -434,6 +465,13 @@ impl RepositorySpec {
         }
         for p in &self.publications {
             validate_publication_path(&p.path).map_err(|e| format!("repository {n}: {e}"))?;
+        }
+        if let Some(a) = &self.apt {
+            for v in [a.suite(), a.component()].into_iter().chain(a.architectures.iter().map(String::as_str)) {
+                if v.is_empty() || !v.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) {
+                    return Err(format!("repository {n}: invalid APT name {v:?}"));
+                }
+            }
         }
         for d in [&self.filters.newer_than, &self.filters.older_than].into_iter().flatten() {
             parse_date(d).ok_or_else(|| format!("repository {n}: invalid date {d:?} (use YYYY-MM-DD)"))?;

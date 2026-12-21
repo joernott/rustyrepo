@@ -1,0 +1,24 @@
+Acquire-By-Hash: yes
+Architectures: amd64 arm64
+Codename: stable
+Components: main
+Date: Mon, 21 Dec 2026 00:08:52 +0000
+Label: Test
+Origin: Test
+Suite: stable
+MD5Sum:
+ 8be75f7644de41e2492eef03a3a56cb9              125 main/Contents-amd64.gz
+ e73e51c060db2b68e6db8d6d6e142029             3564 main/binary-amd64/Packages
+ 52aacb17d2961173983d81f1a169afb3             1405 main/binary-amd64/Packages.gz
+ 28c2251682182cb416507ba435f2e693             1396 main/binary-amd64/Packages.xz
+ 7ab9bc850ab1b950f689292ca1cd23d5             2932 main/binary-arm64/Packages
+ e214bbf2e46375e68244cbe77672e617             1214 main/binary-arm64/Packages.gz
+ 115e314be6a1a6272e11d4abd88fb176             1212 main/binary-arm64/Packages.xz
+SHA256:
+ 5a569ae3f674e92f7588463ce8e16dc466fbed20e6eabe526497ccda5d2831d9              125 main/Contents-amd64.gz
+ 876d3c4a71c4871c35140c079b388dbb9e8f2ba96efb1b46ff90b5fb48d071d4             3564 main/binary-amd64/Packages
+ fb8aaa8a334f6feb2712fd2745ecd6f3c989ac3410cdd713bafbf26de1eed331             1405 main/binary-amd64/Packages.gz
+ ad8c946f382b54af6a4137a4726195c9682e676456a2da6db14ba28ec7e54d96             1396 main/binary-amd64/Packages.xz
+ 8b184637edac3934bcdddeca1b9cfb91d8f16d9a125bd0009151c168bb8dafc5             2932 main/binary-arm64/Packages
+ 559aaacc3e36773109b08c7c6b5e15270abe72fed537d002bbddacea0a41c282             1214 main/binary-arm64/Packages.gz
+ 1ca48364760ab6d0a90a5873c60201a43cc03c73194cd0f26d0a7c04faa78d7f             1212 main/binary-arm64/Packages.xz
