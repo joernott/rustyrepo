@@ -162,7 +162,7 @@ This covers vendor repositories whose index lists packages the account may not d
 - Private keys are stored encrypted with a master key, held in a file outside the DB (e.g. `/etc/rustyrepo/master.key`).
 - Optionally an external signing command can be used instead (`gpg`, HSM wrapper).
 - Each repository signed by Rustyrepo includes its public key at a well-known path: `repodata/repomd.xml.key` (RPM, where dnf and zypper look for it) and `archive-key.asc` (APT, armored, usable with `Signed-By:`).
-- Key rotation: a new key can sign alongside the old one for a transition period. APT accepts multiple signatures in InRelease; for RPM, rotation is a documented two-step client update.
+- Key rotation: clients first trust the new key next to the old one, then the repository switches its `signing_key` (one signature at a time; see docs/vendor-repositories.md).
 
 ### 4.8 Process architecture
 
@@ -185,7 +185,7 @@ Both can use TLS (rustls) or run behind a reverse proxy.
 - Bootstrap configuration (listeners, data dir, DB path, logging, LDAP/OIDC settings, master key path) lives in `/etc/rustyrepo/rustyrepo.toml`.
 - Remotes, repositories, publications and schedules live in **SQLite** (WAL mode), edited via the UI, API or CLI.
 - A declarative workflow is supported with `rustyrepo apply -f repos.toml` (idempotent, with `--dry-run` showing a diff) and `rustyrepo export`.
-- Secrets (upstream passwords, tokens, client keys, rsync passwords) are encrypted with the master key. They are write-only in the UI/API and never logged.
+- Inline secrets (upstream passwords and tokens, local signing keys) are encrypted with the master key. Credentials given as files (`password_file`, `token_file`, SSH and TLS client keys) stay files on the host. Secrets are write-only in the UI/API and never logged.
 
 ### 4.10 Jobs, scheduling and logging
 
@@ -212,7 +212,7 @@ Both can use TLS (rustls) or run behind a reverse proxy.
 **Break-glass account `root`**
 - Always exists and always has the `admin` role. It works when LDAP and OIDC are unreachable or misconfigured, which is its purpose.
 - Its password (argon2id) is set during `rustyrepo init`. It can only be reset on the host with `rustyrepo root reset-password`, which needs filesystem access to the DB. It cannot be changed via the API by anyone else.
-- It is allowed only from configurable source networks (default: loopback and the admin listener's allowlist). It cannot own API tokens. It has a short session lifetime.
+- It is allowed only from configurable source networks (`auth.root.allow`, default: loopback). It cannot own API tokens. It has a short session lifetime.
 - Every root login (successful or failed) is written to the audit log at `WARN` level and shown as a banner in the UI. A webhook can be sent if configured.
 - Login is rate-limited, with lockout backoff. This applies to all password logins.
 

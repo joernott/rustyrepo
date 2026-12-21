@@ -4,19 +4,29 @@ Rustyrepo mirrors, filters, re-signs and serves **RPM** and **APT**
 repositories. It replaces `reposync`, `rsync` scripts and `createrepo_c` with
 one tool that has a CLI, a REST API and a web UI.
 
-> Status: early development (RPM, APT, daemon, packages, login and the web UI
-> work; hardening for 1.0 follows). See [docs/concept.md](docs/concept.md) and
-> [docs/implementation-plan.md](docs/implementation-plan.md).
+> Status: 1.0.0 release candidate. See [CHANGELOG.md](CHANGELOG.md).
 
-## Features (planned for 1.0)
+## Features
 
 - Mirror upstream repositories over HTTP(S), rsync or `file://`, with authentication
 - Every sync is an immutable snapshot; publication switches are atomic
 - **Prune and re-sign** vendor repositories that list packages you may not download
-- Filter repositories (architecture, names, newest N versions) and sign the result
-- Host your own packages (`createrepo_c` replacement)
-- Scheduler, REST API, web UI with live job logs
+- Filter repositories (architecture, names, newest N versions, build dates) and sign the result
+- Combine several upstreams and your own uploads into one repository (`rebuild`)
+- Host your own packages; `rustyrepo createrepo` replaces `createrepo_c`
+- Dependency closure checks with lookaside repositories (like `dnf repoclosure`)
+- Scheduler, REST API, web UI with live job logs, Prometheus metrics
 - Login via LDAP (Active Directory, Samba AD, OpenLDAP), OIDC, and a break-glass `root` account
+
+## Documentation
+
+- [Administration guide](docs/admin-guide.md): installation, configuration reference, operations, backup
+- [Vendor repositories](docs/vendor-repositories.md): prune and re-sign a third-party repository, client configuration
+- [Authentication](docs/auth.md): LDAP, OIDC, roles, tokens, the `root` account
+- [Migration](docs/migration.md) from reposync, createrepo_c, debmirror and rsync scripts
+- [REST API](docs/api.md)
+- [Security notes](docs/security.md)
+- Design: [concept](docs/concept.md), [implementation plan](docs/implementation-plan.md)
 
 ## Building
 
