@@ -1,0 +1,37 @@
+# Rustyrepo container image: static binary on a small Debian base that
+# provides rsync and ssh for rsync upstreams.
+#   packaging/build-packages.sh builds it; it expects the binary in
+#   <TARGETPLATFORM>/rustyrepo next to this file (e.g. linux/amd64/rustyrepo).
+#
+#   docker run -d -p 8080:8080 -p 127.0.0.1:8081:8081 \
+#       -v rustyrepo-data:/var/lib/rustyrepo ghcr.io/OWNER/rustyrepo
+#
+# The admin listener (8081) has the API; do not publish it to untrusted
+# networks.
+FROM docker.io/library/debian:trixie-slim
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates rsync openssh-client tzdata \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd -r -g 10001 rustyrepo \
+ && useradd -r -u 10001 -g rustyrepo -d /var/lib/rustyrepo -s /usr/sbin/nologin rustyrepo \
+ && install -d -o rustyrepo -g rustyrepo -m 0750 /var/lib/rustyrepo \
+ && install -d -m 0755 /etc/rustyrepo
+
+ARG TARGETPLATFORM
+COPY --chmod=0755 ${TARGETPLATFORM}/rustyrepo /usr/bin/rustyrepo
+COPY --chmod=0755 entrypoint.sh /usr/local/bin/rustyrepo-entrypoint
+COPY --chmod=0644 rustyrepo.toml /etc/rustyrepo/rustyrepo.toml
+
+USER 10001:10001
+VOLUME ["/var/lib/rustyrepo"]
+EXPOSE 8080 8081
+ENV RUSTYREPO_CONFIG=/etc/rustyrepo/rustyrepo.toml
+HEALTHCHECK --interval=30s --timeout=10s CMD ["/usr/bin/rustyrepo", "health"]
+ENTRYPOINT ["/usr/local/bin/rustyrepo-entrypoint"]
+CMD ["serve"]
+
+LABEL org.opencontainers.image.title="rustyrepo" \
+      org.opencontainers.image.description="Mirror, filter, sign and serve RPM and APT repositories" \
+      org.opencontainers.image.licenses="BSD-3-Clause" \
+      org.opencontainers.image.source="https://github.com/OWNER/rustyrepo"

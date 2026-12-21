@@ -88,6 +88,41 @@ pub async fn unpublish(ctx: &Context, path: &str) -> Result<()> {
     Ok(())
 }
 
+/// Points publication `path` at a snapshot given as `#id`/`id` or as another
+/// publication path (promotion). Returns the snapshot id.
+pub async fn promote(ctx: &Context, path: &str, source: &str) -> Result<i64> {
+    let target = ctx.db.publication(path).await?;
+    let snapshot = match source.trim_start_matches('#').parse::<i64>() {
+        Ok(id) => id,
+        Err(_) => ctx
+            .db
+            .publication(source)
+            .await?
+            .snapshot_id
+            .ok_or_else(|| SyncError::Config(format!("publication {source} has no snapshot yet")))?,
+    };
+    let snap = ctx.db.snapshot(snapshot).await?;
+    if snap.repository_id != target.repository_id {
+        return Err(SyncError::Config(format!(
+            "snapshot #{snapshot} belongs to another repository than publication {path}"
+        )));
+    }
+    let _lock = crate::lock::data_shared(&ctx.paths.root)?;
+    publish(ctx, &target, snapshot).await?;
+    Ok(snapshot)
+}
+
+/// Unpublishes all publications of a repository and deletes it.
+pub async fn delete_repository(ctx: &Context, name: &str) -> Result<()> {
+    let row = ctx.db.repository(name).await?;
+    let _lock = crate::lock::repository(&ctx.paths.root, name)?;
+    for p in ctx.db.publications(Some(row.id)).await? {
+        unpublish(ctx, &p.path).await?;
+    }
+    ctx.db.delete_repository(name).await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

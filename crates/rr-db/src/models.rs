@@ -1005,3 +1005,156 @@ mod tests {
         assert_eq!(db.remotes().await.unwrap().len(), 1);
     }
 }
+
+// ------------------------------------------------------------- API tokens
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct ApiTokenRow {
+    pub id: i64,
+    pub name: String,
+    pub created_at: i64,
+    pub created_by: String,
+    pub last_used: Option<i64>,
+}
+
+impl Db {
+    pub async fn create_api_token(&self, name: &str, token_hash: &str, created_by: &str) -> Result<i64> {
+        let (id,): (i64,) = sqlx::query_as(
+            "INSERT INTO api_token (name, token_hash, created_at, created_by) VALUES (?, ?, ?, ?) RETURNING id",
+        )
+        .bind(name)
+        .bind(token_hash)
+        .bind(now())
+        .bind(created_by)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    pub async fn api_tokens(&self) -> Result<Vec<ApiTokenRow>> {
+        Ok(sqlx::query_as("SELECT id, name, created_at, created_by, last_used FROM api_token ORDER BY name")
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    /// Looks up a token by hash and records its use.
+    pub async fn use_api_token(&self, token_hash: &str) -> Result<Option<ApiTokenRow>> {
+        Ok(sqlx::query_as(
+            "UPDATE api_token SET last_used = ? WHERE token_hash = ?
+             RETURNING id, name, created_at, created_by, last_used",
+        )
+        .bind(now())
+        .bind(token_hash)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    pub async fn delete_api_token(&self, name: &str) -> Result<()> {
+        let r = sqlx::query("DELETE FROM api_token WHERE name = ?").bind(name).execute(&self.pool).await?;
+        if r.rows_affected() == 0 {
+            return Err(DbError::NotFound(format!("API token {name}")));
+        }
+        Ok(())
+    }
+}
+
+// -------------------------------------------------------------- scheduler
+
+impl Db {
+    pub async fn schedule_last_fired(&self, repository_id: i64) -> Result<Option<i64>> {
+        let r: Option<(i64,)> = sqlx::query_as("SELECT last_fired FROM schedule_state WHERE repository_id = ?")
+            .bind(repository_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(r.map(|r| r.0))
+    }
+
+    pub async fn set_schedule_last_fired(&self, repository_id: i64, at: i64) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO schedule_state (repository_id, last_fired) VALUES (?, ?)
+             ON CONFLICT (repository_id) DO UPDATE SET last_fired = excluded.last_fired",
+        )
+        .bind(repository_id)
+        .bind(at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Queued jobs, oldest first.
+    pub async fn queued_jobs(&self) -> Result<Vec<JobRow>> {
+        let rows: Vec<RawJob> =
+            sqlx::query_as(concat!("SELECT ", job_cols!(), " FROM job WHERE state = 'queued' ORDER BY id"))
+                .fetch_all(&self.pool)
+                .await?;
+        rows.into_iter().map(TryInto::try_into).collect()
+    }
+
+    /// Cancels a queued job. Returns false if it is no longer queued.
+    pub async fn cancel_queued_job(&self, id: i64, reason: &str) -> Result<bool> {
+        let r = sqlx::query(
+            "UPDATE job SET state = 'cancelled', error = ?, finished_at = ? WHERE id = ? AND state = 'queued'",
+        )
+        .bind(reason)
+        .bind(now())
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(r.rows_affected() == 1)
+    }
+
+    /// Job counts by state (metrics).
+    pub async fn job_counts(&self) -> Result<Vec<(String, i64)>> {
+        Ok(sqlx::query_as("SELECT state, COUNT(*) FROM job GROUP BY state").fetch_all(&self.pool).await?)
+    }
+
+    /// Per repository: time of the last successful sync job (metrics).
+    pub async fn last_successful_syncs(&self) -> Result<Vec<(String, i64)>> {
+        Ok(sqlx::query_as(
+            "SELECT r.name, MAX(j.finished_at) FROM job j JOIN repository r ON r.id = j.repository_id
+             WHERE j.kind = 'sync' AND j.state IN ('succeeded', 'warning') GROUP BY r.name",
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Per repository: number of snapshots and creation time of the newest
+    /// (metrics).
+    pub async fn snapshot_stats(&self) -> Result<Vec<(String, i64, i64)>> {
+        Ok(sqlx::query_as(
+            "SELECT r.name, COUNT(s.id), COALESCE(MAX(s.created_at), 0) FROM repository r
+             LEFT JOIN snapshot s ON s.repository_id = r.id GROUP BY r.name",
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+}
+
+// ---------------------------------------------------------- content users
+
+impl Db {
+    pub async fn set_content_user(&self, name: &str, password_hash: &str) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO content_user (name, password_hash, created_at) VALUES (?, ?, ?)
+             ON CONFLICT (name) DO UPDATE SET password_hash = excluded.password_hash",
+        )
+        .bind(name)
+        .bind(password_hash)
+        .bind(now())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn content_users(&self) -> Result<Vec<(String, String)>> {
+        Ok(sqlx::query_as("SELECT name, password_hash FROM content_user ORDER BY name").fetch_all(&self.pool).await?)
+    }
+
+    pub async fn delete_content_user(&self, name: &str) -> Result<()> {
+        let r = sqlx::query("DELETE FROM content_user WHERE name = ?").bind(name).execute(&self.pool).await?;
+        if r.rows_affected() == 0 {
+            return Err(DbError::NotFound(format!("content user {name}")));
+        }
+        Ok(())
+    }
+}

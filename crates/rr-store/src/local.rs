@@ -90,6 +90,40 @@ fn verify(expect: &Expect, hasher: MultiHasher) -> Result<(String, u64, Vec<rr_c
     Ok((sha256.value, size, extra))
 }
 
+/// Opens and exclusively locks a resumable partial file. Returns None if
+/// another writer holds it. The lock lives as long as the file handle, so
+/// nobody can append to the file while (or after) it is moved into the
+/// pool; the inode check catches a file that was renamed into the pool
+/// between our open and our lock.
+async fn open_partial(path: PathBuf) -> Result<Option<(PathBuf, fs::File)>> {
+    tokio::task::spawn_blocking(move || -> Result<Option<(PathBuf, fs::File)>> {
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d).map_err(StoreError::io(d))?;
+        }
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(&path)
+            .map_err(StoreError::io(&path))?;
+        if file.try_lock().is_err() {
+            return Ok(None);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let mine = file.metadata().map_err(StoreError::io(&path))?;
+            match std::fs::metadata(&path) {
+                Ok(now) if now.ino() == mine.ino() && now.dev() == mine.dev() => {}
+                _ => return Ok(None),
+            }
+        }
+        Ok(Some((path, fs::File::from_std(file))))
+    })
+    .await
+    .map_err(|e| StoreError::Other(e.to_string()))?
+}
+
 struct LocalSink {
     store: LocalStore,
     path: PathBuf,
@@ -139,26 +173,27 @@ impl BlobStore for LocalStore {
     async fn writer(&self, expect: &Expect, resume_key: Option<&str>) -> Result<Box<dyn BlobSink>> {
         let mut hasher = MultiHasher::new(expect.algos());
         let (path, file) = match resume_key {
-            Some(key) => {
-                let path = self.partial_path(key);
-                let mut file = fs::OpenOptions::new()
-                    .create(true)
-                    .read(true)
-                    .append(true)
-                    .open(&path)
-                    .await
-                    .map_err(StoreError::io(&path))?;
-                // Re-hash what an earlier attempt already wrote.
-                let mut buf = vec![0u8; 256 * 1024];
-                loop {
-                    let n = file.read(&mut buf).await.map_err(StoreError::io(&path))?;
-                    if n == 0 {
-                        break;
+            Some(key) => match open_partial(self.partial_path(key)).await? {
+                Some((path, mut file)) => {
+                    // Re-hash what an earlier attempt already wrote.
+                    let mut buf = vec![0u8; 256 * 1024];
+                    loop {
+                        let n = file.read(&mut buf).await.map_err(StoreError::io(&path))?;
+                        if n == 0 {
+                            break;
+                        }
+                        hasher.update(&buf[..n]);
                     }
-                    hasher.update(&buf[..n]);
+                    (path, file)
                 }
-                (path, file)
-            }
+                // Another writer is downloading the same file right now
+                // (e.g. two repositories with the same upstream): no resume.
+                None => {
+                    let path = self.new_tmp_path()?;
+                    let file = fs::File::create(&path).await.map_err(StoreError::io(&path))?;
+                    (path, file)
+                }
+            },
             None => {
                 let path = self.new_tmp_path()?;
                 let file = fs::File::create(&path).await.map_err(StoreError::io(&path))?;
@@ -306,6 +341,35 @@ mod tests {
             .filter(|e| e.as_ref().unwrap().file_type().unwrap().is_file())
             .collect();
         assert!(left.is_empty());
+    }
+
+    /// Two downloads of the same file at the same time (two repositories with
+    /// the same upstream) must not share the resume file: one would append to
+    /// the other's file after it was moved into the pool.
+    #[tokio::test]
+    async fn concurrent_writers_same_key() {
+        let (_d, s) = store();
+        let exp = Expect::checksum(Checksum::of(ChecksumAlgo::Sha256, b"abcdef"));
+        let mut w1 = s.writer(&exp, Some("http://x/a.rpm")).await.unwrap();
+        let mut w2 = s.writer(&exp, Some("http://x/a.rpm")).await.unwrap();
+        w1.write(b"abcdef").await.unwrap();
+        w2.write(b"abc").await.unwrap();
+        let i1 = w1.commit(&exp).await.unwrap();
+        w2.write(b"def").await.unwrap();
+        let i2 = w2.commit(&exp).await.unwrap();
+        assert!(i2.existed);
+        assert_eq!(s.read(&i1.sha256).await.unwrap(), b"abcdef");
+        // A writer that opened the partial file just before it was moved into
+        // the pool does not lock and append to the pool file.
+        let mut w3 = s.writer(&exp, Some("http://x/a.rpm")).await.unwrap();
+        w3.write(b"abc").await.unwrap();
+        w3.suspend().await;
+        let path = s.partial_path("http://x/a.rpm");
+        let early = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        std::fs::rename(&path, s.tmp.join("moved")).unwrap();
+        drop(early);
+        let w4 = s.writer(&exp, Some("http://x/a.rpm")).await.unwrap();
+        assert_eq!(w4.written(), 0);
     }
 
     #[tokio::test]

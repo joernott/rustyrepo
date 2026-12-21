@@ -88,3 +88,23 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y rsync createrepo-c rpm gnupg dnf
       - run: cargo test --locked -p rr-sync --test compat_dnf -- --ignored
+      - run: cargo test --locked -p rr-sync --test compat_apt -- --ignored
+
+  packages:
+    # Builds the .deb, .rpm and image, then installs, upgrades and removes the
+    # packages on the supported distributions (packaging/test-packages.sh).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: packages
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb,cargo-generate-rpm
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: ENGINE=docker packaging/build-packages.sh
+      - run: ENGINE=docker packaging/test-packages.sh

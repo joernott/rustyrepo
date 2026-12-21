@@ -23,6 +23,7 @@ pub struct Config {
     pub content: ListenerConfig,
     pub admin: ListenerConfig,
     pub sync: SyncConfig,
+    pub scheduler: SchedulerConfig,
     /// Optional authentication settings (LDAP, OIDC, break-glass root).
     pub auth: Option<toml::Table>,
 }
@@ -34,9 +35,10 @@ impl Default for Config {
             database: None,
             master_key: PathBuf::from("/etc/rustyrepo/master.key"),
             log: LogConfig::default(),
-            content: ListenerConfig { listen: "0.0.0.0:8080".parse().unwrap(), tls: None },
-            admin: ListenerConfig { listen: "127.0.0.1:8081".parse().unwrap(), tls: None },
+            content: ListenerConfig { listen: "0.0.0.0:8080".parse().unwrap(), tls: None, directory_listing: true },
+            admin: ListenerConfig { listen: "127.0.0.1:8081".parse().unwrap(), tls: None, directory_listing: false },
             sync: SyncConfig::default(),
+            scheduler: SchedulerConfig::default(),
             auth: None,
         }
     }
@@ -70,6 +72,9 @@ pub enum LogFormat {
 pub struct ListenerConfig {
     pub listen: SocketAddr,
     pub tls: Option<TlsConfig>,
+    /// Content listener: HTML listings for directories.
+    #[serde(default)]
+    pub directory_listing: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,6 +105,36 @@ impl Default for SyncConfig {
             rsync_binary: PathBuf::from("rsync"),
             user_agent: format!("rustyrepo/{}", env!("CARGO_PKG_VERSION")),
         }
+    }
+}
+
+/// What the scheduler does when a run was missed (daemon not running at the
+/// scheduled time).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MissedRuns {
+    /// Run once as soon as possible.
+    #[default]
+    RunOnce,
+    /// Wait for the next scheduled time.
+    Skip,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SchedulerConfig {
+    pub missed_runs: MissedRuns,
+    /// Spread scheduled syncs: each repository is delayed by a stable
+    /// offset between 0 and this duration (e.g. `10m`).
+    pub jitter: String,
+    /// Cron expression for garbage collection and job log retention
+    /// (empty: disabled).
+    pub maintenance: String,
+}
+
+impl Default for SchedulerConfig {
+    fn default() -> Self {
+        Self { missed_runs: MissedRuns::RunOnce, jitter: "0s".into(), maintenance: "30 3 * * *".into() }
     }
 }
 

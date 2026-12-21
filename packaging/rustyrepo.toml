@@ -21,6 +21,8 @@ job_log_retention_days = 90
 # Serves the published repositories.
 [content]
 listen = "0.0.0.0:8080"
+directory_listing = true
+# tls = { cert = "/etc/rustyrepo/tls/cert.pem", key = "/etc/rustyrepo/tls/key.pem" }
 
 # Web UI and REST API. Keep it on loopback unless TLS and auth are set up.
 [admin]
@@ -30,3 +32,12 @@ listen = "127.0.0.1:8081"
 max_parallel_jobs = 2
 downloads_per_sync = 8
 rsync_binary = "rsync"
+
+[scheduler]
+# Repositories are synced by their `schedule` (cron syntax, local time).
+# If the daemon was down at a scheduled time: "run-once" or "skip".
+missed_runs = "run-once"
+# Spread scheduled syncs by a stable per-repository delay up to this.
+jitter = "5m"
+# Garbage collection and job log retention ("" disables it).
+maintenance = "30 3 * * *"

@@ -1,0 +1,190 @@
+//! Scheduler: queues syncs according to each repository's `schedule` and
+//! runs maintenance (`scheduler.maintenance`).
+//!
+//! For every repository the time of the last scheduled run is stored. A run
+//! is due when the next cron time after it has passed (plus the
+//! repository's jitter offset). If the daemon was down at that time,
+//! `missed_runs = "run-once"` runs it once on start, `"skip"` waits for
+//! the next time. A repository seen for the first time starts counting now.
+
+use std::hash::{Hash, Hasher};
+use std::time::Duration;
+
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use rr_core::config::MissedRuns;
+use tracing::{debug, error, info, warn};
+
+use crate::cron::Cron;
+use crate::runner::{JobRunner, JobSpec};
+
+/// Pseudo repository id for the maintenance schedule state.
+const MAINTENANCE: i64 = 0;
+/// A due run older than this counts as missed.
+const MISSED_AFTER: i64 = 5 * 60;
+
+pub struct Scheduler {
+    runner: JobRunner,
+    tz: TimeZone,
+}
+
+/// Stable per-name offset in `0..jitter`.
+pub fn jitter_offset(name: &str, jitter: Duration) -> i64 {
+    if jitter.is_zero() {
+        return 0;
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    name.hash(&mut h);
+    (h.finish() % jitter.as_secs().max(1)) as i64
+}
+
+/// Decision for one schedule at `now`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Due {
+    /// Not due; next check at this time.
+    Wait(i64),
+    Run,
+    /// Missed and skipped (record as fired without running).
+    Skip,
+}
+
+pub fn decide(cron: &Cron, tz: &TimeZone, last: i64, offset: i64, now: i64, missed: MissedRuns) -> Due {
+    let Ok(last_ts) = Timestamp::from_second(last) else { return Due::Wait(now + 3600) };
+    let Some(next) = cron.next_after(last_ts, tz) else { return Due::Wait(now + 86_400) };
+    let at = next.as_second() + offset;
+    if at > now {
+        return Due::Wait(at);
+    }
+    if now - at > MISSED_AFTER && missed == MissedRuns::Skip { Due::Skip } else { Due::Run }
+}
+
+impl Scheduler {
+    pub fn new(runner: JobRunner) -> Self {
+        Self { runner, tz: TimeZone::system() }
+    }
+
+    pub fn with_time_zone(mut self, tz: TimeZone) -> Self {
+        self.tz = tz;
+        self
+    }
+
+    /// Checks all schedules once; returns the time of the next check.
+    pub async fn tick(&self) -> i64 {
+        let ctx = self.runner.context().clone();
+        let cfg = &ctx.config.scheduler;
+        let jitter = rr_core::time::parse_duration(&cfg.jitter).unwrap_or_default();
+        let now = rr_core::time::now();
+        let mut next_check = now + 60;
+        let repos = match ctx.db.repositories().await {
+            Ok(r) => r,
+            Err(e) => {
+                error!("scheduler: {e}");
+                return now + 60;
+            }
+        };
+        let mut schedules: Vec<(i64, String, String)> = Vec::new();
+        for r in repos {
+            if let Ok(spec) = rr_sync::context::repo_spec(&r)
+                && let Some(s) = spec.schedule
+            {
+                schedules.push((r.id, r.name, s));
+            }
+        }
+        if !cfg.maintenance.trim().is_empty() {
+            schedules.push((MAINTENANCE, String::new(), cfg.maintenance.clone()));
+        }
+        for (id, name, expr) in schedules {
+            let what = if id == MAINTENANCE { "maintenance".to_string() } else { format!("repository {name}") };
+            let cron = match Cron::parse(&expr) {
+                Ok(c) => c,
+                Err(e) => {
+                    warn!("{what}: {e}");
+                    continue;
+                }
+            };
+            let last = match ctx.db.schedule_last_fired(id).await {
+                Ok(Some(t)) => t,
+                Ok(None) => {
+                    let _ = ctx.db.set_schedule_last_fired(id, now).await;
+                    now
+                }
+                Err(e) => {
+                    error!("scheduler: {e}");
+                    continue;
+                }
+            };
+            let offset = if id == MAINTENANCE { 0 } else { jitter_offset(&name, jitter) };
+            match decide(&cron, &self.tz, last, offset, now, cfg.missed_runs) {
+                Due::Wait(at) => next_check = next_check.min(at),
+                Due::Skip => {
+                    info!("{what}: scheduled run was missed; waiting for the next one");
+                    let _ = ctx.db.set_schedule_last_fired(id, now).await;
+                }
+                Due::Run => {
+                    let res = if id == MAINTENANCE {
+                        self.runner.submit(JobSpec::Gc, None, "scheduler").await
+                    } else {
+                        self.runner.submit(JobSpec::Sync { force: false }, Some(&name), "scheduler").await
+                    };
+                    match res {
+                        Ok(job) => debug!(job_id = job, "{what}: scheduled run queued"),
+                        Err(e) => error!("{what}: cannot queue scheduled run: {e}"),
+                    }
+                    let _ = ctx.db.set_schedule_last_fired(id, now).await;
+                }
+            }
+        }
+        next_check
+    }
+
+    /// Runs until `stop` is cancelled. Schedule changes are picked up within
+    /// a minute.
+    pub async fn run(&self, stop: tokio_util::sync::CancellationToken) {
+        info!(time_zone = self.tz.iana_name().unwrap_or("system"), "scheduler started");
+        loop {
+            let next = self.tick().await;
+            let wait = (next - rr_core::time::now()).clamp(1, 60) as u64;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(wait)) => {}
+                _ = stop.cancelled() => return,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(s: &str) -> i64 {
+        s.parse::<Timestamp>().unwrap().as_second()
+    }
+
+    #[test]
+    fn decisions() {
+        let c = Cron::parse("0 3 * * *").unwrap();
+        let tz = TimeZone::UTC;
+        let last = t("2026-01-01T03:00:10Z");
+        assert_eq!(
+            decide(&c, &tz, last, 0, t("2026-01-01T12:00:00Z"), MissedRuns::RunOnce),
+            Due::Wait(t("2026-01-02T03:00:00Z"))
+        );
+        assert_eq!(decide(&c, &tz, last, 0, t("2026-01-02T03:00:30Z"), MissedRuns::Skip), Due::Run);
+        // Daemon was down for two days: one catch-up run, or skip.
+        assert_eq!(decide(&c, &tz, last, 0, t("2026-01-03T10:00:00Z"), MissedRuns::RunOnce), Due::Run);
+        assert_eq!(decide(&c, &tz, last, 0, t("2026-01-03T10:00:00Z"), MissedRuns::Skip), Due::Skip);
+        // Jitter delays the run.
+        assert_eq!(
+            decide(&c, &tz, last, 120, t("2026-01-02T03:01:00Z"), MissedRuns::Skip),
+            Due::Wait(t("2026-01-02T03:02:00Z"))
+        );
+    }
+
+    #[test]
+    fn jitter_is_stable_and_bounded() {
+        let j = Duration::from_secs(600);
+        assert_eq!(jitter_offset("a", j), jitter_offset("a", j));
+        assert!((0..600).contains(&jitter_offset("b", j)));
+        assert_eq!(jitter_offset("a", Duration::ZERO), 0);
+    }
+}

@@ -1,0 +1,207 @@
+//! HTTP listeners of the Rustyrepo daemon.
+//!
+//! * content listener (`content.listen`): published repositories
+//! * admin listener (`admin.listen`): REST API, `/metrics`, `/healthz`,
+//!   `/readyz`
+//!
+//! Both can use TLS (`tls = { cert, key }`, PEM files).
+
+pub mod api;
+pub mod auth;
+pub mod content;
+pub mod metrics;
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use axum::Router;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::routing::get;
+use rr_core::config::ListenerConfig;
+use rr_jobs::JobRunner;
+use tokio_util::sync::CancellationToken;
+use tracing::{error, info, warn};
+
+#[derive(Debug, thiserror::Error)]
+pub enum WebError {
+    #[error("{0}: {1}")]
+    Io(String, std::io::Error),
+    #[error("TLS: {0}")]
+    Tls(String),
+}
+
+/// Shared state of both listeners.
+#[derive(Clone)]
+pub struct AppState(Arc<Inner>);
+
+pub struct Inner {
+    pub runner: JobRunner,
+    pub metrics: metrics::Metrics,
+    pub access: content::SharedAccess,
+    pub started: Instant,
+    pub listing: bool,
+    /// Canonical data directory; served files must resolve below it.
+    pub data_root: PathBuf,
+}
+
+impl std::ops::Deref for AppState {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.0
+    }
+}
+
+impl AppState {
+    pub async fn new(runner: JobRunner) -> Self {
+        let ctx = runner.context().clone();
+        let access = content::AccessTable::load(&ctx).await.unwrap_or_default();
+        let data_root = std::fs::canonicalize(&ctx.paths.root).unwrap_or_else(|_| ctx.paths.root.clone());
+        Self(Arc::new(Inner {
+            listing: ctx.config.content.directory_listing,
+            runner,
+            metrics: metrics::Metrics::default(),
+            access: Arc::new(tokio::sync::RwLock::new(access)),
+            started: Instant::now(),
+            data_root,
+        }))
+    }
+
+    /// Re-reads publication access rules and content users.
+    pub async fn reload_access(&self) {
+        match content::AccessTable::load(self.runner.context()).await {
+            Ok(t) => *self.access.write().await = t,
+            Err(e) => error!("loading access rules: {e}"),
+        }
+    }
+}
+
+pub fn content_router(state: AppState) -> Router {
+    Router::new().fallback(content::handler).with_state(state)
+}
+
+pub fn admin_router(state: AppState) -> Router {
+    Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/readyz", get(ready))
+        .route("/metrics", get(metrics))
+        .merge(api::router(state.clone()))
+        .with_state(state)
+}
+
+async fn ready(State(s): State<AppState>) -> impl IntoResponse {
+    match s.runner.context().db.repositories().await {
+        Ok(_) => (StatusCode::OK, "ready".to_string()),
+        Err(e) => (StatusCode::SERVICE_UNAVAILABLE, format!("database: {e}")),
+    }
+}
+
+async fn metrics(State(s): State<AppState>) -> impl IntoResponse {
+    ([(axum::http::header::CONTENT_TYPE, "text/plain; version=0.0.4")], s.metrics.render(&s).await)
+}
+
+fn tls_acceptor(cfg: &rr_core::config::TlsConfig) -> Result<tokio_rustls::TlsAcceptor, WebError> {
+    use rustls_pki_types::pem::PemObject;
+    use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(&cfg.cert)
+        .map_err(|e| WebError::Tls(format!("{}: {e}", cfg.cert.display())))?
+        .collect::<Result<_, _>>()
+        .map_err(|e| WebError::Tls(format!("{}: {e}", cfg.cert.display())))?;
+    let key =
+        PrivateKeyDer::from_pem_file(&cfg.key).map_err(|e| WebError::Tls(format!("{}: {e}", cfg.key.display())))?;
+    #[allow(deprecated)] // the ring provider has no post-quantum key exchange; fine for us
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut sc = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| WebError::Tls(e.to_string()))?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|e| WebError::Tls(e.to_string()))?;
+    sc.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(tokio_rustls::TlsAcceptor::from(Arc::new(sc)))
+}
+
+/// A bound listener, ready to serve.
+pub struct Listener {
+    name: &'static str,
+    tcp: tokio::net::TcpListener,
+    tls: Option<tokio_rustls::TlsAcceptor>,
+}
+
+impl Listener {
+    pub async fn bind(name: &'static str, cfg: &ListenerConfig) -> Result<Self, WebError> {
+        let tls = cfg.tls.as_ref().map(tls_acceptor).transpose()?;
+        let tcp = tokio::net::TcpListener::bind(cfg.listen)
+            .await
+            .map_err(|e| WebError::Io(format!("{name} listener {}", cfg.listen), e))?;
+        Ok(Self { name, tcp, tls })
+    }
+
+    pub fn local_addr(&self) -> SocketAddr {
+        self.tcp.local_addr().expect("bound socket")
+    }
+
+    /// Serves until `stop` is cancelled.
+    pub async fn serve(self, app: Router, stop: CancellationToken) {
+        let addr = self.local_addr();
+        info!("{} listener on {}://{addr}", self.name, if self.tls.is_some() { "https" } else { "http" });
+        match self.tls {
+            None => {
+                let res = axum::serve(self.tcp, app.into_make_service_with_connect_info::<SocketAddr>())
+                    .with_graceful_shutdown(async move { stop.cancelled().await })
+                    .await;
+                if let Err(e) = res {
+                    error!("{} listener: {e}", self.name);
+                }
+            }
+            Some(acceptor) => serve_tls(self.name, self.tcp, acceptor, app, stop).await,
+        }
+    }
+}
+
+async fn serve_tls(
+    name: &'static str,
+    tcp: tokio::net::TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+    app: Router,
+    stop: CancellationToken,
+) {
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    use hyper_util::server::conn::auto::Builder;
+    use hyper_util::service::TowerToHyperService;
+    loop {
+        let (stream, peer) = tokio::select! {
+            r = tcp.accept() => match r {
+                Ok(c) => c,
+                Err(e) => {
+                    warn!("{name} listener: accept: {e}");
+                    continue;
+                }
+            },
+            _ = stop.cancelled() => return,
+        };
+        let acceptor = acceptor.clone();
+        let app = app.clone().layer(axum::extract::connect_info::MockConnectInfo(peer));
+        let stop = stop.clone();
+        tokio::spawn(async move {
+            let tls = match tokio::time::timeout(std::time::Duration::from_secs(30), acceptor.accept(stream)).await {
+                Ok(Ok(s)) => s,
+                _ => return,
+            };
+            let service = TowerToHyperService::new(app);
+            let builder = Builder::new(TokioExecutor::new());
+            let conn = builder.serve_connection_with_upgrades(TokioIo::new(tls), service);
+            tokio::pin!(conn);
+            tokio::select! {
+                _ = conn.as_mut() => {}
+                _ = stop.cancelled() => {
+                    conn.as_mut().graceful_shutdown();
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), conn).await;
+                }
+            }
+        });
+    }
+}
