@@ -1,45 +1,86 @@
 //! Package filters for strategies `prune` and `rebuild`.
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use rr_core::model::{Filters, parse_date};
 use rr_rpm::primary::PrimaryPackage;
 use rr_rpm::vercmp::{evr_cmp, glob_match};
 
+/// What the filters need to know about a package.
+pub trait Filterable {
+    fn name(&self) -> &str;
+    fn arch(&self) -> &str;
+    /// Architecture-independent packages pass the architecture filter.
+    fn arch_independent(&self) -> bool;
+    fn build_time(&self) -> Option<u64>;
+    fn cmp_version(&self, other: &Self) -> Ordering;
+}
+
+impl Filterable for PrimaryPackage {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn arch(&self) -> &str {
+        &self.arch
+    }
+    fn arch_independent(&self) -> bool {
+        self.arch == "noarch"
+    }
+    fn build_time(&self) -> Option<u64> {
+        Some(self.time_build)
+    }
+    fn cmp_version(&self, o: &Self) -> Ordering {
+        evr_cmp((&self.epoch, &self.version, &self.release), (&o.epoch, &o.version, &o.release))
+    }
+}
+
+impl Filterable for rr_deb::packages::BinaryEntry {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn arch(&self) -> &str {
+        &self.arch
+    }
+    fn arch_independent(&self) -> bool {
+        self.arch == "all"
+    }
+    fn build_time(&self) -> Option<u64> {
+        None
+    }
+    fn cmp_version(&self, o: &Self) -> Ordering {
+        rr_deb::version::compare(&self.version, &o.version)
+    }
+}
+
 /// Applies the filters. Input order is preserved.
-pub fn apply(pkgs: Vec<PrimaryPackage>, f: &Filters) -> Vec<PrimaryPackage> {
+pub fn apply<T: Filterable>(pkgs: Vec<T>, f: &Filters) -> Vec<T> {
     if f.is_empty() {
         return pkgs;
     }
     let newer = f.newer_than.as_deref().and_then(parse_date);
     let older = f.older_than.as_deref().and_then(parse_date);
-    let mut out: Vec<PrimaryPackage> = pkgs
+    let mut out: Vec<T> = pkgs
         .into_iter()
-        .filter(|p| f.architectures.is_empty() || p.arch == "noarch" || f.architectures.iter().any(|a| a == &p.arch))
-        .filter(|p| f.include.is_empty() || f.include.iter().any(|g| glob_match(g, &p.name)))
-        .filter(|p| !f.exclude.iter().any(|g| glob_match(g, &p.name)))
-        .filter(|p| newer.is_none_or(|t| p.time_build as i64 >= t))
-        .filter(|p| older.is_none_or(|t| (p.time_build as i64) < t))
+        .filter(|p| f.architectures.is_empty() || p.arch_independent() || f.architectures.iter().any(|a| a == p.arch()))
+        .filter(|p| f.include.is_empty() || f.include.iter().any(|g| glob_match(g, p.name())))
+        .filter(|p| !f.exclude.iter().any(|g| glob_match(g, p.name())))
+        .filter(|p| newer.is_none_or(|t| p.build_time().is_none_or(|b| b as i64 >= t)))
+        .filter(|p| older.is_none_or(|t| p.build_time().is_none_or(|b| (b as i64) < t)))
         .collect();
     if let Some(n) = f.keep_newest {
         let mut groups: HashMap<(String, String), Vec<usize>> = HashMap::new();
         for (i, p) in out.iter().enumerate() {
-            groups.entry((p.name.clone(), p.arch.clone())).or_default().push(i);
+            groups.entry((p.name().to_string(), p.arch().to_string())).or_default().push(i);
         }
         let mut keep = vec![false; out.len()];
         for idx in groups.values_mut() {
-            idx.sort_by(|&a, &b| {
-                let (a, b) = (&out[a], &out[b]);
-                evr_cmp((&b.epoch, &b.version, &b.release), (&a.epoch, &a.version, &a.release))
-            });
+            idx.sort_by(|&a, &b| out[b].cmp_version(&out[a]));
             // Equal EVRs (same build listed twice) count as one version.
             let mut versions = 0;
             let mut last: Option<usize> = None;
             for &i in idx.iter() {
-                let same = last.is_some_and(|l| {
-                    let (a, b) = (&out[l], &out[i]);
-                    evr_cmp((&a.epoch, &a.version, &a.release), (&b.epoch, &b.version, &b.release)).is_eq()
-                });
+                let same = last.is_some_and(|l| out[l].cmp_version(&out[i]).is_eq());
                 if !same {
                     versions += 1;
                 }

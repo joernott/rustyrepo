@@ -1,0 +1,65 @@
+Package: hello
+Architecture: all
+Version: 1.0-1
+Priority: optional
+Section: utils
+Maintainer: Test Vendor <test-vendor@example.invalid>
+Installed-Size: 8
+Filename: pool/main/h/hello/hello_1.0-1_all.deb
+Size: 876
+MD5sum: 8d070b1c8172f91c1120bd35a044b689
+SHA1: 3b6ca07736303bca21d5a754f47462ab2ff914e1
+SHA256: e72f0d839c61b2dd8d13a71e90c55e9320d9de929c5ab74a88d486f36fb725bc
+SHA512: d12f358a1f9f419b6574f14c65e6815c21145e46f3c939bb1bd11b6b9ca8eec7dc03a3f3361c5c609b2398d992c1f79fec16497bb5fe8d4f37d30e5dd3e0e528
+Description: Hello world
+ Hello world. Test package for Rustyrepo.
+
+Package: hello
+Architecture: all
+Version: 1.1-1
+Priority: optional
+Section: utils
+Maintainer: Test Vendor <test-vendor@example.invalid>
+Installed-Size: 8
+Depends: world (>= 2.0)
+Filename: pool/main/h/hello/hello_1.1-1_all.deb
+Size: 892
+MD5sum: 8331df6c2abd8ebb1b0f4ed920b5e27c
+SHA1: 15dd554773c75a6b5aea505923d49bc4132f1eae
+SHA256: 83c9069f1ee7a35f07846f3552f3f02f599c4e0b0287e557498b359a9c53b998
+SHA512: e7bc4d0f9f882e0cbed027fa775af593b527fcc0b1000172916740ca4387c6588f7bb1e52dbaa0b4bf5338e547ab2141281668c241839ecf978629e052a8234e
+Description: Hello world
+ Hello world. Test package for Rustyrepo.
+
+Package: secret-tool
+Architecture: amd64
+Version: 3.0-1
+Priority: optional
+Section: utils
+Maintainer: Test Vendor <test-vendor@example.invalid>
+Installed-Size: 8
+Filename: pool/main/s/secret-tool/secret-tool_3.0-1_amd64.deb
+Size: 888
+MD5sum: 19977768ecf9c53224576483ba452c7b
+SHA1: 1dd4751ebe13d4d0a145702ee1cf2af893fbe182
+SHA256: a8c69d7b4fc7e8ac351af5993ebb4b9d5f1872beaabcec1b9ac1a237900b438c
+SHA512: cfce8eab03ac15efbbc2ec66be363211346748431774e25d30a1d41153a4d3fe8625a04e1760d1a5932ed92b549c11340ba13210ad8d0e7bb5096d3dc5257706
+Description: Licensed tool
+ Licensed tool. Test package for Rustyrepo.
+
+Package: world
+Architecture: all
+Version: 2.0-1
+Priority: optional
+Section: utils
+Maintainer: Test Vendor <test-vendor@example.invalid>
+Installed-Size: 8
+Filename: pool/main/w/world/world_2.0-1_all.deb
+Size: 868
+MD5sum: ffa0197386b5fb459c290d6fd7eb5faf
+SHA1: 68f40936ac3ae295124d1ac1e1b0df802c002018
+SHA256: 748a8b287e150e09ad00e71df9ed321f1381ce9a52aaa4b449d0ab0e15582c5f
+SHA512: 5e7b79d2b8115260cfa4b2ee8ccf0ea2f317b98714450d59f9232e389b474c42f786f46e4388685418ad29b1ed49a6e5ef9bfb2555e920df53f6f2bf9e1daf0d
+Description: The world
+ The world. Test package for Rustyrepo.
+

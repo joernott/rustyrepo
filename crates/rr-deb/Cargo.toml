@@ -1,0 +1,22 @@
+[package]
+name = "rr-deb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+jiff = "1.1.1"
+rr-core = { version = "0.1.0", path = "../rr-core" }
+rr-rpm = { version = "0.1.0", path = "../rr-rpm" }
+serde = { version = "1.0.230", features = ["derive"] }
+tar = "0.4"
+thiserror = "2.0.21"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+rr-testkit = { path = "../rr-testkit" }
+tempfile = "3.27.0"

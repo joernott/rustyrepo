@@ -161,7 +161,7 @@ This covers vendor repositories whose index lists packages the account may not d
 - Rustyrepo manages OpenPGP signing keys: generate, import, export the public key, rotate. A key is assigned per repository.
 - Private keys are stored encrypted with a master key, held in a file outside the DB (e.g. `/etc/rustyrepo/master.key`).
 - Optionally an external signing command can be used instead (`gpg`, HSM wrapper).
-- Each published repository includes its public key at a well-known path (e.g. `<publication>/RPM-GPG-KEY-rustyrepo`, `<publication>/rustyrepo-archive-keyring.gpg`).
+- Each repository signed by Rustyrepo includes its public key at a well-known path: `repodata/repomd.xml.key` (RPM, where dnf and zypper look for it) and `archive-key.asc` (APT, armored, usable with `Signed-By:`).
 - Key rotation: a new key can sign alongside the old one for a transition period. APT accepts multiple signatures in InRelease; for RPM, rotation is a documented two-step client update.
 
 ### 4.8 Process architecture
@@ -253,7 +253,7 @@ url           = "https://deb.debian.org/debian"
 suites        = ["trixie", "trixie-updates"]
 components    = ["main", "contrib"]
 architectures = ["amd64"]
-keyring       = "/usr/share/keyrings/debian-archive-keyring.gpg"
+gpg_keys      = ["/usr/share/keyrings/debian-archive-keyring.gpg"]
 
 [[remote]]
 name                  = "vendor-x"

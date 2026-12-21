@@ -3,6 +3,7 @@
 
 pub mod apply;
 pub mod context;
+pub mod deb;
 pub mod fetch;
 pub mod filters;
 pub mod keys;
@@ -33,6 +34,8 @@ pub enum SyncError {
     Rpm(#[from] rr_rpm::RpmError),
     #[error(transparent)]
     Pgp(#[from] rr_pgp::PgpError),
+    #[error(transparent)]
+    Deb(#[from] rr_deb::DebError),
     #[error("invalid configuration: {0}")]
     Config(String),
     #[error("upstream: {0}")]

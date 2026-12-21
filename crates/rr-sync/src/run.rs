@@ -30,6 +30,7 @@ pub async fn sync_repository(ctx: &Context, name: &str, opts: &SyncOptions) -> R
                 (Format::Rpm, Strategy::Rebuild) => {
                     crate::rpm_rebuild::sync_rebuild(ctx, &row, &spec, None, opts.force, opts.job_id).await
                 }
+                (Format::Deb, Strategy::Rebuild) => crate::deb::sync_rebuild(ctx, &row, &spec, opts.job_id).await,
                 _ => Err(SyncError::Config(format!("repository {name} has no remote to sync from"))),
             };
         }
@@ -46,6 +47,12 @@ pub async fn sync_repository(ctx: &Context, name: &str, opts: &SyncOptions) -> R
             }
             (Format::Rpm, Strategy::Rebuild) => {
                 crate::rpm_rebuild::sync_rebuild(ctx, &row, &spec, Some(src), opts.force, opts.job_id).await
+            }
+            (Format::Deb, Strategy::Mirror) => {
+                crate::deb::sync_mirror(ctx, &row, &spec, &remote, src.transport, opts.force, opts.job_id).await
+            }
+            (Format::Deb, Strategy::Prune) => {
+                crate::deb::sync_prune(ctx, &row, &spec, src, opts.force, opts.job_id).await
             }
             (f, s) => Err(SyncError::Config(format!(
                 "{} repositories with strategy {} are not supported yet",

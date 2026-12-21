@@ -39,12 +39,12 @@ impl Keyring {
         let iter: Box<dyn Iterator<Item = pgp::errors::Result<SignedPublicKey>>> = if is_armored(data) {
             Box::new(SignedPublicKey::from_armor_many(Cursor::new(data.to_vec()))?.0)
         } else {
-            Box::new(SignedPublicKey::from_bytes_many(Cursor::new(data.to_vec()))?)
+            Box::new(SignedPublicKey::from_bytes_many(Cursor::new(strip_trust_packets(data)))?)
         };
         for key in iter {
-            let key = key?;
-            // Only keys whose self-signatures and subkey bindings are valid.
-            if key.verify_bindings().is_ok() {
+            // Only keys whose self-signatures are valid, with the subkeys
+            // whose bindings are valid.
+            if let Some(key) = self_certified(key?) {
                 self.keys.push(key);
                 added += 1;
             }
@@ -138,6 +138,83 @@ impl Keyring {
     }
 }
 
+/// Removes GnuPG trust packets (tag 12) from a binary keyring. Old-style
+/// `pubring.gpg` files (e.g. Ubuntu's archive keyring) contain them, and the
+/// OpenPGP parser would otherwise drop the user IDs that follow. Returns the
+/// input unchanged if it cannot be split into packets.
+fn strip_trust_packets(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut i = 0;
+    while i < data.len() {
+        let ctb = data[i];
+        if ctb & 0x80 == 0 {
+            return data.to_vec();
+        }
+        let (tag, header, body) = if ctb & 0x40 == 0 {
+            // Old format: length type in the low two bits.
+            let tag = (ctb >> 2) & 0x0f;
+            let n = match ctb & 3 {
+                0 => 1,
+                1 => 2,
+                2 => 4,
+                _ => return data.to_vec(),
+            };
+            let Some(len) = data.get(i + 1..i + 1 + n) else { return data.to_vec() };
+            (tag, 1 + n, len.iter().fold(0usize, |a, b| (a << 8) | *b as usize))
+        } else {
+            let tag = ctb & 0x3f;
+            match data.get(i + 1).copied() {
+                Some(b @ 0..192) => (tag, 2, b as usize),
+                Some(b @ 192..224) => match data.get(i + 2) {
+                    Some(c) => (tag, 3, ((b as usize - 192) << 8) + *c as usize + 192),
+                    None => return data.to_vec(),
+                },
+                Some(255) => match data.get(i + 2..i + 6) {
+                    Some(l) => (tag, 6, l.iter().fold(0usize, |a, b| (a << 8) | *b as usize)),
+                    None => return data.to_vec(),
+                },
+                // Partial body lengths do not occur in keys.
+                _ => return data.to_vec(),
+            }
+        };
+        let end = i + header + body;
+        if end > data.len() {
+            return data.to_vec();
+        }
+        if tag != 12 {
+            out.extend_from_slice(&data[i..end]);
+        }
+        i = end;
+    }
+    out
+}
+
+/// Checks self-signatures and subkey bindings, ignoring third-party
+/// certifications (which rPGP's `verify_bindings` would require to verify,
+/// e.g. Debian's archive keys are certified by other Debian keys). Subkeys
+/// with invalid bindings are dropped.
+fn self_certified(mut key: SignedPublicKey) -> Option<SignedPublicKey> {
+    let primary_id = key.primary_key.legacy_key_id();
+    let primary_fpr = key.primary_key.fingerprint();
+    let own = |sig: &pgp::packet::Signature| {
+        let ids = sig.issuer_key_id();
+        let fprs = sig.issuer_fingerprint();
+        (ids.is_empty() && fprs.is_empty()) || ids.contains(&&primary_id) || fprs.contains(&&primary_fpr)
+    };
+    for u in &mut key.details.users {
+        u.signatures.retain(own);
+    }
+    key.details.users.retain(|u| !u.signatures.is_empty());
+    for a in &mut key.details.user_attributes {
+        a.signatures.retain(own);
+    }
+    key.details.user_attributes.retain(|a| !a.signatures.is_empty());
+    key.details.verify_bindings(&key.primary_key).ok()?;
+    let primary = key.primary_key.clone();
+    key.public_subkeys.retain(|s| s.verify_bindings(&primary).is_ok());
+    Some(key)
+}
+
 pub(crate) fn fpr(f: &pgp::types::Fingerprint) -> String {
     format!("{f:X}")
 }
@@ -148,6 +225,53 @@ mod tests {
 
     fn fixture(p: &str) -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures").join(p)
+    }
+
+    /// Debian's archive keys carry certifications by other Debian keys that
+    /// are not in the keyring; they must still be usable.
+    #[test]
+    fn third_party_certified_key() {
+        let k = Keyring::from_files(&[fixture("keys/third-party/debian-13-archive-automatic.asc")]).unwrap();
+        assert_eq!(k.fingerprints(), ["04B54C3CDCA79751B16BC6B5225629DF75B188BD"]);
+        let msg = std::fs::read_to_string(fixture("keys/third-party/debian-trixie-updates.InRelease")).unwrap();
+        let (text, v) = crate::sign::verify_clearsigned(&k, &msg).unwrap();
+        assert_eq!(v.signer_fingerprint, "B8E5F13176D2A7A75220028078DBA3BC47EF2265");
+        assert!(text.contains("Codename: trixie-updates"));
+        let tampered = msg.replacen("Codename: trixie-updates", "Codename: trixie-updatez", 1);
+        assert!(crate::sign::verify_clearsigned(&k, &tampered).is_err());
+    }
+
+    #[test]
+    fn trust_packets_are_skipped() {
+        let armored = std::fs::read(fixture("keys/test-key.pub.asc")).unwrap();
+        let (key, _) = SignedPublicKey::from_armor_single(Cursor::new(armored)).unwrap();
+        let bin = pgp::ser::Serialize::to_bytes(&key).unwrap();
+        // Insert an old-format trust packet after every packet, as GnuPG 1 did.
+        let mut with_trust = Vec::new();
+        let mut i = 0;
+        while i < bin.len() {
+            let one = packet_len(&bin[i..]);
+            with_trust.extend_from_slice(&bin[i..i + one]);
+            with_trust.extend_from_slice(&[0xb0, 2, 0, 0]);
+            i += one;
+        }
+        assert_eq!(strip_trust_packets(&with_trust), bin);
+        let mut k = Keyring::new();
+        assert_eq!(k.add_bytes(&with_trust, "t").unwrap(), 1);
+    }
+
+    fn packet_len(d: &[u8]) -> usize {
+        // Test helper: length of the first packet (new or old format, no partial lengths).
+        if d[0] & 0x40 == 0 {
+            let n = [1, 2, 4][(d[0] & 3) as usize];
+            1 + n + d[1..1 + n].iter().fold(0usize, |a, b| (a << 8) | *b as usize)
+        } else if d[1] < 192 {
+            2 + d[1] as usize
+        } else if d[1] < 224 {
+            3 + ((d[1] as usize - 192) << 8) + d[2] as usize + 192
+        } else {
+            6 + d[2..6].iter().fold(0usize, |a, b| (a << 8) | *b as usize)
+        }
     }
 
     #[test]

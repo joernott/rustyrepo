@@ -11,6 +11,7 @@ futures-util = "0.3.34"
 jiff = "1.1.1"
 rr-core = { version = "0.1.0", path = "../rr-core" }
 rr-db = { version = "0.1.0", path = "../rr-db" }
+rr-deb = { version = "0.1.0", path = "../rr-deb" }
 rr-fetch = { version = "0.1.0", path = "../rr-fetch" }
 rr-pgp = { version = "0.1.0", path = "../rr-pgp" }
 rr-rpm = { version = "0.1.0", path = "../rr-rpm" }
@@ -28,6 +29,7 @@ workspace = true
 [dev-dependencies]
 quick-xml = "0.43"
 rr-core = { path = "../rr-core" }
+rr-deb = { path = "../rr-deb" }
 rr-pgp = { path = "../rr-pgp" }
 rr-rpm = { path = "../rr-rpm" }
 rr-testkit = { path = "../rr-testkit" }

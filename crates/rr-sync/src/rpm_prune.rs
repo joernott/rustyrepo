@@ -162,6 +162,87 @@ pub async fn skips_due(
     Ok((skips, recheck, any_due))
 }
 
+/// Fetches the wanted packages and applies the skip list and the
+/// inaccessible-package safeguards (format-independent). `listed` are all
+/// package paths upstream lists (skip entries for others are removed).
+pub async fn fetch_with_safeguards(
+    ctx: &Context,
+    src: &RemoteSource<'_>,
+    wanted: Vec<FileReq>,
+    listed: &HashSet<String>,
+    report: &mut SyncReport,
+) -> Result<FetchSet> {
+    let remote = src.spec;
+    let (skips, recheck, _) = skips_due(ctx, src).await?;
+    let now = rr_core::time::now();
+    let due = |s: &rr_db::SkipEntry| s.last_checked + recheck.as_secs() as i64 <= now;
+    let wanted_count = wanted.len();
+    // Skip-listed packages are not requested again until the recheck is due.
+    let mut reqs = Vec::new();
+    for req in wanted {
+        let path = req.path.to_string();
+        if remote.on_inaccessible == OnInaccessible::Skip
+            && let Some(s) = skips.get(&path)
+            && !due(s)
+            && existing_blob(ctx, &req).await?.is_none()
+        {
+            report.skipped.push(SkippedPackage { path, reason: s.reason.clone(), cached: true });
+            continue;
+        }
+        reqs.push(req);
+    }
+    let pkg_set = fetch_set(ctx, &src.transport, reqs, "packages").await?;
+    fail_on(&pkg_set, "packages")?;
+    for (req, status, reason) in &pkg_set.inaccessible {
+        let path = req.path.to_string();
+        let reason = match status {
+            Some(s) => format!("HTTP {s}"),
+            None => reason.clone(),
+        };
+        if remote.on_inaccessible == OnInaccessible::Skip {
+            ctx.db.record_skip(src.id, &path, &reason, status.map(i64::from)).await?;
+        }
+        if !skips.contains_key(&path) {
+            report.warnings.push(format!("newly inaccessible: {path} ({reason})"));
+        }
+        report.skipped.push(SkippedPackage { path, reason, cached: false });
+    }
+    for path in pkg_set.stored.keys() {
+        if skips.contains_key(path.as_str()) {
+            info!("{path} is accessible again");
+            ctx.db.clear_skip(src.id, path.as_str()).await?;
+        }
+    }
+    for path in skips.keys().filter(|p| !listed.contains(*p)) {
+        ctx.db.clear_skip(src.id, path).await?;
+    }
+    if !report.skipped.is_empty() {
+        if remote.on_inaccessible == OnInaccessible::Fail {
+            let s = &report.skipped[0];
+            return Err(SyncError::Upstream(format!(
+                "{} packages are not accessible, e.g. {} ({}); set on_inaccessible = \"skip\" on remote {} to publish the accessible subset",
+                report.skipped.len(),
+                s.path,
+                s.reason,
+                remote.name
+            )));
+        }
+        let limit = remote.max_inaccessible.as_deref().and_then(Threshold::parse);
+        if let Some(t) = limit
+            && t.exceeded(report.skipped.len() as u64, wanted_count as u64)
+        {
+            return Err(SyncError::Upstream(format!(
+                "{} of {} packages are inaccessible, more than max_inaccessible = {}; keeping the previous snapshot",
+                report.skipped.len(),
+                wanted_count,
+                remote.max_inaccessible.as_deref().unwrap_or_default()
+            )));
+        }
+        warn!("{} of {} packages are inaccessible and left out", report.skipped.len(), wanted_count);
+    }
+    Ok(pkg_set)
+}
+
 /// Fetches metadata and the wanted packages, maintaining the skip list.
 pub async fn select(
     ctx: &Context,
@@ -170,12 +251,7 @@ pub async fn select(
     up: Upstream,
     report: &mut SyncReport,
 ) -> Result<Selection> {
-    let remote = src.spec;
     let transport = &src.transport;
-    let (skips, recheck, _) = skips_due(ctx, src).await?;
-    let now = rr_core::time::now();
-    let due = |s: &rr_db::SkipEntry| s.last_checked + recheck.as_secs() as i64 <= now;
-
     let md: Vec<RepoMdData> = up.repomd.data.iter().filter(|d| !dropped_type(&d.data_type)).cloned().collect();
     let md_reqs: Vec<FileReq> = {
         let mut seen = HashSet::new();
@@ -199,69 +275,8 @@ pub async fn select(
         .collect();
     info!("upstream lists {listed_count} packages, {} pass the filters", wanted.len());
 
-    // Skip-listed packages are not requested again until the recheck is due.
-    let mut reqs = Vec::new();
-    for p in &wanted {
-        let req = package_request(p);
-        let path = p.location.to_string();
-        if let Some(s) = skips.get(&path)
-            && !due(s)
-            && existing_blob(ctx, &req).await?.is_none()
-        {
-            report.skipped.push(SkippedPackage { path, reason: s.reason.clone(), cached: true });
-            continue;
-        }
-        reqs.push(req);
-    }
-    let pkg_set = fetch_set(ctx, transport, reqs, "packages").await?;
-    fail_on(&pkg_set, "packages")?;
-    for (req, status, reason) in &pkg_set.inaccessible {
-        let path = req.path.to_string();
-        let reason = match status {
-            Some(s) => format!("HTTP {s}"),
-            None => reason.clone(),
-        };
-        if remote.on_inaccessible == OnInaccessible::Skip {
-            ctx.db.record_skip(src.id, &path, &reason, status.map(i64::from)).await?;
-        }
-        if !skips.contains_key(&path) {
-            report.warnings.push(format!("newly inaccessible: {path} ({reason})"));
-        }
-        report.skipped.push(SkippedPackage { path, reason, cached: false });
-    }
-    for path in pkg_set.stored.keys() {
-        if skips.contains_key(path.as_str()) {
-            info!("{path} is accessible again");
-            ctx.db.clear_skip(src.id, path.as_str()).await?;
-        }
-    }
-    for path in skips.keys().filter(|p| !listed_paths.contains(*p)) {
-        ctx.db.clear_skip(src.id, path).await?;
-    }
-    if !report.skipped.is_empty() {
-        if remote.on_inaccessible == OnInaccessible::Fail {
-            let s = &report.skipped[0];
-            return Err(SyncError::Upstream(format!(
-                "{} packages are not accessible, e.g. {} ({}); set on_inaccessible = \"skip\" on remote {} to publish the accessible subset",
-                report.skipped.len(),
-                s.path,
-                s.reason,
-                remote.name
-            )));
-        }
-        let limit = remote.max_inaccessible.as_deref().and_then(Threshold::parse);
-        if let Some(t) = limit
-            && t.exceeded(report.skipped.len() as u64, wanted.len() as u64)
-        {
-            return Err(SyncError::Upstream(format!(
-                "{} of {} packages are inaccessible, more than max_inaccessible = {}; keeping the previous snapshot",
-                report.skipped.len(),
-                wanted.len(),
-                remote.max_inaccessible.as_deref().unwrap_or_default()
-            )));
-        }
-        warn!("{} of {} packages are inaccessible and left out", report.skipped.len(), wanted.len());
-    }
+    let reqs: Vec<FileReq> = wanted.iter().map(package_request).collect();
+    let pkg_set = fetch_with_safeguards(ctx, src, reqs, &listed_paths, report).await?;
     let kept: Vec<PrimaryPackage> = wanted.into_iter().filter(|p| pkg_set.stored.contains_key(&p.location)).collect();
     Ok(Selection { up, md, md_set, listed_count, kept, pkg_set })
 }

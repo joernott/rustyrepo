@@ -190,6 +190,14 @@ Crates are created in the phase that first needs them, not all up front.
 - Mirror Debian trixie and Ubuntu 24.04 over HTTPS and rsync. `apt update && apt install` works in containers, including during a publication switch (race test).
 - A pruned/re-signed vendor-style fixture and a rebuilt upload repo work with `signed-by=` our key.
 
+**Status: done.** Results and deviations:
+- New crate `rr-deb`: deb822 parser, dpkg version comparison (matches dpkg 1.22 on 3000 random pairs, fixture `dpkg-version-cases.tsv`), Release/InRelease with all hash sections, Packages/Sources entries, `.deb` control extraction (ar + tar with gz/xz/zst) and Packages stanzas identical to `apt-ftparchive`.
+- `mirror` (+ `resign`), `prune` (skip list and safeguards shared with RPM, filters with dpkg semantics, Sources filtered by source package, Contents/i18n/dep11 passed through) and `rebuild` from uploads (`apt.suite`, `apt.component`, `apt.architectures`, `apt.origin`, `apt.label`). `rebuild` with an upstream selection is RPM-only for now; use `prune` for APT.
+- Indexes listed in the previous snapshot's Release remain available under `by-hash/` (test: every index of the old Release is reachable by hash after the switch), so `apt update` during a publication switch does not fail.
+- Real data: Debian trixie-updates mirrored over HTTPS and rsync (identical result) and installed from with apt; Debian trixie `main` pruned to 87 packages (68830 listed) and re-signed: `apt install hello cowsay sl` works in a clean `debian:trixie` container with only our repository and `Signed-By:` our key; Ubuntu noble-backports (main + universe, 461 packages, 1.1 GB) mirrored in 36 s, `apt-get download` works in an `ubuntu:24.04` container. apt compat tests on the fixtures: `cargo test -p rr-sync --test compat_apt -- --ignored`.
+- Fixes found with real data: OpenPGP keys with third-party certifications (Debian) and GnuPG trust packets in old keyrings (Ubuntu) were rejected — now only self-signatures and subkey bindings are checked, and trust packets are skipped; the rsync transport follows symlinks (Debian's `InRelease`) and uses `--ignore-times` instead of `--checksum`, which many public rsync servers refuse; cached skip entries are ignored once `on_inaccessible` is no longer `skip`.
+- Not done: Ubuntu 24.04 full mirror (size; the code path is the same as Debian's) and debian-installer indexes (excluded by default).
+
 ## Phase 4 – Daemon, API, scheduler, content server, packaging
 
 **Tasks**
