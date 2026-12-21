@@ -305,8 +305,9 @@ impl Db {
 
     /// All blob ids referenced by any snapshot (input for garbage collection).
     pub async fn referenced_blobs(&self) -> Result<std::collections::HashSet<String>> {
-        let rows: Vec<(String,)> =
-            sqlx::query_as("SELECT DISTINCT sha256 FROM snapshot_entry").fetch_all(&self.pool).await?;
+        let rows: Vec<(String,)> = sqlx::query_as("SELECT sha256 FROM snapshot_entry UNION SELECT sha256 FROM upload")
+            .fetch_all(&self.pool)
+            .await?;
         Ok(rows.into_iter().map(|r| r.0).collect())
     }
 }
@@ -706,6 +707,88 @@ impl Db {
         .bind(limit)
         .fetch_all(&self.pool)
         .await?)
+    }
+}
+
+// ---------------------------------------------------------------- uploads
+
+#[derive(Debug, Clone, Serialize, FromRow, PartialEq, Eq)]
+pub struct UploadRow {
+    pub path: String,
+    pub sha256: String,
+    pub size: i64,
+    pub nevra: String,
+    pub uploaded_at: i64,
+    pub uploaded_by: String,
+}
+
+impl Db {
+    /// Adds or replaces an uploaded package.
+    pub async fn put_upload(&self, repository_id: i64, u: &UploadRow) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO upload (repository_id, path, sha256, size, nevra, uploaded_at, uploaded_by)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(repository_id, path) DO UPDATE SET sha256 = excluded.sha256, size = excluded.size,
+               nevra = excluded.nevra, uploaded_at = excluded.uploaded_at, uploaded_by = excluded.uploaded_by",
+        )
+        .bind(repository_id)
+        .bind(&u.path)
+        .bind(&u.sha256)
+        .bind(u.size)
+        .bind(&u.nevra)
+        .bind(u.uploaded_at)
+        .bind(&u.uploaded_by)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn uploads(&self, repository_id: i64) -> Result<Vec<UploadRow>> {
+        Ok(sqlx::query_as(
+            "SELECT path, sha256, size, nevra, uploaded_at, uploaded_by FROM upload WHERE repository_id = ? ORDER BY path",
+        )
+        .bind(repository_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    pub async fn delete_upload(&self, repository_id: i64, path: &str) -> Result<()> {
+        sqlx::query("DELETE FROM upload WHERE repository_id = ? AND path = ?")
+            .bind(repository_id)
+            .bind(path)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Cached parsed package header (zstd-compressed JSON).
+    pub async fn package_meta(&self, sha256: &str) -> Result<Option<Vec<u8>>> {
+        let r: Option<(Vec<u8>,)> = sqlx::query_as("SELECT meta FROM package_meta WHERE sha256 = ?")
+            .bind(sha256)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(r.map(|r| r.0))
+    }
+
+    pub async fn put_package_meta(&self, sha256: &str, format: &str, meta: &[u8]) -> Result<()> {
+        sqlx::query("INSERT OR REPLACE INTO package_meta (sha256, format, meta, created_at) VALUES (?, ?, ?, ?)")
+            .bind(sha256)
+            .bind(format)
+            .bind(meta)
+            .bind(now())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Drops cached headers of blobs that were removed from the pool.
+    pub async fn prune_package_meta(&self, removed: &[String]) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for sha in removed {
+            sqlx::query("DELETE FROM package_meta WHERE sha256 = ?").bind(sha).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 }
 

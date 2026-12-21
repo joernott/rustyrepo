@@ -26,6 +26,7 @@ tracing = "0.1.45"
 workspace = true
 
 [dev-dependencies]
+quick-xml = "0.43"
 rr-core = { path = "../rr-core" }
 rr-pgp = { path = "../rr-pgp" }
 rr-rpm = { path = "../rr-rpm" }

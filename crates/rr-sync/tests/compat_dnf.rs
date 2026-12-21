@@ -70,3 +70,30 @@ async fn dnf_installs_from_pruned_resigned_repo() {
     let err = tokio::task::spawn_blocking(move || dnf_install(&url, &keys, "secret-tool")).await.unwrap().unwrap_err();
     assert!(err.contains("No match for argument") || err.contains("Unable to find a match"), "{err}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dnf and sudo"]
+async fn dnf_installs_from_uploaded_repo() {
+    let env = Env::new().await;
+    let k = rr_sync::keys::generate(&env.ctx, "ours", "Repo <repo@example.invalid>", rr_pgp::KeyAlgo::Rsa4096)
+        .await
+        .unwrap();
+    env.apply(
+        "[[repository]]\nname = \"local\"\ntype = \"rpm\"\nstrategy = \"rebuild\"\nsources = [\"upload\"]\n\
+         signing_key = \"ours\"\npublications = [{ path = \"local\", follow = \"latest\" }]\n",
+    )
+    .await;
+    let files: Vec<_> = ["hello-1.2-1.noarch.rpm", "world-2.0-1.noarch.rpm"]
+        .iter()
+        .map(|f| fixture(&format!("rpm/v2/Packages/{f}")))
+        .collect();
+    rr_sync::uploads::upload(&env.ctx, "local", &files, "test", false, &SyncOptions::default()).await.unwrap();
+    let ours = env.dir.path().join("ours.asc");
+    std::fs::write(&ours, &k.public_key).unwrap();
+    let keys = format!("{},{}", ours.display(), key());
+    let content = TestServer::start(env.ctx.paths.public.clone()).await;
+    let url = format!("{}local/", content.url());
+    // hello requires world: dependency resolution works on our generated metadata.
+    let out = tokio::task::spawn_blocking(move || dnf_install(&url, &keys, "hello")).await.unwrap().unwrap();
+    assert!(out.contains("hello-1.2-1.noarch"), "{out}");
+}

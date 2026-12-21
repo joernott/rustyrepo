@@ -52,6 +52,21 @@ pub enum Command {
         #[command(subcommand)]
         command: KeyCommand,
     },
+    /// Add packages to a repository with `sources = ["upload"]`.
+    Upload {
+        repo: String,
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Overwrite packages with the same file name but different content.
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Remove uploaded packages (by path, NEVRA or name glob).
+    Remove {
+        repo: String,
+        #[arg(required = true)]
+        patterns: Vec<String>,
+    },
     /// Synchronise repositories from their upstreams.
     Sync(SyncArgs),
     /// List, show or delete snapshots.
@@ -170,8 +185,16 @@ pub enum KeyCommand {
 #[derive(Subcommand, Debug)]
 pub enum RepoCommand {
     List,
-    Show { name: String },
-    Delete { name: String },
+    Show {
+        name: String,
+    },
+    /// List uploaded packages.
+    Uploads {
+        name: String,
+    },
+    Delete {
+        name: String,
+    },
 }
 
 #[derive(Args, Debug)]
@@ -283,7 +306,7 @@ pub async fn run(cli: Cli) -> Result<ExitCode> {
         load_config(&cli.config)?
     };
     let job_logs = JobLogs::new(&config.paths().job_logs);
-    let uses_jobs = matches!(cli.command, Command::Sync(_));
+    let uses_jobs = matches!(cli.command, Command::Sync(_) | Command::Upload { .. } | Command::Remove { .. });
     rr_core::logging::init(config.log.format, &config.log.level, uses_jobs.then_some(&job_logs));
     let out = commands::Output { json: cli.json };
     match cli.command {

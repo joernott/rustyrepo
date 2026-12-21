@@ -243,7 +243,7 @@ pub async fn sync_mirror(
     report.packages = packages.len() as u64;
     report.files = entries.len() as u64;
     report.total_bytes = entries.iter().map(|e| e.size as u64).sum();
-    finish_snapshot(ctx, repo, spec, &transport, &token, entries, &mut report, job_id, started).await?;
+    finish_snapshot(ctx, repo, spec, Some(&transport), &token, entries, &mut report, job_id, started).await?;
     Ok(report)
 }
 
@@ -253,7 +253,7 @@ pub async fn finish_snapshot(
     ctx: &Context,
     repo: &RepositoryRow,
     spec: &RepositorySpec,
-    transport: &Arc<dyn Transport>,
+    transport: Option<&Arc<dyn Transport>>,
     token: &str,
     entries: Vec<SnapshotEntry>,
     report: &mut SyncReport,
@@ -265,9 +265,11 @@ pub async fn finish_snapshot(
     let id = ctx.db.create_snapshot(repo.id, job_id, Some(token), &summary, &entries).await?;
     report.snapshot_id = Some(id);
     info!("created snapshot #{id} ({} files)", entries.len());
-    let keep: HashSet<RelPath> = entries.iter().filter_map(|e| RelPath::new(&e.path).ok()).collect();
-    if let Err(e) = transport.cleanup(&keep).await {
-        warn!("staging cleanup failed: {e}");
+    if let Some(transport) = transport {
+        let keep: HashSet<RelPath> = entries.iter().filter_map(|e| RelPath::new(&e.path).ok()).collect();
+        if let Err(e) = transport.cleanup(&keep).await {
+            warn!("staging cleanup failed: {e}");
+        }
     }
     report.published = crate::publish::publish_latest(ctx, repo.id).await?;
     crate::maint::apply_retention(ctx, repo.id, spec).await?;

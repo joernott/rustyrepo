@@ -56,6 +56,22 @@ pub async fn dispatch(ctx: &Context, cmd: Command, out: &Output, logs: &JobLogs)
         Command::Remote { command } => remote(ctx, command, out).await?,
         Command::Repo { command } => repo(ctx, command, out).await?,
         Command::Key { command } => key(ctx, command, out).await?,
+        Command::Upload { repo, files, replace } => {
+            let name = repo.clone();
+            return upload_job(ctx, &name, "upload", out, logs, |ctx, job| {
+                let o = SyncOptions { force: true, job_id: Some(job) };
+                Box::pin(async move { rr_sync::uploads::upload(ctx, &repo, &files, "cli", replace, &o).await })
+            })
+            .await;
+        }
+        Command::Remove { repo, patterns } => {
+            let name = repo.clone();
+            return upload_job(ctx, &name, "remove", out, logs, |ctx, job| {
+                let o = SyncOptions { force: true, job_id: Some(job) };
+                Box::pin(async move { rr_sync::uploads::remove(ctx, &repo, &patterns, &o).await })
+            })
+            .await;
+        }
         Command::Sync(a) => return sync(ctx, a, out, logs).await,
         Command::Snapshot { command } => snapshot(ctx, command, out).await?,
         Command::Publication { command: PublicationCommand::List } => publications(ctx, out).await?,
@@ -187,6 +203,74 @@ async fn key(ctx: &Context, cmd: KeyCommand, out: &Output) -> Result<()> {
     Ok(())
 }
 
+type UploadFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = rr_sync::Result<rr_sync::uploads::UploadReport>> + 'a>>;
+
+/// Runs an upload or remove as a job with its own log.
+async fn upload_job<'a>(
+    ctx: &'a Context,
+    repo: &str,
+    kind: &str,
+    out: &Output,
+    logs: &JobLogs,
+    f: impl FnOnce(&'a Context, i64) -> UploadFuture<'a>,
+) -> Result<ExitCode> {
+    let row = ctx.db.repository(repo).await?;
+    let job = ctx.db.create_job(kind, Some(row.id), "cli", &serde_json::json!({})).await?;
+    if !ctx.db.start_job(job).await? {
+        ctx.db.finish_job(job, JobState::Cancelled, &serde_json::json!({}), Some("already running")).await?;
+        bail!("{repo}: another job is running");
+    }
+    let span = tracing::info_span!("job", job_id = job, repo);
+    let res = tracing::Instrument::instrument(f(ctx, job), span).await;
+    let code = match res {
+        Ok(r) => {
+            let warn = r.sync.as_ref().is_some_and(|s| !s.warnings.is_empty());
+            ctx.db
+                .finish_job(
+                    job,
+                    if warn { JobState::Warning } else { JobState::Succeeded },
+                    &serde_json::to_value(&r)?,
+                    None,
+                )
+                .await?;
+            ctx.db
+                .audit(
+                    "cli",
+                    kind,
+                    Some(repo),
+                    Some("cli"),
+                    &serde_json::json!({"added": r.added, "replaced": r.replaced, "removed": r.removed}),
+                )
+                .await?;
+            out.print(&r, || {
+                for (what, list) in [
+                    ("added", &r.added),
+                    ("replaced", &r.replaced),
+                    ("unchanged", &r.unchanged),
+                    ("removed", &r.removed),
+                ] {
+                    for p in list {
+                        println!("{what:<9} {p}");
+                    }
+                }
+                if let Some(s) = &r.sync {
+                    println!("{}", s.summary_line());
+                }
+            });
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            logs.append(job, &format!("ERROR {kind} failed: {e}"));
+            ctx.db.finish_job(job, JobState::Failed, &serde_json::json!({}), Some(&e.to_string())).await?;
+            eprintln!("{repo}: {kind} failed: {e}");
+            ExitCode::FAILURE
+        }
+    };
+    logs.close(job);
+    Ok(code)
+}
+
 async fn apply(ctx: &Context, a: ApplyArgs, out: &Output) -> Result<()> {
     let text = std::fs::read_to_string(&a.file).with_context(|| format!("reading {}", a.file.display()))?;
     let file = ApplyFile::parse(&text).map_err(|e| anyhow!("{}: {e}", a.file.display()))?;
@@ -299,6 +383,26 @@ async fn repo(ctx: &Context, cmd: RepoCommand, out: &Output) -> Result<()> {
                 json.push(serde_json::json!({"repository": r, "latest_snapshot": latest, "last_job": last_job}));
             }
             out.print(&json, || table(&["NAME", "TYPE", "STRATEGY", "SNAPSHOT", "FILES", "SIZE", "LAST SYNC"], rows));
+        }
+        RepoCommand::Uploads { name } => {
+            let row = ctx.db.repository(&name).await?;
+            let ups = ctx.db.uploads(row.id).await?;
+            out.print(&ups, || {
+                table(
+                    &["PATH", "NEVRA", "SIZE", "UPLOADED", "BY"],
+                    ups.iter()
+                        .map(|u| {
+                            vec![
+                                u.path.clone(),
+                                u.nevra.clone(),
+                                human_bytes(u.size as u64),
+                                to_rfc3339(u.uploaded_at),
+                                u.uploaded_by.clone(),
+                            ]
+                        })
+                        .collect(),
+                )
+            });
         }
         RepoCommand::Show { name } => {
             let (row, spec) = ctx.repository_spec(&name).await?;

@@ -371,6 +371,9 @@ pub struct RepositorySpec {
     /// Strategy `mirror`: replace the upstream signature with ours.
     #[serde(default, skip_serializing_if = "is_default")]
     pub resign: bool,
+    /// Uploaded packages must be signed by one of these keys (optional).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upload_gpg_keys: Vec<std::path::PathBuf>,
     /// Signing key name (strategies `prune`/`rebuild`, or `resign`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signing_key: Option<String>,
@@ -420,7 +423,11 @@ impl RepositorySpec {
                     return Err(format!("repository {n}: strategy prune needs signing_key"));
                 }
             }
-            Strategy::Rebuild => {}
+            Strategy::Rebuild => {
+                if self.remotes.len() > 1 {
+                    return Err(format!("repository {n}: strategy rebuild supports at most one remote for now"));
+                }
+            }
         }
         if self.resign && self.strategy != Strategy::Mirror {
             return Err(format!("repository {n}: resign only applies to strategy mirror"));

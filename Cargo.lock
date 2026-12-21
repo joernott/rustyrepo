@@ -2484,6 +2484,7 @@ version = "0.1.0"
 dependencies = [
  "futures-util",
  "jiff",
+ "quick-xml",
  "rr-core",
  "rr-db",
  "rr-fetch",

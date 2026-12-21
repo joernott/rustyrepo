@@ -11,12 +11,13 @@ use rr_core::{Checksum, ChecksumAlgo, RelPath};
 use rr_db::RepositoryRow;
 use rr_fetch::{FileReq, Transport};
 use rr_rpm::compress::{Compression, Encoder, HashWriter, decoder};
+use rr_rpm::primary::PrimaryPackage;
 use rr_rpm::prune::Nevra;
 use rr_rpm::repomd::{RepoMd, RepoMdData};
 use rr_store::{BlobInfo, BlobStore, Expect, IngestMode};
 use tracing::{info, warn};
 
-use crate::fetch::{existing_blob, fetch_set};
+use crate::fetch::{FetchSet, existing_blob, fetch_set};
 use crate::report::{SkippedPackage, SyncReport};
 use crate::rpm::{REPOMD, Upstream, entry, fail_on, fetch_upstream, package_request, read_primary, rel};
 use crate::{Context, Result, SyncError};
@@ -124,59 +125,66 @@ pub fn settings_token(spec: &RepositorySpec, key_fingerprint: &str) -> String {
     Checksum::of(ChecksumAlgo::Sha256, v.to_string().as_bytes()).value[..16].to_string()
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn sync_prune(
+/// A remote with its transport, as used by `prune` and `rebuild`.
+pub struct RemoteSource<'a> {
+    pub id: i64,
+    pub spec: &'a RemoteSpec,
+    pub transport: Arc<dyn Transport>,
+}
+
+/// Upstream packages after filters and the inaccessible-package safeguards.
+pub struct Selection {
+    pub up: Upstream,
+    /// Metadata files we keep or rewrite (dropped types removed), fetched.
+    pub md: Vec<RepoMdData>,
+    pub md_set: FetchSet,
+    pub listed_count: usize,
+    /// Packages we publish (fetched).
+    pub kept: Vec<PrimaryPackage>,
+    pub pkg_set: FetchSet,
+}
+
+/// Recheck window for skipped packages and whether any skip is due.
+pub async fn skips_due(
     ctx: &Context,
-    repo: &RepositoryRow,
-    spec: &RepositorySpec,
-    remote_id: i64,
-    remote: &RemoteSpec,
-    transport: Arc<dyn Transport>,
-    force: bool,
-    job_id: Option<i64>,
-) -> Result<SyncReport> {
-    let started = Instant::now();
-    let mut report = SyncReport { repository: repo.name.clone(), ..Default::default() };
-    info!(upstream = %transport.describe(), "syncing {} (prune)", repo.name);
-    let key_name = spec.signing_key.as_deref().ok_or_else(|| SyncError::Config("prune needs signing_key".into()))?;
-    let key_row = ctx.db.signing_key(key_name).await?;
-
-    let up: Upstream = fetch_upstream(ctx, &transport, remote).await?;
-    report.signature = up.signature.clone();
-    let token = format!("{}|{}", up.token, settings_token(spec, &key_row.fingerprint));
-
-    let recheck = remote
+    src: &RemoteSource<'_>,
+) -> Result<(HashMap<String, rr_db::SkipEntry>, Duration, bool)> {
+    let recheck = src
+        .spec
         .recheck_inaccessible
         .as_deref()
         .and_then(rr_core::time::parse_duration)
         .unwrap_or(Duration::from_secs(7 * 86400));
     let now = rr_core::time::now();
     let skips: HashMap<String, rr_db::SkipEntry> =
-        ctx.db.skip_entries(remote_id).await?.into_iter().map(|s| (s.path.clone(), s)).collect();
+        ctx.db.skip_entries(src.id).await?.into_iter().map(|s| (s.path.clone(), s)).collect();
+    let any_due = skips.values().any(|s| s.last_checked + recheck.as_secs() as i64 <= now);
+    Ok((skips, recheck, any_due))
+}
+
+/// Fetches metadata and the wanted packages, maintaining the skip list.
+pub async fn select(
+    ctx: &Context,
+    spec: &RepositorySpec,
+    src: &RemoteSource<'_>,
+    up: Upstream,
+    report: &mut SyncReport,
+) -> Result<Selection> {
+    let remote = src.spec;
+    let transport = &src.transport;
+    let (skips, recheck, _) = skips_due(ctx, src).await?;
+    let now = rr_core::time::now();
     let due = |s: &rr_db::SkipEntry| s.last_checked + recheck.as_secs() as i64 <= now;
 
-    let latest = ctx.db.latest_snapshot(repo.id).await?;
-    if !force
-        && latest.as_ref().and_then(|s| s.upstream_token.as_deref()) == Some(token.as_str())
-        && !skips.values().any(due)
-    {
-        info!("upstream unchanged since snapshot #{}", latest.as_ref().unwrap().id);
-        report.published = crate::publish::publish_latest(ctx, repo.id).await?;
-        report.duration_secs = started.elapsed().as_secs_f64();
-        return Ok(report);
-    }
-
-    // Metadata we keep or rewrite.
-    let wanted_md: Vec<&RepoMdData> = up.repomd.data.iter().filter(|d| !dropped_type(&d.data_type)).collect();
+    let md: Vec<RepoMdData> = up.repomd.data.iter().filter(|d| !dropped_type(&d.data_type)).cloned().collect();
     let md_reqs: Vec<FileReq> = {
         let mut seen = HashSet::new();
-        wanted_md
-            .iter()
+        md.iter()
             .filter(|d| seen.insert(d.location.clone()))
             .map(|d| FileReq::new(d.location.clone(), Expect::new(d.size, Some(d.checksum.clone()))))
             .collect()
     };
-    let md_set = fetch_set(ctx, &transport, md_reqs, "metadata files").await?;
+    let md_set = fetch_set(ctx, transport, md_reqs, "metadata files").await?;
     fail_on(&md_set, "metadata")?;
     if let Some((r, _, reason)) = md_set.inaccessible.first() {
         return Err(SyncError::Upstream(format!("metadata file {} is not accessible: {reason}", r.path)));
@@ -191,7 +199,7 @@ pub async fn sync_prune(
         .collect();
     info!("upstream lists {listed_count} packages, {} pass the filters", wanted.len());
 
-    // Packages: skip-listed ones are not requested again until the recheck is due.
+    // Skip-listed packages are not requested again until the recheck is due.
     let mut reqs = Vec::new();
     for p in &wanted {
         let req = package_request(p);
@@ -205,7 +213,7 @@ pub async fn sync_prune(
         }
         reqs.push(req);
     }
-    let pkg_set = fetch_set(ctx, &transport, reqs, "packages").await?;
+    let pkg_set = fetch_set(ctx, transport, reqs, "packages").await?;
     fail_on(&pkg_set, "packages")?;
     for (req, status, reason) in &pkg_set.inaccessible {
         let path = req.path.to_string();
@@ -214,7 +222,7 @@ pub async fn sync_prune(
             None => reason.clone(),
         };
         if remote.on_inaccessible == OnInaccessible::Skip {
-            ctx.db.record_skip(remote_id, &path, &reason, status.map(i64::from)).await?;
+            ctx.db.record_skip(src.id, &path, &reason, status.map(i64::from)).await?;
         }
         if !skips.contains_key(&path) {
             report.warnings.push(format!("newly inaccessible: {path} ({reason})"));
@@ -224,11 +232,11 @@ pub async fn sync_prune(
     for path in pkg_set.stored.keys() {
         if skips.contains_key(path.as_str()) {
             info!("{path} is accessible again");
-            ctx.db.clear_skip(remote_id, path.as_str()).await?;
+            ctx.db.clear_skip(src.id, path.as_str()).await?;
         }
     }
     for path in skips.keys().filter(|p| !listed_paths.contains(*p)) {
-        ctx.db.clear_skip(remote_id, path).await?;
+        ctx.db.clear_skip(src.id, path).await?;
     }
     if !report.skipped.is_empty() {
         if remote.on_inaccessible == OnInaccessible::Fail {
@@ -254,89 +262,196 @@ pub async fn sync_prune(
         }
         warn!("{} of {} packages are inaccessible and left out", report.skipped.len(), wanted.len());
     }
+    let kept: Vec<PrimaryPackage> = wanted.into_iter().filter(|p| pkg_set.stored.contains_key(&p.location)).collect();
+    Ok(Selection { up, md, md_set, listed_count, kept, pkg_set })
+}
 
-    // The package set we publish.
-    let kept: Vec<_> = wanted.iter().filter(|p| pkg_set.stored.contains_key(&p.location)).collect();
-    let locations: Arc<HashSet<String>> = Arc::new(kept.iter().map(|p| p.location.to_string()).collect());
-    let pkgids: Arc<HashSet<String>> = Arc::new(kept.iter().map(|p| p.checksum.value.clone()).collect());
-    let nevras: Arc<HashSet<Nevra>> =
-        Arc::new(kept.iter().map(|p| Nevra::new(&p.name, &p.epoch, &p.version, &p.release, &p.arch)).collect());
-
-    let mut new_md = RepoMd { revision: up.repomd.revision.clone(), tags: up.repomd.tags.clone(), data: Vec::new() };
-    let mut md_entries = Vec::new();
-    for d in wanted_md {
-        let blob = md_set.stored.get(&d.location).ok_or_else(|| SyncError::Other("metadata not fetched".into()))?;
-        let out = match rewrite_of(&d.data_type) {
-            Rewrite::Primary => {
-                let k = locations.clone();
-                rewrite_metadata(ctx, d, blob, move |r, w| rr_rpm::prune::filter_primary(r, w, &k).map(|x| x.0)).await?
-            }
-            Rewrite::ByPkgid => {
-                let k = pkgids.clone();
-                rewrite_metadata(ctx, d, blob, move |r, w| rr_rpm::prune::filter_by_pkgid(r, w, &k).map(|x| x.0))
-                    .await?
-            }
-            Rewrite::UpdateInfo => {
-                let k = nevras.clone();
+/// Upstream metadata other than primary/filelists/other: comps and others
+/// pass through, updateinfo is pruned to the packages present.
+pub async fn extra_metadata(
+    ctx: &Context,
+    sel: &Selection,
+    present: Arc<HashSet<Nevra>>,
+    report: &mut SyncReport,
+) -> Result<Vec<(RepoMdData, BlobInfo)>> {
+    let mut out = Vec::new();
+    for d in &sel.md {
+        if matches!(rewrite_of(&d.data_type), Rewrite::Primary | Rewrite::ByPkgid) {
+            continue;
+        }
+        let blob = sel.md_set.stored.get(&d.location).ok_or_else(|| SyncError::Other("metadata not fetched".into()))?;
+        if matches!(rewrite_of(&d.data_type), Rewrite::UpdateInfo) {
+            let k = present.clone();
+            let new =
                 rewrite_metadata(ctx, d, blob, move |r, w| rr_rpm::prune::filter_updateinfo(r, w, &k).map(|x| x.0))
-                    .await?
-            }
-            Rewrite::PassThrough => {
-                if d.data_type == "modules" && kept.len() < listed_count {
-                    report.warnings.push(
-                        "modules.yaml is passed through unfiltered; module streams may reference removed packages"
-                            .into(),
-                    );
-                }
-                d.clone()
-            }
-        };
-        let info = if out.location == d.location {
-            blob.clone()
+                    .await?;
+            let info = blob_of(&new);
+            out.push((new, info));
         } else {
-            BlobInfo {
-                sha256: out.checksum.value.clone(),
-                size: out.size.unwrap_or(0),
-                existed: true,
-                checksums: vec![],
+            if d.data_type == "modules" && present.len() < sel.listed_count {
+                report.warnings.push(
+                    "modules.yaml is passed through unfiltered; module streams may reference removed packages".into(),
+                );
             }
-        };
-        md_entries.push(entry(&out.location, &info, "metadata"));
-        new_md.data.push(out);
+            out.push((d.clone(), blob.clone()));
+        }
     }
-    let xml = new_md.to_xml();
-    let signed = sign_repomd(ctx, key_name, xml.as_bytes()).await?;
-    info!(key = %signed.fingerprint, "signed repomd.xml");
+    Ok(out)
+}
 
-    let mut entries = vec![
-        entry(&rel(REPOMD), &signed.repomd, "metadata"),
-        entry(&rel("repodata/repomd.xml.asc"), &signed.asc, "metadata"),
-        entry(&rel("repodata/repomd.xml.key"), &signed.key, "metadata"),
-    ];
-    entries.extend(md_entries);
-    for p in &kept {
-        entries.push(entry(&p.location, &pkg_set.stored[&p.location], "package"));
+fn blob_of(d: &RepoMdData) -> BlobInfo {
+    BlobInfo { sha256: d.checksum.value.clone(), size: d.size.unwrap_or(0), existed: true, checksums: vec![] }
+}
+
+pub fn nevra_of(p: &PrimaryPackage) -> Nevra {
+    Nevra::new(&p.name, &p.epoch, &p.version, &p.release, &p.arch)
+}
+
+/// Builds the snapshot entries for our signed repomd.xml, metadata,
+/// packages and installer tree, then stores and publishes the snapshot.
+#[allow(clippy::too_many_arguments)]
+pub async fn finish_generated(
+    ctx: &Context,
+    repo: &RepositoryRow,
+    spec: &RepositorySpec,
+    remote: Option<&RemoteSource<'_>>,
+    md: RepoMd,
+    metadata: Vec<(RepoMdData, BlobInfo)>,
+    packages: Vec<(RelPath, BlobInfo)>,
+    sets: &[&FetchSet],
+    token: &str,
+    report: &mut SyncReport,
+    job_id: Option<i64>,
+    started: Instant,
+) -> Result<()> {
+    let xml = md.to_xml();
+    let mut entries = Vec::new();
+    match spec.signing_key.as_deref() {
+        Some(key) => {
+            let signed = sign_repomd(ctx, key, xml.as_bytes()).await?;
+            info!(key = %signed.fingerprint, "signed repomd.xml");
+            entries.push(entry(&rel(REPOMD), &signed.repomd, "metadata"));
+            entries.push(entry(&rel("repodata/repomd.xml.asc"), &signed.asc, "metadata"));
+            entries.push(entry(&rel("repodata/repomd.xml.key"), &signed.key, "metadata"));
+        }
+        None => {
+            let b = ctx.store.put_bytes(xml.as_bytes(), &Expect::none()).await?;
+            entries.push(entry(&rel(REPOMD), &b, "metadata"));
+        }
     }
-    let (tree_set, treeinfo) = crate::rpm::fetch_tree(ctx, &transport, remote).await?;
-    if let Some(ti) = &treeinfo {
-        entries.push(entry(&rel(".treeinfo"), ti, "other"));
+    for (d, b) in &metadata {
+        entries.push(entry(&d.location, b, "metadata"));
     }
-    for (p, i) in &tree_set.stored {
-        entries.push(entry(p, i, "other"));
+    report.packages = packages.len() as u64;
+    for (p, b) in &packages {
+        entries.push(entry(p, b, "package"));
+    }
+    let mut all_sets: Vec<&FetchSet> = sets.to_vec();
+    let tree;
+    if let Some(src) = remote {
+        let (tree_set, treeinfo) = crate::rpm::fetch_tree(ctx, &src.transport, src.spec).await?;
+        if let Some(ti) = &treeinfo {
+            entries.push(entry(&rel(".treeinfo"), ti, "other"));
+        }
+        for (p, i) in &tree_set.stored {
+            entries.push(entry(p, i, "other"));
+        }
+        tree = tree_set;
+        all_sets.push(&tree);
     }
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     entries.dedup_by(|a, b| a.path == b.path);
-
-    for s in [&md_set, &pkg_set, &tree_set] {
+    for s in all_sets {
         report.downloaded_files += s.downloaded_files;
         report.downloaded_bytes += s.downloaded_bytes;
         report.reused_files += s.reused_files;
         report.retries += s.retries;
     }
     report.changed = true;
-    report.packages = kept.len() as u64;
     report.files = entries.len() as u64;
     report.total_bytes = entries.iter().map(|e| e.size as u64).sum();
-    crate::rpm::finish_snapshot(ctx, repo, spec, &transport, &token, entries, &mut report, job_id, started).await?;
+    let transport = remote.map(|r| r.transport.clone());
+    crate::rpm::finish_snapshot(ctx, repo, spec, transport.as_ref(), token, entries, report, job_id, started).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn sync_prune(
+    ctx: &Context,
+    repo: &RepositoryRow,
+    spec: &RepositorySpec,
+    src: RemoteSource<'_>,
+    force: bool,
+    job_id: Option<i64>,
+) -> Result<SyncReport> {
+    let started = Instant::now();
+    let mut report = SyncReport { repository: repo.name.clone(), ..Default::default() };
+    info!(upstream = %src.transport.describe(), "syncing {} (prune)", repo.name);
+    let key_name = spec.signing_key.as_deref().ok_or_else(|| SyncError::Config("prune needs signing_key".into()))?;
+    let key_row = ctx.db.signing_key(key_name).await?;
+
+    let up: Upstream = fetch_upstream(ctx, &src.transport, src.spec).await?;
+    report.signature = up.signature.clone();
+    let token = format!("{}|{}", up.token, settings_token(spec, &key_row.fingerprint));
+    let (_, _, any_due) = skips_due(ctx, &src).await?;
+    let latest = ctx.db.latest_snapshot(repo.id).await?;
+    if !force && latest.as_ref().and_then(|s| s.upstream_token.as_deref()) == Some(token.as_str()) && !any_due {
+        info!("upstream unchanged since snapshot #{}", latest.as_ref().unwrap().id);
+        report.published = crate::publish::publish_latest(ctx, repo.id).await?;
+        report.duration_secs = started.elapsed().as_secs_f64();
+        return Ok(report);
+    }
+
+    let sel = select(ctx, spec, &src, up, &mut report).await?;
+    let locations: Arc<HashSet<String>> = Arc::new(sel.kept.iter().map(|p| p.location.to_string()).collect());
+    let pkgids: Arc<HashSet<String>> = Arc::new(sel.kept.iter().map(|p| p.checksum.value.clone()).collect());
+    let nevras: Arc<HashSet<Nevra>> = Arc::new(sel.kept.iter().map(nevra_of).collect());
+
+    // primary/filelists/other are filtered; the rest keeps upstream order.
+    let extra = extra_metadata(ctx, &sel, nevras.clone(), &mut report).await?;
+    let mut extra_iter = extra.into_iter();
+    let mut md =
+        RepoMd { revision: sel.up.repomd.revision.clone(), tags: sel.up.repomd.tags.clone(), data: Vec::new() };
+    let mut metadata = Vec::new();
+    for d in &sel.md {
+        let blob = sel.md_set.stored.get(&d.location).ok_or_else(|| SyncError::Other("metadata not fetched".into()))?;
+        let (new, info) = match rewrite_of(&d.data_type) {
+            Rewrite::Primary => {
+                let k = locations.clone();
+                let n =
+                    rewrite_metadata(ctx, d, blob, move |r, w| rr_rpm::prune::filter_primary(r, w, &k).map(|x| x.0))
+                        .await?;
+                let b = blob_of(&n);
+                (n, b)
+            }
+            Rewrite::ByPkgid => {
+                let k = pkgids.clone();
+                let n =
+                    rewrite_metadata(ctx, d, blob, move |r, w| rr_rpm::prune::filter_by_pkgid(r, w, &k).map(|x| x.0))
+                        .await?;
+                let b = blob_of(&n);
+                (n, b)
+            }
+            _ => extra_iter.next().expect("extra metadata in upstream order"),
+        };
+        md.data.push(new.clone());
+        metadata.push((new, info));
+    }
+    let packages: Vec<(RelPath, BlobInfo)> =
+        sel.kept.iter().map(|p| (p.location.clone(), sel.pkg_set.stored[&p.location].clone())).collect();
+    finish_generated(
+        ctx,
+        repo,
+        spec,
+        Some(&src),
+        md,
+        metadata,
+        packages,
+        &[&sel.md_set, &sel.pkg_set],
+        &token,
+        &mut report,
+        job_id,
+        started,
+    )
+    .await?;
     Ok(report)
 }
