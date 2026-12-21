@@ -121,10 +121,11 @@ async fn queue_parallelism_and_cancel() {
     wait_state(&r, a2, |s| s == JobState::Running).await;
     r.shutdown(Duration::from_millis(50)).await;
     task.await.unwrap();
-    for id in [a2, b3] {
-        let j = r.context().db.job(id).await.unwrap();
-        assert!(matches!(j.state, JobState::Cancelled | JobState::Succeeded), "{j:?}");
-    }
+    let j = r.context().db.job(a2).await.unwrap();
+    assert!(matches!(j.state, JobState::Cancelled | JobState::Succeeded), "{j:?}");
+    // b3 may not have been started yet; then it stays queued for the next start.
+    let j = r.context().db.job(b3).await.unwrap();
+    assert!(matches!(j.state, JobState::Cancelled | JobState::Succeeded | JobState::Queued), "{j:?}");
 }
 
 #[tokio::test]

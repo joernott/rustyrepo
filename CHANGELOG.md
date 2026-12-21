@@ -5,7 +5,7 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow uses the
 section of the tagged version as the release notes.
 
-## [0.1.0] - unreleased
+## [0.1.0] - 2026-12-21
 
 First release, a minimum viable product. It has not been tested extensively
 yet; more iterations follow before 1.0.0. Rustyrepo replaces reposync, rsync

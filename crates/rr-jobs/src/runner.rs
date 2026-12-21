@@ -244,14 +244,28 @@ impl JobRunner {
                     continue;
                 }
             }
-            if !self.inner.ctx.db.start_job(job.id).await? {
-                continue; // repository busy (e.g. a CLI sync)
-            }
+            // Registered before the database says "running": whoever sees that
+            // state (cancel, shutdown) must find the job here.
             let token = CancellationToken::new();
             self.inner.running.lock().unwrap_or_else(|e| e.into_inner()).insert(
                 job.id,
                 Running { token: token.clone(), global: spec.is_global(), repository_id: job.repository_id },
             );
+            // A shutdown either sees the entry above or is seen here.
+            let started =
+                if self.inner.stopping.is_cancelled() { Ok(false) } else { self.inner.ctx.db.start_job(job.id).await };
+            match started {
+                Ok(true) => {}
+                // Not queued any more (e.g. cancelled just now), or stopping.
+                Ok(false) => {
+                    self.unregister(job.id);
+                    continue;
+                }
+                Err(e) => {
+                    self.unregister(job.id);
+                    return Err(e.into());
+                }
+            }
             let this = self.clone();
             tokio::spawn(async move { this.execute(job, spec, token).await });
         }
@@ -296,15 +310,19 @@ impl JobRunner {
             }
         }
         self.inner.logs.close(job.id);
+        self.unregister(job.id);
+        self.inner.wake.notify_one();
+    }
+
+    fn unregister(&self, id: i64) {
         let empty = {
             let mut running = self.inner.running.lock().unwrap_or_else(|e| e.into_inner());
-            running.remove(&job.id);
+            running.remove(&id);
             running.is_empty()
         };
         if empty {
             self.inner.idle.notify_waiters();
         }
-        self.inner.wake.notify_one();
     }
 
     /// Waits until no job is running (or `timeout` elapsed).
