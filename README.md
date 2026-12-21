@@ -87,6 +87,45 @@ gpgkey=https://mirror.example.com/vendor/el9/repodata/repomd.xml.key
        file:///etc/pki/rpm-gpg/RPM-GPG-KEY-vendor
 ```
 
+### APT repositories
+
+```toml
+[[remote]]
+name = "debian"
+type = "deb"
+url = "https://deb.debian.org/debian/"     # or rsync://ftp.de.debian.org/debian/
+suites = ["trixie", "trixie-updates"]
+components = ["main"]
+architectures = ["amd64"]
+gpg_keys = ["/usr/share/keyrings/debian-archive-keyring.gpg"]
+
+[[repository]]
+name = "debian"
+remotes = ["debian"]                       # strategy "mirror": upstream files unchanged
+publications = [{ path = "debian", follow = "latest" }]
+
+# Our own .deb packages; apt.suite/component/architectures describe the result.
+[[repository]]
+name = "internal-deb"
+type = "deb"
+strategy = "rebuild"
+sources = ["upload"]
+signing_key = "repo"
+apt = { suite = "stable", component = "main", architectures = ["amd64", "arm64"] }
+publications = [{ path = "internal/deb", follow = "latest" }]
+```
+
+`prune`, `resign` and filters work as for RPM. Re-signed and generated
+repositories contain our public key as `archive-key.asc`:
+
+```
+Types: deb
+URIs: https://mirror.example.com/internal/deb/
+Suites: stable
+Components: main
+Signed-By: /etc/apt/keyrings/rustyrepo.asc
+```
+
 ## Licence
 
 BSD 3-Clause, see [LICENSE](LICENSE).

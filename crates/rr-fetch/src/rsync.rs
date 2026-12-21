@@ -119,12 +119,14 @@ impl RsyncTransport {
 
     /// Runs rsync for `paths`. Returns (exit code, stderr).
     ///
-    /// With `checksum`, rsync compares file contents instead of size and
-    /// modification time. Used for the small top-level metadata files, whose
-    /// size often stays the same between upstream updates; bulk transfers rely
-    /// on the quick check because every file is verified against the metadata
-    /// checksums afterwards anyway.
-    async fn run(&self, paths: &[&RelPath], checksum: bool) -> Result<(i32, String), FetchError> {
+    /// With `always`, rsync transfers the files even if size and modification
+    /// time match the staged copy (`--ignore-times`, still delta-compressed).
+    /// Used for the small top-level metadata files, whose size often stays the
+    /// same between upstream updates; bulk transfers rely on the quick check
+    /// because every file is verified against the metadata checksums
+    /// afterwards anyway. (`--checksum` would do too, but many public mirrors
+    /// refuse it because of the server-side load.)
+    async fn run(&self, paths: &[&RelPath], always: bool) -> Result<(i32, String), FetchError> {
         let mut list = String::new();
         for p in paths {
             list.push_str(p.as_str());
@@ -135,13 +137,16 @@ impl RsyncTransport {
         let mut cmd = Command::new(&self.opts.rsync_binary);
         cmd.arg("--recursive")
             .arg("--times")
+            // Mirrors often publish files as symlinks (e.g. Debian's InRelease
+            // pointing into by-hash); we want the content.
+            .arg("--copy-links")
             .arg("--no-motd")
             .arg(format!("--files-from={}", list_file.display()))
             .arg("--partial-dir=.rsync-partial")
             .arg(format!("--timeout={}", self.opts.timeout.as_secs().max(1)))
             .arg("--out-format=%n");
-        if checksum {
-            cmd.arg("--checksum");
+        if always {
+            cmd.arg("--ignore-times");
         }
         if self.daemon {
             cmd.arg("--contimeout=60");

@@ -188,6 +188,7 @@ async fn prune_partial_access() {
     // No recheck due: unchanged; access granted after expiry: packages appear.
     let r = sync_repository(&env.ctx, "vendor-deb", &SyncOptions::default()).await.unwrap();
     assert!(!r.changed);
+    let old_release = std::fs::read_to_string(dir.join(SUITE).join("Release")).unwrap();
     srv.clear_rules();
     let remote_id = env.ctx.db.remote("vendor").await.unwrap().id;
     env.ctx.db.expire_skips(remote_id).await.unwrap();
@@ -195,6 +196,27 @@ async fn prune_partial_access() {
     assert!(r.changed);
     assert_eq!(r.packages, 6);
     check_apt(&dir, SUITE, &pubkey);
+    // A client that fetched the old InRelease before the switch still finds
+    // every index it lists by hash in the new publication.
+    assert_ne!(old_release, std::fs::read_to_string(dir.join(SUITE).join("Release")).unwrap());
+    assert_old_indexes_by_hash(&dir, &old_release);
+}
+
+fn assert_old_indexes_by_hash(dir: &Path, old_release: &str) {
+    let rel = Release::parse(old_release).unwrap();
+    assert!(rel.acquire_by_hash());
+    let mut n = 0;
+    for (path, sums) in &rel.files {
+        if !(path.ends_with(".xz") || path.ends_with(".gz")) {
+            continue;
+        }
+        let sha = sums.get(rr_core::ChecksumAlgo::Sha256).unwrap();
+        let p = dir.join(SUITE).join(Path::new(path).parent().unwrap()).join("by-hash/SHA256").join(&sha.value);
+        let data = std::fs::read(&p).unwrap_or_else(|_| panic!("{path} by hash"));
+        assert_eq!(&Checksum::of(sha.algo, &data), sha);
+        n += 1;
+    }
+    assert!(n >= 3, "{n}");
 }
 
 #[tokio::test]
@@ -278,4 +300,26 @@ async fn upload_and_remove() {
             .to_string()
             .contains("upload_gpg_keys")
     );
+}
+
+/// Debian mirrors publish InRelease as a symlink into by-hash; rsync must
+/// fetch the target.
+#[tokio::test]
+async fn rsync_upstream_with_symlinks() {
+    if !rr_testkit::have_program("rsync") {
+        return;
+    }
+    let env = Env::new().await;
+    let up = tempfile::tempdir().unwrap();
+    rr_testkit::copy_dir(&fixture("deb/v1"), up.path()).unwrap();
+    let suite = up.path().join(SUITE);
+    std::fs::rename(suite.join("InRelease"), suite.join("InRelease.real")).unwrap();
+    std::os::unix::fs::symlink("InRelease.real", suite.join("InRelease")).unwrap();
+    let daemon = rr_testkit::rsync::RsyncDaemon::start(up.path(), None).unwrap();
+    env.apply(&(remote(&daemon.url(), "") + &repo("mirror", ""))).await;
+    let r = sync_repository(&env.ctx, "vendor-deb", &SyncOptions::default()).await.unwrap();
+    assert_eq!(r.packages, 5);
+    let dir = env.public("vendor/deb");
+    assert!(same_file(&dir.join(SUITE).join("InRelease"), &fixture("deb/v1").join(SUITE).join("InRelease")));
+    check_apt(&dir, SUITE, &std::fs::read_to_string(key()).unwrap());
 }
