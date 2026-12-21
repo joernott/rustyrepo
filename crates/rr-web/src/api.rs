@@ -481,13 +481,26 @@ async fn jobs(State(s): State<AppState>, Query(q): Query<JobQuery>) -> ApiResult
         Some(st) => Some(st.parse::<JobState>().map_err(|_| ApiError::bad(format!("unknown state {st:?}")))?),
         None => None,
     };
-    Ok(to_json(
-        &db.jobs(&JobFilter { repository_id, state, limit: Some(q.limit.unwrap_or(100).clamp(1, 1000)) }).await?,
-    ))
+    let jobs = db.jobs(&JobFilter { repository_id, state, limit: Some(q.limit.unwrap_or(100).clamp(1, 1000)) }).await?;
+    let names = repository_names(db).await?;
+    Ok(Json(Value::Array(jobs.iter().map(|j| job_value(j, &names)).collect())))
 }
 
 async fn job(State(s): State<AppState>, Path(id): Path<i64>) -> ApiResult {
-    Ok(to_json(&s.runner.context().db.job(id).await?))
+    let db = &s.runner.context().db;
+    let job = db.job(id).await?;
+    Ok(Json(job_value(&job, &repository_names(db).await?)))
+}
+
+async fn repository_names(db: &rr_db::Db) -> Result<HashMap<i64, String>, ApiError> {
+    Ok(db.repositories().await?.into_iter().map(|r| (r.id, r.name)).collect())
+}
+
+/// A job row plus the repository name (`repository`).
+fn job_value(job: &rr_db::JobRow, names: &HashMap<i64, String>) -> Value {
+    let mut v = serde_json::to_value(job).unwrap_or_default();
+    v["repository"] = job.repository_id.and_then(|r| names.get(&r)).map_or(Value::Null, |n| Value::String(n.clone()));
+    v
 }
 
 async fn cancel_job(State(s): State<AppState>, Extension(a): Extension<Actor>, Path(id): Path<i64>) -> ApiResult {

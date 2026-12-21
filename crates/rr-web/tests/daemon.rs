@@ -129,6 +129,9 @@ async fn api_and_content() {
     let r = d.api(M::POST, "/api/v1/repositories/el9/sync").json(&json!({"force": false})).send().await.unwrap();
     assert_eq!(r.status(), StatusCode::ACCEPTED);
     let job = r.json::<Value>().await.unwrap()["job"].as_i64().unwrap();
+    let listed: Value = d.api(M::GET, "/api/v1/jobs?repository=el9").send().await.unwrap().json().await.unwrap();
+    assert_eq!(listed[0]["id"], job);
+    assert_eq!(listed[0]["repository"], "el9");
     let sse = d.api(M::GET, &format!("/api/v1/jobs/{job}/events")).send().await.unwrap();
     assert_eq!(sse.headers()["content-type"], "text/event-stream");
     let text = tokio::time::timeout(Duration::from_secs(20), sse.text()).await.unwrap().unwrap();

@@ -246,7 +246,7 @@ pub async fn dispatch(api: &Api, cmd: Command, out: &Output) -> Result<ExitCode>
                             vec![
                                 j["id"].to_string(),
                                 j["kind"].as_str().unwrap_or_default().into(),
-                                j["repository_id"].as_i64().map(|r| format!("#{r}")).unwrap_or("-".into()),
+                                j["repository"].as_str().unwrap_or("-").into(),
                                 j["state"].as_str().unwrap_or_default().into(),
                                 ts(&j["started_at"]),
                                 j["requested_by"].as_str().unwrap_or_default().into(),

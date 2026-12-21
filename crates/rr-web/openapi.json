@@ -1072,6 +1072,13 @@
               "null"
             ]
           },
+          "repository": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Name of the repository (null for gc/verify jobs)"
+          },
           "state": {
             "type": "string"
           },
