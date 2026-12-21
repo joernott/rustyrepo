@@ -173,3 +173,27 @@ async fn signing_key_is_required_and_protected() {
     let row = env.ctx.db.signing_key("ours").await.unwrap();
     assert!(row.secret_key.unwrap().starts_with("rrs1:"));
 }
+
+#[tokio::test]
+async fn wrong_password_fails_and_keeps_snapshot() {
+    let (env, pubkey) = env_with_key().await;
+    let srv = TestServer::start(fixture("rpm/v1")).await;
+    srv.require_basic_auth("acme", "s3cret");
+    let extra = format!("{AUTH}\non_inaccessible = \"skip\"\nmax_inaccessible = \"50%\"");
+    env.apply(&config(&srv.url(), &extra, "")).await;
+    sync_repository(&env.ctx, "vendor-el9", &SyncOptions::default()).await.unwrap();
+    let dir = env.public("vendor/el9");
+    let before = std::fs::read(dir.join("repodata/repomd.xml")).unwrap();
+
+    env.apply(&config(&srv.url(), &extra.replace("s3cret", "wrong"), "")).await;
+    let e = sync_repository(&env.ctx, "vendor-el9", &SyncOptions { force: true, ..Default::default() })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("401") || e.contains("not accessible") || e.contains("auth"), "{e}");
+    assert_eq!(std::fs::read(dir.join("repodata/repomd.xml")).unwrap(), before);
+    check_repo(&dir, &pubkey);
+    // No package was put on the skip list because of the auth failure.
+    let remote_id = env.ctx.db.remote("vendor").await.unwrap().id;
+    assert!(env.ctx.db.skip_entries(remote_id).await.unwrap().is_empty());
+}

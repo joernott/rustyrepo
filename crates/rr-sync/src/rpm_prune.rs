@@ -2,7 +2,7 @@
 //! rewrite the metadata for exactly that set and sign it with our key.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -272,7 +272,7 @@ pub async fn extra_metadata(
     ctx: &Context,
     sel: &Selection,
     present: Arc<HashSet<Nevra>>,
-    report: &mut SyncReport,
+    _report: &mut SyncReport,
 ) -> Result<Vec<(RepoMdData, BlobInfo)>> {
     let mut out = Vec::new();
     for d in &sel.md {
@@ -287,12 +287,29 @@ pub async fn extra_metadata(
                     .await?;
             let info = blob_of(&new);
             out.push((new, info));
-        } else {
-            if d.data_type == "modules" && present.len() < sel.listed_count {
-                report.warnings.push(
-                    "modules.yaml is passed through unfiltered; module streams may reference removed packages".into(),
-                );
+        } else if d.data_type == "modules" && present.len() < sel.listed_count {
+            let artifacts: HashSet<String> = present
+                .iter()
+                .map(|n| rr_rpm::modules::artifact_nevra(&n.name, &n.epoch, &n.version, &n.release, &n.arch))
+                .collect();
+            let dropped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let dr = dropped.clone();
+            let new = rewrite_metadata(ctx, d, blob, move |mut r, w| {
+                let mut text = String::new();
+                r.read_to_string(&mut text)?;
+                let (pruned, n) = rr_rpm::modules::prune_modules(&text, &artifacts);
+                dr.store(n, std::sync::atomic::Ordering::Relaxed);
+                w.write_all(pruned.as_bytes())?;
+                Ok(0)
+            })
+            .await?;
+            let n = dropped.load(std::sync::atomic::Ordering::Relaxed);
+            if n > 0 {
+                info!("modules.yaml: dropped {n} module streams without packages");
             }
+            let info = blob_of(&new);
+            out.push((new, info));
+        } else {
             out.push((d.clone(), blob.clone()));
         }
     }

@@ -164,6 +164,19 @@ Crates are created in the phase that first needs them, not all up front.
 - `dnf module` (EL9) and `dnf updateinfo` work on pruned and rebuilt repos.
 - `createrepo` on a 20k-package directory is not slower than `createrepo_c`. Incremental runs are much faster.
 
+**Status: done.** Results and deviations:
+- Implemented: signing keys (`key generate|import|add-external|export|list|delete`; RSA 4096 or Ed25519; secret keys sealed with the master key; external signer command for HSM/agent setups); `mirror` + `resign`; skip list with `on_inaccessible`, `recheck_inaccessible`, `max_inaccessible` and warnings for newly inaccessible packages (CLI `remote skips|recheck`); `prune` with streaming record filters for primary/filelists/other, updateinfo and modules.yaml pruning, comps passed through, same compression as upstream; filters (arch, include/exclude globs, keep newest N, build-date range); `rebuild` from an upstream selection and/or uploads; uploads (`upload`, `remove`, `repo uploads`) with optional package signature policy (`upload_gpg_keys`); standalone `createrepo [--update] [--compress-type] [-g] [--keep-all-metadata]`.
+- Vendor scenario test (fixture with basic auth and 403 on part of the packages): skips exactly the inaccessible packages, does not request them again until the recheck is due, and publishes metadata signed with our key. `dnf install` works with `repo_gpgcheck=1` (our key) and `gpgcheck=1` (vendor key); the inaccessible package is not offered. Exceeding `max_inaccessible` and a wrong password both fail the job and keep the previous snapshot.
+- RPM headers are read by our own parser instead of the `rpm` crate (small, no extra dependencies, full control over hostile input). Output follows createrepo_c's rules (requires filtering, libc handling, `pre`, ghost directories, unique changelog timestamps). The semantic diff against createrepo_c is **clean on 64 real Rocky 9 BaseOS/AppStream packages** (including glibc, systemd, kernel-core, perl, java, firefox) and on the fixtures (test `createrepo_compat`). `tests/compat/mdcompare.py` does the comparison.
+- `rpmvercmp` matches librpm 4.20 on 3000 random version pairs (fixture `rpmvercmp-cases.tsv`) and on rpm's own test cases.
+- Prune on real data: Rocky 9 AppStream (7914 packages, modules) pruned to 16 packages; `dnf module list` shows only the streams whose packages are present.
+- Performance: `createrepo` on 64 packages / 300 MB takes 0.4 s, like createrepo_c (0.45 s); an `--update` run takes 0.1 s. SHA-1/256/384/512 now use ring (twice as fast as the portable `sha2` code on CPUs without SHA extensions), which also speeds up every download.
+- Rocky 9 BaseOS full mirror over HTTPS: 1887 packages (6 GB) in 6.5 minutes (about 16 MB/s, limited by the network). The run then hit ENOSPC on the VM's tmpfs while fetching installer images; the error was reported cleanly and nothing was published.
+- Not generated: sqlite databases (`*_db`) and zchunk files. dnf and zypper work with the XML metadata; pruned repositories drop these entries.
+- Key rotation is "generate a new key, point the repository's `signing_key` at it, sync": old snapshots keep their signatures.
+- Moved to phase 7: the `repoclosure`-like report (needs lookaside repositories to avoid false positives); merging comps/updateinfo from several remotes in one `rebuild` repository (currently at most one remote plus uploads); the semantic diff on EPEL 9 and openSUSE Leap with a zypper container test; the 20k-package `createrepo` benchmark.
+- Pending on the user's side: the test against the real vendor repository (needs the credentials).
+
 ## Phase 3 – APT support
 
 **Tasks**
@@ -224,6 +237,7 @@ Crates are created in the phase that first needs them, not all up front.
 ## Phase 7 – Hardening and release 1.0
 
 **Tasks**
+- From phase 2: `repoclosure`-like report with lookaside repositories; merging comps/updateinfo from several remotes in `rebuild`; semantic diff against createrepo_c on EPEL 9 and openSUSE Leap plus a zypper container test; `createrepo` benchmark on 20k packages.
 - Evaluate switching rustls from `ring` to `aws-lc-rs` (post-quantum key exchange) for all targets, including musl.
 - Fuzzing of all parsers (XML, deb822, RPM header, ar/tar, rsync output). Tests against hostile upstreams: path traversal, oversized files, decompression bombs, symlinks in rsync trees (the rsync flag set must not follow or create links outside staging).
 - Performance profiling of large repos (EPEL, Ubuntu universe); memory budget tests for streaming. Use a faster allocator (e.g. mimalloc) in the musl build.
