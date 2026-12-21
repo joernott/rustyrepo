@@ -1,5 +1,6 @@
 //! rpm-md (yum/dnf/zypper repository metadata) support.
 
+pub mod closure;
 pub mod compress;
 pub mod createrepo;
 pub mod dom;

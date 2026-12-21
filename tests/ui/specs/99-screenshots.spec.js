@@ -22,6 +22,7 @@ for (const scheme of ['light', 'dark']) {
       ['publications', '#/publications'],
       ['jobs', '#/jobs'],
       ['access', '#/access'],
+      ['storage', '#/storage'],
     ];
     for (const [name, hash] of pages) {
       await page.goto(`/ui/${hash}`);
@@ -36,5 +37,9 @@ for (const scheme of ['light', 'dark']) {
     await page.getByRole('button', { name: 'Show differences' }).click();
     await page.waitForLoadState('networkidle');
     await page.screenshot({ path: `results/screenshots/${scheme}-diff.png`, fullPage: true });
+    await page.goto('/ui/#/repositories/el9?tab=deps');
+    await page.getByRole('button', { name: 'Check dependencies' }).click();
+    await page.waitForLoadState('networkidle');
+    await page.screenshot({ path: `results/screenshots/${scheme}-deps.png`, fullPage: true });
   });
 }

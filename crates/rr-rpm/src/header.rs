@@ -86,7 +86,7 @@ const FILE_GHOST: u32 = 1 << 6;
 const S_IFMT: u32 = 0o170000;
 const S_IFDIR: u32 = 0o040000;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dep {
     pub name: String,
     /// `EQ`, `LT`, `GT`, `LE`, `GE`.

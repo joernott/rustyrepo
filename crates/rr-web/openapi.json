@@ -422,6 +422,112 @@
         "x-required-role": "viewer"
       }
     },
+    "/api/v1/repositories/{name}/closure": {
+      "parameters": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Dependency closure: requirements nothing in the repository or its lookaside repositories satisfies (like dnf repoclosure)",
+        "parameters": [
+          {
+            "name": "lookaside",
+            "in": "query",
+            "description": "Comma-separated repositories whose latest snapshots may satisfy requirements",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "snapshot",
+            "in": "query",
+            "description": "Snapshot to check (default: the latest)",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "newest",
+            "in": "query",
+            "description": "Check only the newest version of each package",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "repository": {
+                      "type": "string"
+                    },
+                    "snapshot": {
+                      "type": "integer"
+                    },
+                    "format": {
+                      "type": "string",
+                      "enum": [
+                        "rpm",
+                        "deb"
+                      ]
+                    },
+                    "lookaside": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "repository": {
+                            "type": "string"
+                          },
+                          "snapshot": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    },
+                    "checked": {
+                      "type": "integer"
+                    },
+                    "unresolved": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "package": {
+                            "type": "string"
+                          },
+                          "missing": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "viewer"
+      }
+    },
     "/api/v1/repositories/{name}/uploads": {
       "parameters": [
         {

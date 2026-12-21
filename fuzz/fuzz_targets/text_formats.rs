@@ -10,6 +10,8 @@ fuzz_target!(|data: &[u8]| {
     let _ = rr_rpm::vercmp::rpmvercmp(a, b);
     let _ = rr_rpm::vercmp::glob_match(a, b);
     let _ = rr_rpm::header::split_evr(a);
+    let _ = rr_rpm::closure::describe(&rr_rpm::header::Dep { name: a.to_string(), ..Default::default() });
+    let _ = rr_deb::closure::parse_relations(a);
     let _ = rr_deb::version::compare(a, b);
     let _ = rr_deb::version::split(a);
     let _ = rr_jobs::cron::Cron::parse(a);

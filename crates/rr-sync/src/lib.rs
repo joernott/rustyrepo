@@ -2,6 +2,7 @@
 //! creates snapshots, publishes them and maintains the pool.
 
 pub mod apply;
+pub mod closure;
 pub mod context;
 pub mod deb;
 pub mod diff;

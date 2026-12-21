@@ -135,6 +135,14 @@ pub async fn dispatch(ctx: &Context, cmd: Command, out: &Output, logs: &JobLogs)
             let r = serde_json::to_value(rr_sync::maint::usage(ctx).await?)?;
             out.print(&r, || print_usage(&r));
         }
+        Command::Closure(a) => {
+            let r = rr_sync::closure::closure(ctx, &a.repo, a.snapshot, &a.lookaside, a.newest).await?;
+            let v = serde_json::to_value(&r)?;
+            out.print(&v, || print_closure(&v));
+            if !r.unresolved.is_empty() {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
         Command::Job { command } => job(ctx, command, out, logs).await?,
         Command::Status => {
             let running = ctx.db.jobs(&JobFilter { state: Some(JobState::Running), ..Default::default() }).await?;
@@ -590,6 +598,31 @@ async fn snapshot(ctx: &Context, cmd: SnapshotCommand, out: &Output) -> Result<(
         }
     }
     Ok(())
+}
+
+/// Prints a closure report (from `rr_sync::closure` or the API).
+pub fn print_closure(r: &serde_json::Value) {
+    let un = r["unresolved"].as_array().cloned().unwrap_or_default();
+    let look: Vec<String> = r["lookaside"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|l| format!("{} (#{})", l["repository"].as_str().unwrap_or_default(), l["snapshot"]))
+        .collect();
+    println!(
+        "{} snapshot #{}{}: checked {} packages, {} with unresolved dependencies",
+        r["repository"].as_str().unwrap_or_default(),
+        r["snapshot"],
+        if look.is_empty() { String::new() } else { format!(" with {}", look.join(", ")) },
+        r["checked"],
+        un.len()
+    );
+    for u in &un {
+        println!("{}", u["package"].as_str().unwrap_or_default());
+        for m in u["missing"].as_array().into_iter().flatten() {
+            println!("  requires {}", m.as_str().unwrap_or_default());
+        }
+    }
 }
 
 /// Prints a usage report (from `rr_sync::maint::usage` or the API).

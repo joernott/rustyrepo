@@ -131,11 +131,33 @@ async fn filters_and_settings_change() {
     // Only the packages we keep are downloaded.
     assert_eq!(srv.hits_matching("Packages/*"), 2);
 
+    // The excluded package leaves a dependency unresolved ...
+    let c = rr_sync::closure::closure(&env.ctx, "vendor-el9", None, &[], false).await.unwrap();
+    assert_eq!((c.format.as_str(), c.checked), ("rpm", 2));
+    let un: Vec<(&str, &str)> = c.unresolved.iter().map(|u| (u.package.as_str(), u.missing[0].as_str())).collect();
+    assert_eq!(un, [("hello-1.2-1.noarch", "world >= 2.0")], "{c:?}");
+    // ... which a lookaside repository holding it resolves.
+    let base = format!(
+        "{filters}\n\n[[repository]]\nname = \"base\"\nremotes = [\"vendor\"]\nstrategy = \"prune\"\n\
+         signing_key = \"ours\"\nfilters = {{ include = [\"world\"] }}"
+    );
+    env.apply(&config(&srv.url(), "", &base)).await;
+    sync_repository(&env.ctx, "base", &SyncOptions::default()).await.unwrap();
+    let c = rr_sync::closure::closure(&env.ctx, "vendor-el9", None, &["base".into()], false).await.unwrap();
+    assert!(c.unresolved.is_empty(), "{c:?}");
+    assert_eq!(c.lookaside[0].repository, "base");
+    let e = rr_sync::closure::closure(&env.ctx, "vendor-el9", Some(c.lookaside[0].snapshot), &[], false).await;
+    assert!(e.unwrap_err().to_string().contains("does not belong"));
+
     // Changing the filters rebuilds even though upstream is unchanged.
     env.apply(&config(&srv.url(), "", "")).await;
     let r = sync_repository(&env.ctx, "vendor-el9", &SyncOptions::default()).await.unwrap();
     assert!(r.changed);
     assert_eq!(r.packages, 7);
+    let c = rr_sync::closure::closure(&env.ctx, "vendor-el9", None, &[], false).await.unwrap();
+    assert_eq!((c.checked, c.unresolved.len()), (7, 0), "{c:?}");
+    let c = rr_sync::closure::closure(&env.ctx, "vendor-el9", None, &[], true).await.unwrap();
+    assert!(c.checked < 7, "{c:?}");
 }
 
 #[tokio::test]

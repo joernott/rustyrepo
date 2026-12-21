@@ -230,6 +230,10 @@ fn daemon_end_to_end() {
     assert!(ok, "pool intact after kill -9: {out}{err}");
     let (ok, out, err) = env.remote(&token, &["sync", "el9", "--force"]);
     assert!(ok && out.contains("succeeded"), "{out}{err}");
+    let (ok, out, err) = env.remote(&token, &["closure", "el9", "--newest"]);
+    assert!(ok && out.contains("0 with unresolved dependencies"), "{out}{err}");
+    let (ok, _, err) = env.remote(&token, &["closure", "el9", "--lookaside", "nope"]);
+    assert!(!ok && err.contains("nope"), "{err}");
     let (ok, out, err) = env.remote(&token, &["usage"]);
     assert!(ok && out.contains("el9") && out.contains("unreferenced"), "{out}{err}");
     let (ok, out, err) = env.remote(&token, &["--json", "usage"]);

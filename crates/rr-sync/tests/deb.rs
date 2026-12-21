@@ -116,6 +116,10 @@ async fn mirror_follows_upstream() {
     let upstream_key = std::fs::read_to_string(key()).unwrap();
     let idx = check_apt(&dir, SUITE, &upstream_key);
     assert_eq!(arch(&idx, "arm64"), ["foo_1.0-1_arm64", "hello_1.0-1_all", "hello_1.1-1_all", "world_2.0-1_all"]);
+    // Every dependency is satisfied (hello needs world, per architecture).
+    let c = rr_sync::closure::closure(&env.ctx, "vendor-deb", None, &[], false).await.unwrap();
+    assert_eq!(c.format, "deb");
+    assert!(c.checked >= 5 && c.unresolved.is_empty(), "{c:?}");
 
     // Unchanged upstream: nothing to do.
     let r = sync_repository(&env.ctx, "vendor-deb", &SyncOptions::default()).await.unwrap();

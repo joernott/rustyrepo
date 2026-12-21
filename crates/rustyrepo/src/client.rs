@@ -450,6 +450,28 @@ pub async fn dispatch(api: &Api, cmd: Command, out: &Output) -> Result<ExitCode>
             let r = api.post("/maintenance/verify", json!({})).await?;
             return wait_job(api, "verify", r["job"].as_i64().unwrap_or_default(), out).await;
         }
+        Command::Closure(a) => {
+            let mut q = format!(
+                "/repositories/{}/closure?newest={}&lookaside={}",
+                url_escape(&a.repo),
+                a.newest,
+                url_escape(&a.lookaside.join(","))
+            );
+            if let Some(s) = a.snapshot {
+                q.push_str(&format!("&snapshot={s}"));
+            }
+            let r = api.get(&q).await?;
+            if out.json {
+                print_json(&r);
+            } else {
+                crate::commands::print_closure(&r);
+            }
+            return Ok(if r["unresolved"].as_array().is_some_and(|u| !u.is_empty()) {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            });
+        }
         Command::Usage => {
             let r = api.get("/maintenance/usage").await?;
             if out.json {

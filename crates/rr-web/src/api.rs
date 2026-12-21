@@ -41,6 +41,7 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ("delete", "/api/v1/repositories/{name}", ADMIN),
     ("post", "/api/v1/repositories/{name}/sync", OPERATOR),
     ("get", "/api/v1/repositories/{name}/snapshots", VIEWER),
+    ("get", "/api/v1/repositories/{name}/closure", VIEWER),
     ("get", "/api/v1/repositories/{name}/uploads", VIEWER),
     ("post", "/api/v1/repositories/{name}/uploads", OPERATOR),
     ("post", "/api/v1/repositories/{name}/uploads/remove", OPERATOR),
@@ -105,6 +106,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/api/v1/repositories/{name}", get(repository).delete(delete_repository))
         .route("/api/v1/repositories/{name}/sync", post(sync))
         .route("/api/v1/repositories/{name}/snapshots", get(snapshots))
+        .route("/api/v1/repositories/{name}/closure", get(closure))
         .route("/api/v1/repositories/{name}/uploads", get(uploads).post(upload).layer(DefaultBodyLimit::disable()))
         .route("/api/v1/repositories/{name}/uploads/remove", post(remove_uploads))
         .route("/api/v1/snapshots/{id}", get(snapshot).delete(delete_snapshot))
@@ -435,6 +437,34 @@ async fn snapshot(State(s): State<AppState>, Path(id): Path<i64>, Query(q): Quer
 #[derive(Deserialize)]
 struct DiffQuery {
     base: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct ClosureQuery {
+    /// Comma-separated repository names.
+    #[serde(default)]
+    lookaside: String,
+    snapshot: Option<i64>,
+    #[serde(default)]
+    newest: bool,
+}
+
+async fn closure(
+    State(s): State<AppState>,
+    Extension(p): Extension<Option<Principal>>,
+    Path(name): Path<String>,
+    Query(q): Query<ClosureQuery>,
+) -> ApiResult {
+    let lookaside: Vec<String> =
+        q.lookaside.split(',').map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
+    // A token limited to some repositories may only look at those.
+    if let Some(scope) = p.as_ref().and_then(|p| p.repositories.as_ref())
+        && let Some(other) = lookaside.iter().find(|l| !scope.contains(l))
+    {
+        return Err(ApiError(StatusCode::FORBIDDEN, format!("no access to repository {other}")));
+    }
+    let r = rr_sync::closure::closure(s.runner.context(), &name, q.snapshot, &lookaside, q.newest).await?;
+    Ok(to_json(&r))
 }
 
 async fn snapshot_diff(State(s): State<AppState>, Path(id): Path<i64>, Query(q): Query<DiffQuery>) -> ApiResult {
