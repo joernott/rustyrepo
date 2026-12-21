@@ -297,9 +297,41 @@ fn job_ok(j: &Value) -> bool {
 fn print_job_result(name: &str, j: &Value) {
     let state = j["state"].as_str().unwrap_or("?");
     let id = j["id"].as_i64().unwrap_or_default();
+    let s = &j["stats"];
+    let n = |v: &Value| v.as_u64().unwrap_or_default();
+    if matches!(state, "succeeded" | "failed") && s["trees_removed"].is_number() {
+        let verb = if j["params"]["dry_run"] == true { "would remove" } else { "removed" };
+        println!(
+            "{name}: job #{id} {state}: {verb} {} trees, {} of {} blobs ({}), {} temp files; purged {} jobs",
+            s["trees_removed"],
+            s["blobs"]["removed"],
+            s["blobs"]["total"],
+            rr_sync::report::human_bytes(n(&s["blobs"]["bytes_removed"])),
+            s["tmp_files_removed"],
+            s["jobs_purged"]
+        );
+        return;
+    }
+    if matches!(state, "succeeded" | "failed") && s["checked"].is_number() {
+        let list = |k: &str| s[k].as_array().cloned().unwrap_or_default();
+        let (corrupt, missing) = (list("corrupt"), list("missing"));
+        println!(
+            "{name}: job #{id} {state}: checked {} blobs ({}), {} corrupt, {} missing",
+            s["checked"],
+            rr_sync::report::human_bytes(n(&s["bytes"])),
+            corrupt.len(),
+            missing.len()
+        );
+        for c in corrupt {
+            println!("  corrupt: {}", c.as_str().unwrap_or_default());
+        }
+        for m in missing {
+            println!("  missing: {}", m.as_str().unwrap_or_default());
+        }
+        return;
+    }
     match state {
         "succeeded" | "warning" => {
-            let s = &j["stats"];
             if s["packages"].is_number() {
                 println!(
                     "{name}: job #{id} {state}: {} packages, {} files, downloaded {} files",
@@ -407,13 +439,24 @@ pub async fn dispatch(api: &Api, cmd: Command, out: &Output) -> Result<ExitCode>
             let r = api.post(&format!("/repositories/{repo}/uploads/remove"), json!({"patterns": patterns})).await?;
             return wait_job(api, &repo, r["job"].as_i64().unwrap_or_default(), out).await;
         }
-        Command::Gc(_) => {
-            let r = api.post("/maintenance/gc", json!({})).await?;
+        Command::Gc(a) => {
+            if a.grace != "1h" {
+                bail!("--grace is not supported with --server; the daemon always keeps unreferenced data for 1h");
+            }
+            let r = api.post("/maintenance/gc", json!({"dry_run": a.dry_run})).await?;
             return wait_job(api, "gc", r["job"].as_i64().unwrap_or_default(), out).await;
         }
         Command::Verify => {
             let r = api.post("/maintenance/verify", json!({})).await?;
             return wait_job(api, "verify", r["job"].as_i64().unwrap_or_default(), out).await;
+        }
+        Command::Usage => {
+            let r = api.get("/maintenance/usage").await?;
+            if out.json {
+                print_json(&r);
+            } else {
+                crate::commands::print_usage(&r);
+            }
         }
         Command::Job { command } => match command {
             JobCommand::List { repo, limit } => {

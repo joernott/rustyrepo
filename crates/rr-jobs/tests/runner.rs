@@ -12,10 +12,15 @@ use rr_testkit::fixture;
 use rr_testkit::http::{Fault, Rule, TestServer};
 
 async fn setup(url: &str) -> (tempfile::TempDir, JobRunner) {
+    setup_with(url, |_| {}).await
+}
+
+async fn setup_with(url: &str, tweak: impl FnOnce(&mut Config)) -> (tempfile::TempDir, JobRunner) {
     let dir = tempfile::tempdir().unwrap();
     let mut config =
         Config { data_dir: dir.path().join("data"), master_key: dir.path().join("master.key"), ..Default::default() };
     config.sync.max_parallel_jobs = 2;
+    tweak(&mut config);
     MasterKey::load_or_create(&config.master_key).unwrap();
     let ctx = Context::open(config).await.unwrap();
     let mut toml = String::new();
@@ -58,7 +63,7 @@ async fn queue_parallelism_and_cancel() {
     assert_eq!(r.submit(JobSpec::Sync { force: false }, Some("a"), "test").await.unwrap(), a);
     let b = r.submit(JobSpec::Sync { force: false }, Some("b"), "test").await.unwrap();
     let c = r.submit(JobSpec::Sync { force: false }, Some("c"), "test").await.unwrap();
-    assert!(r.submit(JobSpec::Gc, Some("a"), "test").await.is_err());
+    assert!(r.submit(JobSpec::Gc { dry_run: false }, Some("a"), "test").await.is_err());
     assert!(r.submit(JobSpec::Sync { force: false }, None, "test").await.is_err());
     let task = tokio::spawn({
         let r = r.clone();
@@ -91,7 +96,7 @@ async fn queue_parallelism_and_cancel() {
     assert_eq!(wait_state(&r, b2, finished).await.state, JobState::Succeeded);
 
     // Global jobs run alone.
-    let g = r.submit(JobSpec::Gc, None, "test").await.unwrap();
+    let g = r.submit(JobSpec::Gc { dry_run: false }, None, "test").await.unwrap();
     assert_eq!(wait_state(&r, g, finished).await.state, JobState::Succeeded);
     let v = r.submit(JobSpec::Verify, None, "test").await.unwrap();
     let jv = wait_state(&r, v, finished).await;
@@ -133,4 +138,46 @@ async fn recover_marks_interrupted_jobs() {
     assert_eq!(r.recover().await.unwrap(), 1);
     assert_eq!(ctx.db.job(ja).await.unwrap().state, JobState::Failed);
     assert_eq!(ctx.db.job(jb).await.unwrap().state, JobState::Running);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scheduled_maintenance_and_verify_fire() {
+    let srv = TestServer::start(fixture("rpm/v1")).await;
+    let (_dir, r) = setup_with(&srv.url(), |c| {
+        c.scheduler.maintenance = "* * * * *".into();
+        c.scheduler.verify = "* * * * *".into();
+    })
+    .await;
+    tokio::spawn({
+        let r = r.clone();
+        async move { r.run().await }
+    });
+    let sync = r.submit(JobSpec::Sync { force: false }, Some("a"), "test").await.unwrap();
+    assert_eq!(wait_state(&r, sync, finished).await.state, JobState::Succeeded);
+
+    // Lose a referenced blob: verification must report it.
+    let db = &r.context().db;
+    let lost = db.referenced_blobs().await.unwrap().into_iter().next().unwrap();
+    std::fs::remove_file(rr_store::BlobStore::local_path(r.context().store.as_ref(), &lost).unwrap()).unwrap();
+
+    let sched = rr_jobs::Scheduler::new(r.clone()).with_time_zone(jiff::tz::TimeZone::UTC);
+    // The first tick only records "now" as the starting point.
+    sched.tick().await;
+    assert!(db.system_schedule_last_fired("maintenance").await.unwrap().is_some());
+    assert!(db.system_schedule_last_fired("verify").await.unwrap().is_some());
+    assert_eq!(db.jobs(&rr_db::JobFilter::default()).await.unwrap().len(), 1);
+
+    // Two minutes later both are due.
+    let earlier = rr_core::time::now() - 120;
+    db.set_system_schedule_last_fired("maintenance", earlier).await.unwrap();
+    db.set_system_schedule_last_fired("verify", earlier).await.unwrap();
+    sched.tick().await;
+    let jobs = db.jobs(&rr_db::JobFilter::default()).await.unwrap();
+    let by_kind = |k: &str| jobs.iter().find(|j| j.kind == k).unwrap_or_else(|| panic!("no {k} job")).id;
+    let gc = wait_state(&r, by_kind("gc"), finished).await;
+    assert_eq!(gc.state, JobState::Succeeded, "{:?}", gc.error);
+    assert_eq!(gc.requested_by, "scheduler");
+    let verify = wait_state(&r, by_kind("verify"), finished).await;
+    assert_eq!(verify.state, JobState::Failed);
+    assert_eq!(verify.stats["missing"], serde_json::json!([lost]));
 }

@@ -157,4 +157,18 @@ test('admin operations', async ({ page, request }) => {
     }
     await expect(page.getByText('Disk free')).toBeVisible();
   });
+
+  await test.step('storage: usage, verification and a garbage collection dry run', async () => {
+    await page.getByRole('link', { name: 'Storage' }).click();
+    const el9 = page.getByRole('row').filter({ has: page.getByRole('link', { name: 'el9', exact: true }) });
+    await expect(el9.getByRole('cell').nth(1)).toHaveText(/^[1-9]\d*$/);
+    await expect(page.getByText('Unreferenced', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Verify pool' }).click();
+    expect(await openStartedJob(page)).toBe('succeeded');
+    await expect(page.getByText('"missing": []')).toBeAttached();
+    await page.goto('/ui/#/storage');
+    await page.getByRole('button', { name: 'Dry run' }).click();
+    expect(await openStartedJob(page)).toBe('succeeded');
+    await expect(page.getByText('"trees_removed"')).toBeAttached();
+  });
 });

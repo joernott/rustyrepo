@@ -113,14 +113,27 @@ pub async fn dispatch(ctx: &Context, cmd: Command, out: &Output, logs: &JobLogs)
         Command::Verify => {
             let r = rr_sync::maint::verify_pool(ctx).await?;
             out.print(&r, || {
-                println!("checked {} blobs ({}), {} corrupt", r.checked, human_bytes(r.bytes), r.corrupt.len());
+                println!(
+                    "checked {} blobs ({}), {} corrupt, {} missing",
+                    r.checked,
+                    human_bytes(r.bytes),
+                    r.corrupt.len(),
+                    r.missing.len()
+                );
                 for c in &r.corrupt {
                     println!("  corrupt: {c}");
                 }
+                for m in &r.missing {
+                    println!("  missing: {m}");
+                }
             });
-            if !r.corrupt.is_empty() {
+            if !r.corrupt.is_empty() || !r.missing.is_empty() {
                 return Ok(ExitCode::FAILURE);
             }
+        }
+        Command::Usage => {
+            let r = serde_json::to_value(rr_sync::maint::usage(ctx).await?)?;
+            out.print(&r, || print_usage(&r));
         }
         Command::Job { command } => job(ctx, command, out, logs).await?,
         Command::Status => {
@@ -577,6 +590,38 @@ async fn snapshot(ctx: &Context, cmd: SnapshotCommand, out: &Output) -> Result<(
         }
     }
     Ok(())
+}
+
+/// Prints a usage report (from `rr_sync::maint::usage` or the API).
+pub fn print_usage(r: &serde_json::Value) {
+    let n = |v: &serde_json::Value| v.as_u64().unwrap_or_default();
+    let rows = r["repositories"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|x| {
+            vec![
+                x["name"].as_str().unwrap_or_default().to_string(),
+                n(&x["snapshots"]).to_string(),
+                n(&x["blobs"]).to_string(),
+                human_bytes(n(&x["bytes"])),
+                human_bytes(n(&x["exclusive_bytes"])),
+            ]
+        })
+        .collect();
+    table(&["REPOSITORY", "SNAPSHOTS", "FILES", "SIZE", "ONLY HERE"], rows);
+    println!();
+    let amount = |k: &str| format!("{} files, {}", n(&r[k]["blobs"]), human_bytes(n(&r[k]["bytes"])));
+    println!("pool          {}", amount("pool"));
+    println!("referenced    {}", amount("referenced"));
+    println!("unreferenced  {} (freed by gc after the grace period)", amount("unreferenced"));
+    if r["disk"].is_object() {
+        println!(
+            "file system   {} free of {}",
+            human_bytes(n(&r["disk"]["free_bytes"])),
+            human_bytes(n(&r["disk"]["total_bytes"]))
+        );
+    }
 }
 
 pub fn print_probe(r: &rr_sync::probe::ProbeReport) {

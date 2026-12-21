@@ -8,7 +8,7 @@ use std::time::Duration;
 use rr_core::{ChecksumAlgo, RelPath};
 use rr_fetch::{FetchError, FileReq, Outcome, Progress, Transport};
 use rr_store::{BlobInfo, BlobStore};
-use tracing::info;
+use tracing::{Instrument, info};
 
 use crate::{Context, Result};
 
@@ -77,16 +77,20 @@ pub async fn fetch_set(
         let progress = progress.clone();
         let what = what.to_string();
         let span = tracing::Span::current();
-        tokio::spawn(async move {
-            let _g = span.enter();
-            let mut t = tokio::time::interval(Duration::from_secs(15));
-            t.tick().await;
-            loop {
+        // `instrument`, not `span.enter()`: a guard held across `.await`
+        // corrupts the span stack when the task moves between threads.
+        tokio::spawn(
+            async move {
+                let mut t = tokio::time::interval(Duration::from_secs(15));
                 t.tick().await;
-                let (done, failed, bytes, _) = progress.snapshot();
-                info!("{what}: {}/{total} files, {}", done + failed, crate::report::human_bytes(bytes));
+                loop {
+                    t.tick().await;
+                    let (done, failed, bytes, _) = progress.snapshot();
+                    info!("{what}: {}/{total} files, {}", done + failed, crate::report::human_bytes(bytes));
+                }
             }
-        })
+            .instrument(span),
+        )
     };
     let results = transport.fetch_many(todo, ctx.blob_store(), progress.clone()).await;
     logger.abort();

@@ -43,7 +43,10 @@ pub enum JobSpec {
         patterns: Vec<String>,
     },
     /// Garbage collection plus job log retention.
-    Gc,
+    Gc {
+        #[serde(default)]
+        dry_run: bool,
+    },
     Verify,
 }
 
@@ -53,13 +56,13 @@ impl JobSpec {
             Self::Sync { .. } => "sync",
             Self::Upload { .. } => "upload",
             Self::Remove { .. } => "remove",
-            Self::Gc => "gc",
+            Self::Gc { .. } => "gc",
             Self::Verify => "verify",
         }
     }
 
     fn is_global(&self) -> bool {
-        matches!(self, Self::Gc | Self::Verify)
+        matches!(self, Self::Gc { .. } | Self::Verify)
     }
 
     fn params(&self) -> Value {
@@ -379,23 +382,19 @@ async fn run_job(ctx: Arc<Context>, id: i64, spec: JobSpec, repo: Option<String>
             let _ = ctx.db.audit(&actor, "remove", Some(&repo), None, &json!({"removed": r.removed})).await;
             Ok((JobState::Succeeded, val(&r)))
         }
-        JobSpec::Gc => {
-            let r = rr_sync::maint::gc(&ctx, Duration::from_secs(3600), false).await.map_err(e)?;
-            info!("gc: {}", serde_json::to_string(&r).unwrap_or_default());
-            let days = ctx.config.log.job_log_retention_days;
-            let mut purged = 0;
-            if days > 0 {
-                let before = rr_core::time::now() - i64::from(days) * 86_400;
-                let ids = ctx.db.purge_jobs(before).await.map_err(|e| e.to_string())?;
-                for j in &ids {
-                    let _ = std::fs::remove_file(ctx.paths.job_logs.join(format!("{j}.log")));
-                }
-                purged = ids.len();
-                info!("removed {purged} jobs older than {days} days and their logs");
-            }
-            let mut v = val(&r);
-            v["jobs_purged"] = json!(purged);
-            Ok((JobState::Succeeded, v))
+        JobSpec::Gc { dry_run } => {
+            let r = rr_sync::maint::gc(&ctx, Duration::from_secs(3600), dry_run).await.map_err(e)?;
+            let verb = if dry_run { "would remove" } else { "removed" };
+            info!(
+                "gc: {verb} {} trees, {} of {} blobs ({} bytes), {} temp files; purged {} jobs",
+                r.trees_removed,
+                r.blobs.removed,
+                r.blobs.total,
+                r.blobs.bytes_removed,
+                r.tmp_files_removed,
+                r.jobs_purged
+            );
+            Ok((JobState::Succeeded, val(&r)))
         }
         JobSpec::Verify => {
             let r = rr_sync::maint::verify_pool(&ctx).await.map_err(e)?;
@@ -425,7 +424,7 @@ mod tests {
             JobSpec::Sync { force: true },
             JobSpec::Upload { files: vec!["/tmp/x.rpm".into()], replace: false },
             JobSpec::Remove { patterns: vec!["hello*".into()] },
-            JobSpec::Gc,
+            JobSpec::Gc { dry_run: false },
         ] {
             let row = JobRow {
                 id: 1,

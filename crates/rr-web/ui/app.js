@@ -236,6 +236,7 @@ const routes = [
   [/^\/jobs$/, (el, m, q) => pageJobs(el, q)],
   [/^\/jobs\/(\d+)$/, (el, m) => pageJob(el, Number(m[1]))],
   [/^\/keys$/, pageKeys],
+  [/^\/storage$/, pageStorage],
   [/^\/access$/, pageAccess],
   [/^\/account$/, pageAccount],
   [/^\/audit$/, (el, m, q) => pageAudit(el, q)],
@@ -303,7 +304,8 @@ function layout(path, content) {
     ['#/publications', 'Publications'],
     ['#/jobs', 'Jobs'],
     ['#/keys', 'Signing keys'],
-  ];
+    can('operator') ? ['#/storage', 'Storage'] : null,
+  ].filter(Boolean);
   const admin = [['#/access', 'Access'], ['#/audit', 'Audit log']];
   const navLink = ([href, label, match]) => {
     const p = href.slice(1);
@@ -433,7 +435,7 @@ async function pageDashboard(el) {
     const usedPct = disk && disk.total_bytes ? Math.round(100 * (1 - disk.free_bytes / disk.total_bytes)) : null;
     fill(body, 
       st.warnings && st.warnings.length ? panel('Needs attention', h('ul', { class: 'warnings' }, st.warnings.map((w) => h('li', null,
-        badge(w.kind.replace(/_/g, ' '), w.kind === 'root_login' || w.kind === 'job_failed' ? 'bad' : 'warn'), ' ', w.message, ' ',
+        badge(w.kind.replace(/_/g, ' '), ['root_login', 'job_failed', 'verify_failed'].includes(w.kind) ? 'bad' : 'warn'), ' ', w.message, ' ',
         w.job ? jobLink(w.job) : null, w.remote ? link(`#/remotes/${enc(w.remote)}`, 'skip report') : null,
         w.kind === 'root_login' && can('admin') ? link('#/audit?action=root.', 'audit log') : null)))) : null,
       h('div', { class: 'cards' },
@@ -447,6 +449,41 @@ async function pageDashboard(el) {
   };
   await refresh();
   every(5000, refresh);
+}
+
+// ---------------------------------------------------------------- storage
+
+async function pageStorage(el) {
+  if (!can('operator')) { add(el, msg('error', 'This page needs the operator role.')); return; }
+  const body = h('div');
+  const load = async (button) => {
+    const u = await busy(button, () => api('GET', '/maintenance/usage'));
+    if (!u) return;
+    const amount = (a) => `${plural(a.blobs, 'file')}, ${fmt.bytes(a.bytes)}`;
+    const rows = u.repositories.map((r) => h('tr', null,
+      td(null, link(`#/repositories/${enc(r.name)}`, r.name)), td('num', String(r.snapshots)), td('num', String(r.blobs)),
+      td('num', fmt.bytes(r.bytes)), td('num', fmt.bytes(r.exclusive_bytes))));
+    fill(body,
+      h('div', { class: 'cards' },
+        card('Pool', fmt.bytes(u.pool.bytes), plural(u.pool.blobs, 'file')),
+        card('Referenced', fmt.bytes(u.referenced.bytes), plural(u.referenced.blobs, 'file')),
+        card('Unreferenced', fmt.bytes(u.unreferenced.bytes), 'freed by garbage collection'),
+        u.disk ? card('Disk free', fmt.bytes(u.disk.free_bytes), `of ${fmt.bytes(u.disk.total_bytes)}`) : null),
+      panel('Repositories', h('p', { class: 'muted small' },
+        'Files referenced by all snapshots and uploads of a repository. "Only here" is what no other repository shares: roughly what deleting it would free.'),
+      table(['Repository', ['Snapshots', 'num'], ['Files', 'num'], ['Size', 'num'], ['Only here', 'num']], rows, 'No repositories yet.')),
+      panel('Totals', h('ul', null, h('li', null, 'Pool: ', amount(u.pool)), h('li', null, 'Referenced: ', amount(u.referenced)),
+        h('li', null, 'Unreferenced: ', amount(u.unreferenced)))));
+  };
+  const reload = h('button', { type: 'button', onclick: (ev) => load(ev.target) }, 'Refresh');
+  add(el, h('div', { class: 'head' }, h('h1', null, 'Storage'), spacer(),
+    reload,
+    h('button', { type: 'button', onclick: (ev) => startJob(ev.target, '/maintenance/verify', {}, 'Verify pool') }, 'Verify pool'),
+    h('button', { type: 'button', onclick: (ev) => startJob(ev.target, '/maintenance/gc', { dry_run: true }, 'Garbage collection dry run') }, 'Dry run'),
+    h('button', { type: 'button', onclick: (ev) => startJob(ev.target, '/maintenance/gc', {}, 'Garbage collection') }, 'Collect garbage')),
+  h('p', { class: 'muted small' }, 'Garbage collection removes files no snapshot or upload refers to (after one hour), unused publication trees, stale temporary files and old jobs. The dry run only reports; its job shows the numbers.'),
+  body);
+  await load(reload);
 }
 
 function card(label, value, sub, extra) {

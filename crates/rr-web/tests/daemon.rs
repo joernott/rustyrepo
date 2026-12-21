@@ -1,3 +1,4 @@
+use rr_store::BlobStore as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -388,6 +389,29 @@ async fn ui_and_operator_views() {
     assert!(st["disk"]["total_bytes"].as_u64().unwrap() > 0, "{st}");
     let kinds: Vec<&str> = st["warnings"].as_array().unwrap().iter().map(|w| w["kind"].as_str().unwrap()).collect();
     assert_eq!(kinds, ["job_failed"], "{st}");
+
+    // A damaged pool file: verification fails and the dashboard says so.
+    let store = d.state.runner.context().store.clone();
+    let blob = store.put_bytes(b"pool file", &rr_store::Expect::none()).await.unwrap();
+    let path = rr_store::BlobStore::local_path(store.as_ref(), &blob.sha256).unwrap();
+    let mut perm = std::fs::metadata(&path).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perm.set_readonly(false);
+    std::fs::set_permissions(&path, perm).unwrap();
+    std::fs::write(&path, b"damaged").unwrap();
+    let j = d.api(M::POST, "/api/v1/maintenance/verify").send().await.unwrap().json::<Value>().await.unwrap();
+    let j = d.wait_job(j["job"].as_i64().unwrap()).await;
+    assert_eq!(j["state"], "failed", "{j}");
+    assert_eq!(j["stats"]["corrupt"], json!([blob.sha256]), "{j}");
+    let st: Value = d.api(M::GET, "/api/v1/status").send().await.unwrap().json().await.unwrap();
+    let w = st["warnings"].as_array().unwrap().iter().find(|w| w["kind"] == "verify_failed").expect("verify warning");
+    assert!(w["message"].as_str().unwrap().contains("1 corrupt and 0 missing"), "{w}");
+    let u: Value = d.api(M::GET, "/api/v1/maintenance/usage").send().await.unwrap().json().await.unwrap();
+    assert_eq!(u["unreferenced"]["blobs"], 1, "{u}");
+    let j = d.api(M::POST, "/api/v1/maintenance/gc").json(&json!({"dry_run": true})).send().await.unwrap();
+    let j = d.wait_job(j.json::<Value>().await.unwrap()["job"].as_i64().unwrap()).await;
+    assert_eq!((j["state"].as_str(), j["params"]["dry_run"].as_bool()), (Some("succeeded"), Some(true)), "{j}");
+    assert!(store.exists(&blob.sha256).await.unwrap());
 
     // A redacted secret without a stored one is refused.
     let r = d

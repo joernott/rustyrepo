@@ -10,6 +10,7 @@ test('viewers can look but not act', async ({ page }) => {
   await expect(page.getByRole('row').filter({ hasText: 'el9' }).first()).toBeVisible();
   await expect(page.getByRole('button', { name: 'Sync' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Collect garbage' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Storage' })).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Access' })).toHaveCount(0);
   await page.goto('/ui/#/repositories/el9');
   await expect(page.getByRole('heading', { name: 'el9' })).toBeVisible();

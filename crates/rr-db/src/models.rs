@@ -310,6 +310,52 @@ impl Db {
             .await?;
         Ok(rows.into_iter().map(|r| r.0).collect())
     }
+
+    /// Referenced blobs and bytes per repository (all snapshots plus
+    /// uploads); `exclusive_bytes` counts blobs no other repository uses,
+    /// i.e. roughly what deleting the repository would free.
+    pub async fn usage_by_repository(&self) -> Result<Vec<RepositoryUsage>> {
+        Ok(sqlx::query_as(
+            "WITH refs AS (
+                 SELECT s.repository_id AS repo, e.sha256 AS sha256, e.size AS size
+                   FROM snapshot_entry e JOIN snapshot s ON s.id = e.snapshot_id
+                 UNION
+                 SELECT repository_id, sha256, size FROM upload),
+             owners AS (SELECT sha256, COUNT(DISTINCT repo) AS n FROM refs GROUP BY sha256)
+             SELECT r.name AS name,
+                    (SELECT COUNT(*) FROM snapshot WHERE repository_id = r.id) AS snapshots,
+                    COUNT(refs.sha256) AS blobs,
+                    COALESCE(SUM(refs.size), 0) AS bytes,
+                    COALESCE(SUM(CASE WHEN o.n = 1 THEN refs.size ELSE 0 END), 0) AS exclusive_bytes
+               FROM repository r
+               LEFT JOIN refs ON refs.repo = r.id
+               LEFT JOIN owners o ON o.sha256 = refs.sha256
+              GROUP BY r.id ORDER BY r.name",
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Distinct referenced blobs and their total size.
+    pub async fn referenced_totals(&self) -> Result<(i64, i64)> {
+        Ok(sqlx::query_as(
+            "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM (
+                 SELECT sha256, MAX(size) AS size FROM (
+                     SELECT sha256, size FROM snapshot_entry UNION ALL SELECT sha256, size FROM upload)
+                 GROUP BY sha256)",
+        )
+        .fetch_one(&self.pool)
+        .await?)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, PartialEq, Eq)]
+pub struct RepositoryUsage {
+    pub name: String,
+    pub snapshots: i64,
+    pub blobs: i64,
+    pub bytes: i64,
+    pub exclusive_bytes: i64,
 }
 
 // ------------------------------------------------------------ skip list
@@ -568,6 +614,8 @@ macro_rules! job_cols {
 pub struct JobFilter {
     pub repository_id: Option<i64>,
     pub state: Option<JobState>,
+    /// Job kind (`sync`, `gc`, `verify`, ...).
+    pub kind: Option<String>,
     pub limit: Option<i64>,
 }
 
@@ -608,6 +656,9 @@ impl Db {
         }
         if let Some(s) = f.state {
             qb.push(" AND state = ").push_bind(s.as_str());
+        }
+        if let Some(k) = &f.kind {
+            qb.push(" AND kind = ").push_bind(k.clone());
         }
         qb.push(" ORDER BY id DESC LIMIT ").push_bind(f.limit.unwrap_or(100));
         let rows: Vec<RawJob> = qb.build_query_as().fetch_all(&self.pool).await?;
@@ -968,6 +1019,26 @@ impl Db {
              ON CONFLICT (repository_id) DO UPDATE SET last_fired = excluded.last_fired",
         )
         .bind(repository_id)
+        .bind(at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn system_schedule_last_fired(&self, name: &str) -> Result<Option<i64>> {
+        let r: Option<(i64,)> = sqlx::query_as("SELECT last_fired FROM system_schedule WHERE name = ?")
+            .bind(name)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(r.map(|r| r.0))
+    }
+
+    pub async fn set_system_schedule_last_fired(&self, name: &str, at: i64) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO system_schedule (name, last_fired) VALUES (?, ?)
+             ON CONFLICT (name) DO UPDATE SET last_fired = excluded.last_fired",
+        )
+        .bind(name)
         .bind(at)
         .execute(&self.pool)
         .await?;

@@ -925,7 +925,25 @@
     },
     "/api/v1/maintenance/gc": {
       "post": {
-        "summary": "Queue garbage collection and job log retention",
+        "summary": "Queue garbage collection and job log retention (or a dry run that only reports)",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "dry_run": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Only report what would be removed; the job's stats hold the report"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "202": {
             "description": "Job queued",
@@ -946,7 +964,7 @@
     },
     "/api/v1/maintenance/verify": {
       "post": {
-        "summary": "Queue a pool verification",
+        "summary": "Queue a pool verification: re-hash every blob and check that every referenced blob exists",
         "responses": {
           "202": {
             "description": "Job queued",
@@ -954,6 +972,102 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/JobRef"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "operator"
+      }
+    },
+    "/api/v1/maintenance/usage": {
+      "get": {
+        "summary": "Disk usage per repository and of the package pool (lists the whole pool)",
+        "responses": {
+          "200": {
+            "description": "Usage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "repositories": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "snapshots": {
+                            "type": "integer"
+                          },
+                          "blobs": {
+                            "type": "integer",
+                            "description": "Distinct files referenced by its snapshots and uploads"
+                          },
+                          "bytes": {
+                            "type": "integer"
+                          },
+                          "exclusive_bytes": {
+                            "type": "integer",
+                            "description": "Bytes no other repository references"
+                          }
+                        }
+                      }
+                    },
+                    "referenced": {
+                      "type": "object",
+                      "properties": {
+                        "blobs": {
+                          "type": "integer"
+                        },
+                        "bytes": {
+                          "type": "integer"
+                        }
+                      }
+                    },
+                    "pool": {
+                      "type": "object",
+                      "properties": {
+                        "blobs": {
+                          "type": "integer"
+                        },
+                        "bytes": {
+                          "type": "integer"
+                        }
+                      }
+                    },
+                    "unreferenced": {
+                      "type": "object",
+                      "properties": {
+                        "blobs": {
+                          "type": "integer"
+                        },
+                        "bytes": {
+                          "type": "integer"
+                        }
+                      },
+                      "description": "What garbage collection would free"
+                    },
+                    "disk": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "properties": {
+                        "total_bytes": {
+                          "type": "integer"
+                        },
+                        "free_bytes": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  }
                 }
               }
             }

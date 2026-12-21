@@ -101,8 +101,11 @@ pub enum Command {
     Gc(GcArgs),
     /// Add the files of an existing tree (reposync/rsync mirror) to the pool.
     Import(ImportArgs),
-    /// Re-hash every blob in the pool.
+    /// Re-hash every blob in the pool and check that every file a snapshot
+    /// or upload refers to is there.
     Verify,
+    /// Disk usage per repository and of the pool, and what `gc` would free.
+    Usage,
     /// Show jobs and their logs.
     Job {
         #[command(subcommand)]

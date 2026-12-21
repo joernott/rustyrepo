@@ -41,6 +41,9 @@ missed_runs = "run-once"
 jitter = "5m"
 # Garbage collection and job log retention ("" disables it).
 maintenance = "30 3 * * *"
+# Re-hash the whole pool and check that every referenced file exists; a
+# failed check shows up on the dashboard ("" disables it). Reads every byte.
+verify = "0 4 * * 0"
 
 # Login to the API and web UI. The break-glass account `root` always works
 # (set its password with `rustyrepo root reset-password`); service accounts
