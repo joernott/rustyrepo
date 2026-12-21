@@ -130,8 +130,7 @@ fn tls_acceptor(cfg: &rr_core::config::TlsConfig) -> Result<tokio_rustls::TlsAcc
         .map_err(|e| WebError::Tls(format!("{}: {e}", cfg.cert.display())))?;
     let key =
         PrivateKeyDer::from_pem_file(&cfg.key).map_err(|e| WebError::Tls(format!("{}: {e}", cfg.key.display())))?;
-    #[allow(deprecated)] // the ring provider has no post-quantum key exchange; fine for us
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut sc = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| WebError::Tls(e.to_string()))?

@@ -29,6 +29,11 @@ tokio-util = "0.7.20"
 toml = "1.2.3"
 tracing = "0.1.45"
 
+# musl's allocator is slow with many threads (createrepo of 20k packages:
+# 7.1 s instead of 2.3 s); the static builds use mimalloc instead.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1.52", default-features = false }
+
 [lints]
 workspace = true
 

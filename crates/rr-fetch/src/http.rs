@@ -21,15 +21,12 @@ use crate::{
 
 static CRYPTO: Once = Once::new();
 
-/// Installs the ring crypto provider for rustls (once per process).
-///
-/// ring builds without cmake for all musl targets. rustls marks it deprecated
-/// because it lacks post-quantum key exchange; switching to aws-lc-rs is
-/// tracked in the implementation plan (phase 7).
-#[allow(deprecated)]
+/// Installs the aws-lc-rs crypto provider for rustls (once per process). It
+/// offers post-quantum hybrid key exchange (X25519MLKEM768) first and builds
+/// for the musl targets without cmake.
 pub fn init_crypto() {
     CRYPTO.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     });
 }
 

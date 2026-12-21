@@ -121,27 +121,29 @@ impl fmt::Display for Checksum {
 }
 
 /// Incremental hasher for any supported algorithm. SHA-1/256/384/512 use
-/// ring's assembly implementations (about twice as fast as the portable
+/// aws-lc's assembly implementations (about twice as fast as the portable
 /// ones on CPUs without SHA extensions).
 #[derive(Clone)]
 pub enum Hasher {
     Md5(md5::Md5),
-    Sha1(ring::digest::Context),
+    Sha1(aws_lc_rs::digest::Context),
     Sha224(sha2::Sha224),
-    Sha256(ring::digest::Context),
-    Sha384(ring::digest::Context),
-    Sha512(ring::digest::Context),
+    Sha256(aws_lc_rs::digest::Context),
+    Sha384(aws_lc_rs::digest::Context),
+    Sha512(aws_lc_rs::digest::Context),
 }
 
 impl Hasher {
     pub fn new(algo: ChecksumAlgo) -> Self {
         match algo {
             ChecksumAlgo::Md5 => Self::Md5(md5::Md5::new()),
-            ChecksumAlgo::Sha1 => Self::Sha1(ring::digest::Context::new(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY)),
+            ChecksumAlgo::Sha1 => {
+                Self::Sha1(aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY))
+            }
             ChecksumAlgo::Sha224 => Self::Sha224(sha2::Sha224::new()),
-            ChecksumAlgo::Sha256 => Self::Sha256(ring::digest::Context::new(&ring::digest::SHA256)),
-            ChecksumAlgo::Sha384 => Self::Sha384(ring::digest::Context::new(&ring::digest::SHA384)),
-            ChecksumAlgo::Sha512 => Self::Sha512(ring::digest::Context::new(&ring::digest::SHA512)),
+            ChecksumAlgo::Sha256 => Self::Sha256(aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256)),
+            ChecksumAlgo::Sha384 => Self::Sha384(aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA384)),
+            ChecksumAlgo::Sha512 => Self::Sha512(aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA512)),
         }
     }
 

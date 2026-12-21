@@ -306,10 +306,9 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(deprecated)]
     async fn serves_with_faults() {
         // reqwest may be built with `rustls-no-provider` (feature unification).
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let srv = TestServer::start(crate::fixture("rpm/v1")).await;
         let c = reqwest::Client::new();
         let u = |p: &str| format!("{}{p}", srv.url());

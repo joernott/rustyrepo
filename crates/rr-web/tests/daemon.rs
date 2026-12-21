@@ -23,9 +23,8 @@ struct Daemon {
     _upstream: TestServer,
 }
 
-#[allow(deprecated)] // ring provider, see rr_fetch::http::init_crypto
 fn client() -> reqwest::Client {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap()
 }
 

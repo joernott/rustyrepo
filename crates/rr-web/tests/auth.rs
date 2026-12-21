@@ -30,11 +30,10 @@ impl Drop for Daemon {
     }
 }
 
-#[allow(deprecated)] // ring provider, see rr_fetch::http::init_crypto
 fn client() -> reqwest::Client {
     static C: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     C.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap()
     })
     .clone()

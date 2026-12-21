@@ -435,7 +435,7 @@ impl Oidc {
 
 /// S256 code challenge (RFC 7636).
 fn pkce_challenge(verifier: &str) -> String {
-    URL_SAFE_NO_PAD.encode(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()))
+    URL_SAFE_NO_PAD.encode(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, verifier.as_bytes()))
 }
 
 /// Claim checks of OpenID Connect Core 3.1.3.7.
