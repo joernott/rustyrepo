@@ -109,12 +109,20 @@ SCRIPT
 chmod 755 "$WORK/test.sh"
 
 FAILED=0
+# In GitHub Actions a failure also becomes an annotation of the run, which is
+# readable without opening the log.
+annotate() { # title file
+    [ -n "${GITHUB_ACTIONS:-}" ] || return 0
+    printf '::error title=%s::%s\n' "$1" \
+        "$(tail -c 3000 "$2" | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')"
+}
 run() { # image kind
     printf '%-34s ' "$1"
     if $ENGINE run --rm -v "$WORK:/pkg:ro" "$1" /pkg/test.sh "$2" >"$WORK/log" 2>&1; then
         echo ok
     else
         echo FAILED; sed 's/^/    /' "$WORK/log"; FAILED=1
+        annotate "package test $1" "$WORK/log"
     fi
 }
 for img in debian:12 debian:13 ubuntu:22.04 ubuntu:24.04; do run "docker.io/library/$img" deb; done
@@ -124,6 +132,7 @@ for img in almalinux:8 almalinux:9 almalinux:10; do run "docker.io/library/$img"
 IMAGE=${IMAGE:-rustyrepo:$VERSION}
 printf '%-34s ' "$IMAGE"
 C=rr-pkgtest-$$
+exec 9>"$WORK/trace"; BASH_XTRACEFD=9; set -x
 if $ENGINE run -d --name $C -v $C:/var/lib/rustyrepo "$IMAGE" >/dev/null \
     && sleep 3 && $ENGINE exec $C rustyrepo health >/dev/null \
     && $ENGINE exec $C rustyrepo token create pkgtest --role viewer >/dev/null 2>&1 \
@@ -137,7 +146,12 @@ if $ENGINE run -d --name $C -v $C:/var/lib/rustyrepo "$IMAGE" >/dev/null \
     && [ "$($ENGINE exec $C stat -c %a /var/lib/rustyrepo/secrets/master.key)" = 600 ]; then
     echo ok
 else
-    echo FAILED; $ENGINE logs $C 2>&1 | tail -20 | sed 's/^/    /'; FAILED=1
+    set +x
+    # The last command of the trace is the one that failed.
+    { $ENGINE logs $C 2>&1 | tail -20; tail -4 "$WORK/trace"; } >"$WORK/log"
+    echo FAILED; sed 's/^/    /' "$WORK/log"; FAILED=1
+    annotate "container test" "$WORK/log"
 fi
+set +x
 $ENGINE rm -f $C >/dev/null; $ENGINE volume rm $C >/dev/null
 exit $FAILED
