@@ -90,6 +90,15 @@ jobs:
       - run: cargo test --locked -p rr-sync --test compat_dnf -- --ignored
       - run: cargo test --locked -p rr-sync --test compat_apt -- --ignored
 
+  auth:
+    # LDAP and OIDC against OpenLDAP, a Samba AD DC and Keycloak in containers.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: ENGINE=docker tests/compat/auth.sh
+
   packages:
     # Builds the .deb, .rpm and image, then installs, upgrades and removes the
     # packages on the supported distributions (packaging/test-packages.sh).

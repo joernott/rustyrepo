@@ -1,0 +1,1 @@
+RSA key for JWT tests only (openssl genpkey -algorithm RSA -outform DER | openssl pkcs8 -topk8 -nocrypt). Not a secret.

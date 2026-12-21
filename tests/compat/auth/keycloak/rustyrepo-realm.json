@@ -1,0 +1,107 @@
+{
+  "realm": "rustyrepo",
+  "enabled": true,
+  "sslRequired": "none",
+  "groups": [
+    {
+      "name": "rr-admins"
+    },
+    {
+      "name": "rr-operators"
+    }
+  ],
+  "users": [
+    {
+      "username": "kc-alice",
+      "enabled": true,
+      "email": "kc-alice@example.test",
+      "emailVerified": true,
+      "firstName": "Alice",
+      "lastName": "Test",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "kc-alice-pw",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/rr-admins"
+      ],
+      "requiredActions": []
+    },
+    {
+      "username": "kc-bob",
+      "enabled": true,
+      "email": "kc-bob@example.test",
+      "emailVerified": true,
+      "firstName": "Bob",
+      "lastName": "Test",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "kc-bob-pw",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/rr-operators"
+      ],
+      "requiredActions": []
+    },
+    {
+      "username": "kc-carol",
+      "enabled": true,
+      "email": "kc-carol@example.test",
+      "emailVerified": true,
+      "firstName": "Carol",
+      "lastName": "Test",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "kc-carol-pw",
+          "temporary": false
+        }
+      ],
+      "groups": [],
+      "requiredActions": []
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "rustyrepo",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "rustyrepo-test-secret",
+      "redirectUris": [
+        "https://rr.test/*"
+      ],
+      "webOrigins": [
+        "+"
+      ],
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "oauth2.device.authorization.grant.enabled": "true",
+        "post.logout.redirect.uris": "https://rr.test/*"
+      },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "full.path": "true",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true",
+            "claim.name": "groups"
+          }
+        }
+      ]
+    }
+  ]
+}

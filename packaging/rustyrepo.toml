@@ -41,3 +41,54 @@ missed_runs = "run-once"
 jitter = "5m"
 # Garbage collection and job log retention ("" disables it).
 maintenance = "30 3 * * *"
+
+# Login to the API and web UI. The break-glass account `root` always works
+# (set its password with `rustyrepo root reset-password`); service accounts
+# use tokens (`rustyrepo token create NAME --role viewer|operator|admin`).
+[auth]
+# URL of the admin listener as browsers see it (needed for OIDC).
+# public_url = "https://rustyrepo.example.com"
+session_lifetime = "12h"
+session_idle = "1h"
+max_token_lifetime = "90d"
+# Failed password logins per user and per address before a lockout that
+# doubles with each further failure, up to `lockout`.
+max_failures = 5
+lockout = "15m"
+# Reverse proxies whose X-Forwarded-For is trusted.
+# trusted_proxies = ["10.0.0.5/32"]
+
+[auth.root]
+allow = ["127.0.0.0/8", "::1/128"]
+session_lifetime = "15m"
+# JSON POST on every root login attempt.
+# webhook = "https://alerts.example.com/hooks/rustyrepo"
+
+# Active Directory or Samba AD (nested groups are resolved).
+# [auth.ldap]
+# kind = "active-directory"
+# urls = ["ldaps://dc1.example.com", "ldaps://dc2.example.com"]
+# ca_file = "/etc/rustyrepo/ad-ca.pem"
+# bind_dn = "CN=svc-rustyrepo,OU=Service,DC=example,DC=com"
+# bind_password_file = "/etc/rustyrepo/ldap.pw"
+# user_base = "DC=example,DC=com"
+# roles = { admin = ["CN=rustyrepo-admins,OU=Groups,DC=example,DC=com"], operator = ["rustyrepo-operators"], viewer = ["Domain Users"] }
+
+# OpenLDAP with the memberof overlay (or group_lookup = "search").
+# [auth.ldap]
+# kind = "openldap"
+# urls = ["ldap://ldap.example.com"]
+# starttls = true
+# bind_dn = "cn=rustyrepo,ou=services,dc=example,dc=com"
+# bind_password_file = "/etc/rustyrepo/ldap.pw"
+# user_base = "ou=people,dc=example,dc=com"
+# roles = { admin = ["rustyrepo-admins"], operator = ["rustyrepo-operators"], viewer = ["staff"] }
+
+# OpenID Connect (Keycloak, Entra ID, Authentik, Dex, ...). Register the
+# redirect URI <public_url>/api/v1/auth/oidc/callback.
+# [auth.oidc]
+# issuer = "https://sso.example.com/realms/example"
+# client_id = "rustyrepo"
+# client_secret_file = "/etc/rustyrepo/oidc.secret"
+# roles_claim = "groups"
+# roles = { admin = ["/rustyrepo-admins"], operator = ["/rustyrepo-operators"] }

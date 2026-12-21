@@ -8,6 +8,7 @@
 
 pub mod api;
 pub mod auth;
+pub mod auth_api;
 pub mod content;
 pub mod metrics;
 
@@ -32,6 +33,8 @@ pub enum WebError {
     Io(String, std::io::Error),
     #[error("TLS: {0}")]
     Tls(String),
+    #[error("authentication: {0}")]
+    Auth(String),
 }
 
 /// Shared state of both listeners.
@@ -46,6 +49,7 @@ pub struct Inner {
     pub listing: bool,
     /// Canonical data directory; served files must resolve below it.
     pub data_root: PathBuf,
+    pub auth: auth::AuthState,
 }
 
 impl std::ops::Deref for AppState {
@@ -56,18 +60,29 @@ impl std::ops::Deref for AppState {
 }
 
 impl AppState {
-    pub async fn new(runner: JobRunner) -> Self {
+    pub async fn new(runner: JobRunner) -> Result<Self, WebError> {
         let ctx = runner.context().clone();
+        let auth = auth::AuthState::new(&ctx.config.auth, &ctx.config.sync.user_agent).map_err(WebError::Auth)?;
         let access = content::AccessTable::load(&ctx).await.unwrap_or_default();
         let data_root = std::fs::canonicalize(&ctx.paths.root).unwrap_or_else(|_| ctx.paths.root.clone());
-        Self(Arc::new(Inner {
+        Ok(Self(Arc::new(Inner {
             listing: ctx.config.content.directory_listing,
             runner,
             metrics: metrics::Metrics::default(),
             access: Arc::new(tokio::sync::RwLock::new(access)),
             started: Instant::now(),
             data_root,
-        }))
+            auth,
+        })))
+    }
+
+    /// Removes expired sessions, tokens and pending logins.
+    pub async fn purge_auth(&self) {
+        let db = &self.runner.context().db;
+        let idle = self.auth.cfg.session_idle().as_secs() as i64;
+        let _ = db.purge_sessions(idle).await;
+        let _ = db.purge_expired_tokens(7 * 86_400).await;
+        self.auth.purge_pending();
     }
 
     /// Re-reads publication access rules and content users.

@@ -4,8 +4,8 @@ Rustyrepo mirrors, filters, re-signs and serves **RPM** and **APT**
 repositories. It replaces `reposync`, `rsync` scripts and `createrepo_c` with
 one tool that has a CLI, a REST API and a web UI.
 
-> Status: early development (RPM, APT, daemon and packages work; login and
-> web UI follow). See [docs/concept.md](docs/concept.md) and
+> Status: early development (RPM, APT, daemon, packages and login work; the
+> web UI follows). See [docs/concept.md](docs/concept.md) and
 > [docs/implementation-plan.md](docs/implementation-plan.md).
 
 ## Features (planned for 1.0)
@@ -145,11 +145,11 @@ the job queue and two listeners:
 - **admin** (`[admin] listen`, default `127.0.0.1:8081`): the REST API under
   `/api/v1` (OpenAPI document at `/api/v1/openapi.json`), job logs as
   server-sent events, `/metrics` (Prometheus), `/healthz` and `/readyz`.
-  Until LDAP/OIDC login arrives, the API accepts service-account tokens only:
+  See [Login and roles](#login-and-roles).
 
   ```sh
-  rustyrepo token create ci                # prints the token once
-  export RUSTYREPO_SERVER=http://127.0.0.1:8081 RUSTYREPO_TOKEN=rr_...
+  export RUSTYREPO_SERVER=https://rustyrepo.example.com
+  rustyrepo login                          # LDAP password, or --oidc
   rustyrepo status                         # now goes through the API
   rustyrepo sync --no-wait vendor-el9      # prints the job id
   rustyrepo job log --follow 42
@@ -160,6 +160,42 @@ synced by the scheduler; `[scheduler]` sets the missed-run policy, jitter and
 the maintenance window (garbage collection, log retention). Jobs run one per
 repository and at most `[sync] max_parallel_jobs` at once; a restart marks
 interrupted jobs as failed and leaves published snapshots untouched.
+
+## Login and roles
+
+Every API route needs a role: **viewer** (read everything except tokens and
+the audit log), **operator** (also sync, upload, promote, cancel jobs, gc) or
+**admin** (everything). Identities (`[auth]` in `rustyrepo.toml`, see
+[packaging/rustyrepo.toml](packaging/rustyrepo.toml)):
+
+- **LDAP**: Active Directory, Samba AD (nested groups) and OpenLDAP
+  (`memberOf` or a group search), LDAPS or StartTLS. Roles come from group
+  membership and are checked again at every login; personal tokens are
+  re-checked against the directory (cached for `cache`, default 5 min).
+- **OIDC** (Keycloak, Entra ID, Authentik, Dex, …): browser login with PKCE;
+  `rustyrepo login --oidc` uses the device flow. Roles come from a claim
+  (`roles_claim`, default `groups`). A user who lost all mapped groups loses
+  sessions and tokens at the next login attempt.
+- **root**: the break-glass account. It works when LDAP and the identity
+  provider are down, only from `auth.root.allow` (default: loopback), with
+  15-minute sessions and no tokens; every attempt is logged at WARN level and
+  can trigger a webhook. Set the password on the server:
+  `rustyrepo root reset-password` (as root is fine: local commands switch to
+  the owner of the data directory).
+- **Service accounts**: `rustyrepo token create ci --role operator --repo
+  vendor-el9 [--expires 90d]` – tokens can be limited to repositories.
+
+```sh
+rustyrepo login -u alice                 # stores a personal token for --server
+rustyrepo logout
+rustyrepo session list                   # web sessions; `session end ldap:bob`
+rustyrepo auth test-ldap alice --password  # check the LDAP settings
+```
+
+Browser sessions use `HttpOnly`, `SameSite=Lax`, `Secure` cookies; changing
+requests also need the `X-CSRF-Token` header. Failed password logins lock the
+user and the source address with a doubling delay. Behind a reverse proxy set
+`trusted_proxies`, so that root's network check sees the client address.
 
 ## Packages
 
@@ -177,7 +213,8 @@ Purging the `.deb` removes `/etc/rustyrepo` including the master key but keeps
 ```sh
 docker run -d --name rustyrepo -p 8080:8080 -p 127.0.0.1:8081:8081 \
     -v rustyrepo-data:/var/lib/rustyrepo ghcr.io/OWNER/rustyrepo
-docker exec rustyrepo rustyrepo token create admin
+docker exec -i rustyrepo rustyrepo root reset-password    # or RUSTYREPO_ROOT_PASSWORD_FILE
+docker exec rustyrepo rustyrepo token create ci --role operator
 ```
 
 In the image the master key lives in the volume (`secrets/master.key`); back

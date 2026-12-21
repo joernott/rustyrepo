@@ -1,6 +1,7 @@
 //! Test helpers: fault-injecting HTTP server, rsync daemon, fixture paths.
 
 pub mod http;
+pub mod oidc;
 pub mod rsync;
 
 use std::path::{Path, PathBuf};

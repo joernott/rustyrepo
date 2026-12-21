@@ -12,3 +12,9 @@ directory_listing = true
 
 [admin]
 listen = "0.0.0.0:8081"
+
+[auth]
+# Break-glass root logs in only from these networks. Connections through a
+# published port come from the container network's gateway; add it (or the
+# address of your reverse proxy) to use root from outside the container.
+# root = { allow = ["127.0.0.0/8", "::1/128", "172.17.0.1/32"] }

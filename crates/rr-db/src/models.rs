@@ -918,146 +918,6 @@ impl Db {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[tokio::test]
-    async fn remote_repo_snapshot_publication_flow() {
-        let db = Db::memory().await.unwrap();
-        let rid = db.upsert_remote("r", "rpm", &json!({"url": "http://x"})).await.unwrap();
-        assert_eq!(db.upsert_remote("r", "rpm", &json!({"url": "http://y"})).await.unwrap(), rid);
-        assert_eq!(db.remote("r").await.unwrap().spec["url"], "http://y");
-
-        let repo = db.upsert_repository("repo", "rpm", "mirror", &json!({})).await.unwrap();
-        let entries: Vec<SnapshotEntry> = (0..2500)
-            .map(|i| SnapshotEntry {
-                path: format!("Packages/p{i}.rpm"),
-                sha256: format!("{i:064x}"),
-                size: 10,
-                kind: "package".into(),
-            })
-            .collect();
-        let s1 = db.create_snapshot(repo, None, Some("tok"), &json!({"n": 1}), &entries).await.unwrap();
-        let snap = db.latest_snapshot(repo).await.unwrap().unwrap();
-        assert_eq!((snap.id, snap.file_count, snap.total_size), (s1, 2500, 25000));
-        assert_eq!(snap.summary["n"], 1);
-        assert_eq!(db.snapshot_entries(s1).await.unwrap().len(), 2500);
-        assert_eq!(db.referenced_blobs().await.unwrap().len(), 2500);
-
-        let p = db.upsert_publication(repo, "el9/os", true).await.unwrap();
-        db.set_publication_target(p, s1, "tree-1").await.unwrap();
-        assert!(matches!(db.delete_snapshot(s1).await, Err(DbError::Conflict(_))));
-        let other = db.upsert_repository("other", "rpm", "mirror", &json!({})).await.unwrap();
-        assert!(db.upsert_publication(other, "el9/os", true).await.is_err());
-        assert!(db.trees_in_use().await.unwrap().contains("tree-1"));
-        db.delete_publication("el9/os").await.unwrap();
-        db.delete_snapshot(s1).await.unwrap();
-        assert!(db.referenced_blobs().await.unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn one_running_job_per_repo() {
-        let db = Db::memory().await.unwrap();
-        let repo = db.upsert_repository("repo", "rpm", "mirror", &json!({})).await.unwrap();
-        let a = db.create_job("sync", Some(repo), "cli", &json!({})).await.unwrap();
-        let b = db.create_job("sync", Some(repo), "cli", &json!({})).await.unwrap();
-        let g = db.create_job("gc", None, "cli", &json!({})).await.unwrap();
-        assert!(db.start_job(a).await.unwrap());
-        assert!(!db.start_job(b).await.unwrap());
-        assert!(db.start_job(g).await.unwrap());
-        db.finish_job(a, JobState::Succeeded, &json!({"files": 3}), None).await.unwrap();
-        assert!(db.start_job(b).await.unwrap());
-        assert_eq!(db.fail_interrupted_jobs().await.unwrap(), 2);
-        let jobs = db.jobs(&JobFilter { repository_id: Some(repo), ..Default::default() }).await.unwrap();
-        assert_eq!(jobs.len(), 2);
-        assert_eq!(db.job(a).await.unwrap().stats["files"], 3);
-        assert_eq!(db.job(b).await.unwrap().state, JobState::Failed);
-    }
-
-    #[tokio::test]
-    async fn skips_and_audit() {
-        let db = Db::memory().await.unwrap();
-        let rid = db.upsert_remote("r", "rpm", &json!({})).await.unwrap();
-        db.record_skip(rid, "Packages/a.rpm", "forbidden", Some(403)).await.unwrap();
-        db.record_skip(rid, "Packages/a.rpm", "forbidden", Some(403)).await.unwrap();
-        assert_eq!(db.skip_entries(rid).await.unwrap().len(), 1);
-        assert_eq!(db.expire_skips(rid).await.unwrap(), 1);
-        assert_eq!(db.skip_entries(rid).await.unwrap()[0].last_checked, 0);
-        db.clear_skip(rid, "Packages/a.rpm").await.unwrap();
-        assert!(db.skip_entries(rid).await.unwrap().is_empty());
-
-        db.audit("root", "login", None, Some("127.0.0.1"), &json!({"ok": true})).await.unwrap();
-        assert_eq!(db.audit_entries(10).await.unwrap()[0].action, "login");
-    }
-
-    #[tokio::test]
-    async fn file_database() {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("sub/rr.db");
-        {
-            let db = Db::open(&p).await.unwrap();
-            db.upsert_remote("r", "rpm", &json!({})).await.unwrap();
-        }
-        let db = Db::open(&p).await.unwrap();
-        assert_eq!(db.remotes().await.unwrap().len(), 1);
-    }
-}
-
-// ------------------------------------------------------------- API tokens
-
-#[derive(Debug, Clone, Serialize, FromRow)]
-pub struct ApiTokenRow {
-    pub id: i64,
-    pub name: String,
-    pub created_at: i64,
-    pub created_by: String,
-    pub last_used: Option<i64>,
-}
-
-impl Db {
-    pub async fn create_api_token(&self, name: &str, token_hash: &str, created_by: &str) -> Result<i64> {
-        let (id,): (i64,) = sqlx::query_as(
-            "INSERT INTO api_token (name, token_hash, created_at, created_by) VALUES (?, ?, ?, ?) RETURNING id",
-        )
-        .bind(name)
-        .bind(token_hash)
-        .bind(now())
-        .bind(created_by)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(id)
-    }
-
-    pub async fn api_tokens(&self) -> Result<Vec<ApiTokenRow>> {
-        Ok(sqlx::query_as("SELECT id, name, created_at, created_by, last_used FROM api_token ORDER BY name")
-            .fetch_all(&self.pool)
-            .await?)
-    }
-
-    /// Looks up a token by hash and records its use.
-    pub async fn use_api_token(&self, token_hash: &str) -> Result<Option<ApiTokenRow>> {
-        Ok(sqlx::query_as(
-            "UPDATE api_token SET last_used = ? WHERE token_hash = ?
-             RETURNING id, name, created_at, created_by, last_used",
-        )
-        .bind(now())
-        .bind(token_hash)
-        .fetch_optional(&self.pool)
-        .await?)
-    }
-
-    pub async fn delete_api_token(&self, name: &str) -> Result<()> {
-        let r = sqlx::query("DELETE FROM api_token WHERE name = ?").bind(name).execute(&self.pool).await?;
-        if r.rows_affected() == 0 {
-            return Err(DbError::NotFound(format!("API token {name}")));
-        }
-        Ok(())
-    }
-}
-
 // -------------------------------------------------------------- scheduler
 
 impl Db {
@@ -1156,5 +1016,93 @@ impl Db {
             return Err(DbError::NotFound(format!("content user {name}")));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn remote_repo_snapshot_publication_flow() {
+        let db = Db::memory().await.unwrap();
+        let rid = db.upsert_remote("r", "rpm", &json!({"url": "http://x"})).await.unwrap();
+        assert_eq!(db.upsert_remote("r", "rpm", &json!({"url": "http://y"})).await.unwrap(), rid);
+        assert_eq!(db.remote("r").await.unwrap().spec["url"], "http://y");
+
+        let repo = db.upsert_repository("repo", "rpm", "mirror", &json!({})).await.unwrap();
+        let entries: Vec<SnapshotEntry> = (0..2500)
+            .map(|i| SnapshotEntry {
+                path: format!("Packages/p{i}.rpm"),
+                sha256: format!("{i:064x}"),
+                size: 10,
+                kind: "package".into(),
+            })
+            .collect();
+        let s1 = db.create_snapshot(repo, None, Some("tok"), &json!({"n": 1}), &entries).await.unwrap();
+        let snap = db.latest_snapshot(repo).await.unwrap().unwrap();
+        assert_eq!((snap.id, snap.file_count, snap.total_size), (s1, 2500, 25000));
+        assert_eq!(snap.summary["n"], 1);
+        assert_eq!(db.snapshot_entries(s1).await.unwrap().len(), 2500);
+        assert_eq!(db.referenced_blobs().await.unwrap().len(), 2500);
+
+        let p = db.upsert_publication(repo, "el9/os", true).await.unwrap();
+        db.set_publication_target(p, s1, "tree-1").await.unwrap();
+        assert!(matches!(db.delete_snapshot(s1).await, Err(DbError::Conflict(_))));
+        let other = db.upsert_repository("other", "rpm", "mirror", &json!({})).await.unwrap();
+        assert!(db.upsert_publication(other, "el9/os", true).await.is_err());
+        assert!(db.trees_in_use().await.unwrap().contains("tree-1"));
+        db.delete_publication("el9/os").await.unwrap();
+        db.delete_snapshot(s1).await.unwrap();
+        assert!(db.referenced_blobs().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_running_job_per_repo() {
+        let db = Db::memory().await.unwrap();
+        let repo = db.upsert_repository("repo", "rpm", "mirror", &json!({})).await.unwrap();
+        let a = db.create_job("sync", Some(repo), "cli", &json!({})).await.unwrap();
+        let b = db.create_job("sync", Some(repo), "cli", &json!({})).await.unwrap();
+        let g = db.create_job("gc", None, "cli", &json!({})).await.unwrap();
+        assert!(db.start_job(a).await.unwrap());
+        assert!(!db.start_job(b).await.unwrap());
+        assert!(db.start_job(g).await.unwrap());
+        db.finish_job(a, JobState::Succeeded, &json!({"files": 3}), None).await.unwrap();
+        assert!(db.start_job(b).await.unwrap());
+        assert_eq!(db.fail_interrupted_jobs().await.unwrap(), 2);
+        let jobs = db.jobs(&JobFilter { repository_id: Some(repo), ..Default::default() }).await.unwrap();
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(db.job(a).await.unwrap().stats["files"], 3);
+        assert_eq!(db.job(b).await.unwrap().state, JobState::Failed);
+    }
+
+    #[tokio::test]
+    async fn skips_and_audit() {
+        let db = Db::memory().await.unwrap();
+        let rid = db.upsert_remote("r", "rpm", &json!({})).await.unwrap();
+        db.record_skip(rid, "Packages/a.rpm", "forbidden", Some(403)).await.unwrap();
+        db.record_skip(rid, "Packages/a.rpm", "forbidden", Some(403)).await.unwrap();
+        assert_eq!(db.skip_entries(rid).await.unwrap().len(), 1);
+        assert_eq!(db.expire_skips(rid).await.unwrap(), 1);
+        assert_eq!(db.skip_entries(rid).await.unwrap()[0].last_checked, 0);
+        db.clear_skip(rid, "Packages/a.rpm").await.unwrap();
+        assert!(db.skip_entries(rid).await.unwrap().is_empty());
+
+        db.audit("root", "login", None, Some("127.0.0.1"), &json!({"ok": true})).await.unwrap();
+        assert_eq!(db.audit_entries(10).await.unwrap()[0].action, "login");
+    }
+
+    #[tokio::test]
+    async fn file_database() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("sub/rr.db");
+        {
+            let db = Db::open(&p).await.unwrap();
+            db.upsert_remote("r", "rpm", &json!({})).await.unwrap();
+        }
+        let db = Db::open(&p).await.unwrap();
+        assert_eq!(db.remotes().await.unwrap().len(), 1);
     }
 }

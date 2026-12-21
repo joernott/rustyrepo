@@ -24,8 +24,8 @@ pub struct Config {
     pub admin: ListenerConfig,
     pub sync: SyncConfig,
     pub scheduler: SchedulerConfig,
-    /// Optional authentication settings (LDAP, OIDC, break-glass root).
-    pub auth: Option<toml::Table>,
+    /// Sessions, break-glass `root`, LDAP and OIDC.
+    pub auth: crate::auth_config::AuthConfig,
 }
 
 impl Default for Config {
@@ -39,7 +39,7 @@ impl Default for Config {
             admin: ListenerConfig { listen: "127.0.0.1:8081".parse().unwrap(), tls: None, directory_listing: false },
             sync: SyncConfig::default(),
             scheduler: SchedulerConfig::default(),
-            auth: None,
+            auth: Default::default(),
         }
     }
 }
@@ -144,12 +144,23 @@ pub enum ConfigError {
     Read { path: PathBuf, source: std::io::Error },
     #[error("invalid configuration in {path}: {source}")]
     Parse { path: PathBuf, source: toml::de::Error },
+    #[error("invalid configuration in {path}: {msg}")]
+    Invalid { path: PathBuf, msg: String },
 }
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read { path: path.into(), source })?;
-        Self::parse(&text).map_err(|source| ConfigError::Parse { path: path.into(), source })
+        let c = Self::parse(&text).map_err(|source| ConfigError::Parse { path: path.into(), source })?;
+        c.validate().map_err(|msg| ConfigError::Invalid { path: path.into(), msg })?;
+        Ok(c)
+    }
+
+    /// Checks values serde cannot (durations, networks, combinations).
+    pub fn validate(&self) -> Result<(), String> {
+        crate::time::parse_duration(&self.scheduler.jitter)
+            .ok_or_else(|| format!("scheduler: invalid jitter {:?}", self.scheduler.jitter))?;
+        self.auth.validate()
     }
 
     pub fn parse(text: &str) -> Result<Self, toml::de::Error> {

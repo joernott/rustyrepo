@@ -134,13 +134,26 @@ pub async fn dispatch(ctx: &Context, cmd: Command, out: &Output, logs: &JobLogs)
             });
         }
         Command::Token { command } => token(ctx, command, out).await?,
+        Command::Root { command: RootCommand::ResetPassword } => {
+            let pw = read_secret("new root password", ROOT_MIN_PASSWORD)?;
+            if std::io::IsTerminal::is_terminal(&std::io::stdin()) && read_secret("repeat", 0)? != pw {
+                bail!("the passwords differ");
+            }
+            set_root_password(&ctx.db, pw).await?;
+            let n = ctx.db.delete_sessions_of("root").await?;
+            println!("root password set; {n} root sessions ended");
+        }
+        Command::Session { command } => session(ctx, command, out).await?,
         Command::ContentUser { command } => content_user(ctx, command, out).await?,
         Command::Init
         | Command::Config { .. }
         | Command::Version
         | Command::Createrepo(_)
         | Command::Serve
-        | Command::Health => {
+        | Command::Health
+        | Command::Login(_)
+        | Command::Logout
+        | Command::Auth { .. } => {
             unreachable!("handled earlier")
         }
     }
@@ -677,49 +690,188 @@ pub async fn createrepo(a: CreaterepoArgs, out: &Output) -> Result<ExitCode> {
 
 async fn token(ctx: &Context, cmd: TokenCommand, out: &Output) -> Result<()> {
     match cmd {
-        TokenCommand::Create { name } => {
+        TokenCommand::Create { name, role, repositories, expires } => {
             rr_core::model::validate_name(&name).map_err(|e| anyhow!(e))?;
+            for r in &repositories {
+                ctx.db.repository(r).await?;
+            }
+            let expires_at = match &expires {
+                Some(e) => Some(
+                    rr_core::time::now()
+                        + rr_core::time::parse_duration(e).ok_or_else(|| anyhow!("invalid duration {e:?}"))?.as_secs()
+                            as i64,
+                ),
+                None => None,
+            };
             let (token, hash) = rr_web::auth::new_token();
-            ctx.db.create_api_token(&name, &hash, "cli").await?;
-            ctx.db.audit("cli", "token.create", Some(&name), Some("cli"), &serde_json::json!({})).await?;
-            out.print(&serde_json::json!({"name": name, "token": token}), || {
+            let repos = (!repositories.is_empty()).then_some(repositories.as_slice());
+            ctx.db
+                .create_api_token(&rr_db::NewApiToken {
+                    name: &name,
+                    token_hash: &hash,
+                    kind: "service",
+                    owner: "",
+                    role: role.as_str(),
+                    repositories: repos,
+                    expires_at,
+                    created_by: "cli",
+                })
+                .await?;
+            let details = serde_json::json!({"kind": "service", "role": role, "repositories": repos});
+            ctx.db.audit("cli", "token.create", Some(&name), Some("cli"), &details).await?;
+            out.print(&serde_json::json!({"name": name, "token": token, "role": role}), || {
                 println!("{token}");
                 eprintln!("Store this token now; it cannot be shown again.");
             });
         }
         TokenCommand::List => {
-            let t = ctx.db.api_tokens().await?;
-            out.print(&t, || {
-                table(
-                    &["NAME", "CREATED", "BY", "LAST USED"],
-                    t.iter()
-                        .map(|t| {
-                            vec![
-                                t.name.clone(),
-                                to_rfc3339(t.created_at),
-                                t.created_by.clone(),
-                                t.last_used.map(to_rfc3339).unwrap_or("-".into()),
-                            ]
-                        })
-                        .collect(),
-                )
-            });
+            let t = ctx.db.api_tokens(None).await?;
+            print_tokens(&serde_json::to_value(&t)?, out);
         }
-        TokenCommand::Delete { name } => {
-            ctx.db.delete_api_token(&name).await?;
-            ctx.db.audit("cli", "token.delete", Some(&name), Some("cli"), &serde_json::json!({})).await?;
-            println!("deleted token {name}");
+        TokenCommand::Delete { name, id } => {
+            match (name, id) {
+                (_, Some(id)) => ctx.db.delete_api_token(id).await?,
+                (Some(name), None) => ctx.db.delete_api_token_named("", &name).await?,
+                (None, None) => bail!("give a token name or --id"),
+            }
+            ctx.db.audit("cli", "token.delete", None, Some("cli"), &serde_json::json!({})).await?;
+            println!("token deleted");
         }
     }
     Ok(())
 }
 
-/// Reads a password from stdin; on a terminal without echo.
-fn read_password() -> Result<String> {
+/// Prints tokens (rows as JSON, from the database or the API).
+pub fn print_tokens(t: &serde_json::Value, out: &Output) {
+    let ts = |v: &serde_json::Value| v.as_i64().map(to_rfc3339).unwrap_or("-".into());
+    out.print(t, || {
+        table(
+            &["ID", "NAME", "KIND", "OWNER", "ROLE", "REPOSITORIES", "EXPIRES", "LAST USED"],
+            t.as_array()
+                .into_iter()
+                .flatten()
+                .map(|t| {
+                    vec![
+                        t["id"].to_string(),
+                        t["name"].as_str().unwrap_or_default().into(),
+                        t["kind"].as_str().unwrap_or_default().into(),
+                        t["owner"].as_str().filter(|o| !o.is_empty()).unwrap_or("-").into(),
+                        t["role"].as_str().unwrap_or_default().into(),
+                        t["repositories"]
+                            .as_array()
+                            .map(|a| a.iter().filter_map(|r| r.as_str()).collect::<Vec<_>>().join(","))
+                            .unwrap_or("all".into()),
+                        ts(&t["expires_at"]),
+                        ts(&t["last_used"]),
+                    ]
+                })
+                .collect(),
+        )
+    });
+}
+
+pub const ROOT_MIN_PASSWORD: usize = 12;
+
+pub async fn set_root_password(db: &rr_db::Db, pw: String) -> Result<()> {
+    if pw.chars().count() < ROOT_MIN_PASSWORD {
+        bail!("the root password needs at least {ROOT_MIN_PASSWORD} characters");
+    }
+    let hash = tokio::task::spawn_blocking(move || rr_auth::hash_password(&pw)).await?;
+    db.set_local_password("root", &hash).await?;
+    db.audit("cli", "root.password.reset", Some("root"), Some("cli"), &serde_json::json!({})).await?;
+    tracing::warn!("the root password was reset on the command line");
+    Ok(())
+}
+
+async fn session(ctx: &Context, cmd: SessionCommand, out: &Output) -> Result<()> {
+    match cmd {
+        SessionCommand::List => {
+            let s = ctx.db.sessions().await?;
+            print_sessions(&serde_json::to_value(&s)?, out);
+        }
+        SessionCommand::End { principal } => {
+            let s = ctx.db.delete_sessions_of(&principal).await?;
+            let t = ctx.db.delete_api_tokens_of(&principal).await?;
+            let details = serde_json::json!({"sessions": s, "tokens": t});
+            ctx.db.audit("cli", "sessions.end", Some(&principal), Some("cli"), &details).await?;
+            println!("{principal}: {s} sessions ended, {t} personal tokens revoked");
+        }
+    }
+    Ok(())
+}
+
+pub fn print_sessions(s: &serde_json::Value, out: &Output) {
+    let ts = |v: &serde_json::Value| v.as_i64().map(to_rfc3339).unwrap_or("-".into());
+    out.print(s, || {
+        table(
+            &["PRINCIPAL", "ROLE", "FROM", "STARTED", "LAST SEEN", "EXPIRES"],
+            s.as_array()
+                .into_iter()
+                .flatten()
+                .map(|r| {
+                    vec![
+                        r["principal"].as_str().unwrap_or_default().into(),
+                        r["role"].as_str().unwrap_or_default().into(),
+                        r["ip"].as_str().unwrap_or("-").into(),
+                        ts(&r["created_at"]),
+                        ts(&r["last_seen"]),
+                        ts(&r["expires_at"]),
+                    ]
+                })
+                .collect(),
+        )
+    });
+}
+
+/// `rustyrepo auth test-ldap|test-oidc`
+pub async fn auth_test(config: &rr_core::config::Config, cmd: AuthCommand) -> Result<ExitCode> {
+    match cmd {
+        AuthCommand::TestLdap { username, password } => {
+            let cfg =
+                config.auth.ldap.as_ref().ok_or_else(|| anyhow!("no [auth.ldap] section in the configuration"))?;
+            let ldap = rr_auth::ldap::Ldap::new(cfg)?;
+            let user = if password {
+                let pw = read_secret(&format!("password of {username}"), 0)?;
+                ldap.authenticate(&username, &pw).await?
+            } else {
+                ldap.lookup(&username).await?
+            };
+            match user {
+                None if password => println!("{username}: unknown user, wrong password or disabled account"),
+                None => println!("{username}: not found (or disabled)"),
+                Some(u) => {
+                    println!("user   {} ({})", u.username, u.dn);
+                    for g in &u.groups {
+                        println!("group  {g}");
+                    }
+                    match u.role {
+                        Some(r) => println!("role   {r}"),
+                        None => println!("role   none: no group is mapped in [auth.ldap.roles]; login is refused"),
+                    }
+                }
+            }
+        }
+        AuthCommand::TestOidc => {
+            let cfg =
+                config.auth.oidc.as_ref().ok_or_else(|| anyhow!("no [auth.oidc] section in the configuration"))?;
+            let base = config.auth.public_url.as_deref().unwrap_or_default();
+            let oidc = rr_auth::oidc::Oidc::new(cfg, base, &config.sync.user_agent)?;
+            oidc.ready().await?;
+            let req = oidc.authorize().await?;
+            println!("identity provider {} reachable", cfg.issuer);
+            println!("redirect URI to register: {}", oidc.redirect_uri());
+            println!("authorization URL: {}", req.url);
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Reads a secret: on a terminal without echo, otherwise one line of stdin.
+pub fn read_secret(prompt: &str, min_len: usize) -> Result<String> {
     use std::io::{BufRead, IsTerminal};
     let tty = std::io::stdin().is_terminal();
     if tty {
-        eprint!("Password: ");
+        eprint!("{prompt}: ");
         let _ = std::process::Command::new("stty").arg("-echo").status();
     }
     let mut line = String::new();
@@ -730,8 +882,8 @@ fn read_password() -> Result<String> {
     }
     res?;
     let pw = line.trim_end_matches(['\r', '\n']).to_string();
-    if pw.len() < 8 {
-        bail!("the password must have at least 8 characters");
+    if pw.chars().count() < min_len {
+        bail!("at least {min_len} characters are needed");
     }
     Ok(pw)
 }
@@ -740,8 +892,8 @@ async fn content_user(ctx: &Context, cmd: ContentUserCommand, out: &Output) -> R
     match cmd {
         ContentUserCommand::Set { name } => {
             rr_core::model::validate_name(&name).map_err(|e| anyhow!(e))?;
-            let pw = read_password()?;
-            let hash = tokio::task::spawn_blocking(move || rr_web::auth::hash_password(&pw)).await?;
+            let pw = read_secret("Password", 8)?;
+            let hash = tokio::task::spawn_blocking(move || rr_auth::hash_password(&pw)).await?;
             ctx.db.set_content_user(&name, &hash).await?;
             ctx.db.audit("cli", "content_user.set", Some(&name), Some("cli"), &serde_json::json!({})).await?;
             println!("content user {name} saved (the daemon picks it up within 30 s)");

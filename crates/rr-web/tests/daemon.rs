@@ -69,10 +69,22 @@ publications = [{{ path = "local", follow = "latest" }}]
     rr_sync::keys::generate(&ctx, "ours", "T <t@example.invalid>", rr_pgp::KeyAlgo::Ed25519).await.unwrap();
     rr_sync::apply::apply(&ctx, &rr_core::model::ApplyFile::parse(&toml).unwrap(), false).await.unwrap();
     let (token, hash) = rr_web::auth::new_token();
-    ctx.db.create_api_token("ci", &hash, "test").await.unwrap();
+    ctx.db
+        .create_api_token(&rr_db::NewApiToken {
+            name: "ci",
+            token_hash: &hash,
+            kind: "service",
+            owner: "",
+            role: "admin",
+            repositories: None,
+            expires_at: None,
+            created_by: "test",
+        })
+        .await
+        .unwrap();
     ctx.db.set_content_user("alice", &rr_web::auth::hash_password("s3cret")).await.unwrap();
     let runner = JobRunner::new(ctx.clone(), logs);
-    let state = AppState::new(runner.clone()).await;
+    let state = AppState::new(runner.clone()).await.unwrap();
     let stop = CancellationToken::new();
     let c = Listener::bind("content", &ctx.config.content).await.unwrap();
     let a = Listener::bind("admin", &ctx.config.admin).await.unwrap();

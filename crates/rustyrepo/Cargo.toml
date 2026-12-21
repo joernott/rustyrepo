@@ -12,6 +12,7 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 futures-util = "0.3.34"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json", "stream", "multipart", "http2"] }
+rr-auth = { version = "0.1.0", path = "../rr-auth" }
 rr-core = { version = "0.1.0", path = "../rr-core" }
 rr-db = { version = "0.1.0", path = "../rr-db" }
 rr-fetch = { version = "0.1.0", path = "../rr-fetch" }

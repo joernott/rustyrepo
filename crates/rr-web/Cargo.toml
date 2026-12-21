@@ -8,14 +8,15 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-argon2 = "0.6.0"
 axum = { version = "0.8.9", features = ["multipart"] }
+base64 = "0.22"
 futures-util = "0.3.34"
 getrandom = "0.4.4"
 httpdate = "1.0.4"
 hyper = "1.13.1"
 hyper-util = { version = "0.1.22", features = ["server-auto", "tokio", "service"] }
 percent-encoding = "2.3.2"
+rr-auth = { version = "0.1.0", path = "../rr-auth" }
 rr-core = { version = "0.1.0", path = "../rr-core" }
 rr-db = { version = "0.1.0", path = "../rr-db" }
 rr-jobs = { version = "0.1.0", path = "../rr-jobs" }
@@ -36,7 +37,11 @@ tracing = "0.1.45"
 workspace = true
 
 [dev-dependencies]
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json", "stream", "multipart"] }
+ldap3 = { version = "0.12", default-features = false, features = ["tls-rustls-ring"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json", "stream", "multipart", "cookies", "form"] }
+rr-auth = { path = "../rr-auth" }
+rr-db = { path = "../rr-db" }
 rr-testkit = { path = "../rr-testkit" }
 rustls = { version = "0.23.49", default-features = false, features = ["ring"] }
 tempfile = "3.27.0"
+toml = "1.2.3"
