@@ -145,7 +145,7 @@ This covers vendor repositories whose index lists packages the account may not d
 
 **Pruning metadata**
 - **RPM**: stream `primary`, `filelists` and `other` and drop the `<package>` elements of removed packages. The `pkgid` checksum links the three files. Also drop affected entries from `updateinfo.xml` (package lists, and whole advisories that end up empty) and from `modules.yaml` (artifact lists). Pass the remaining metadata through unchanged, recompress, and write a new `repomd.xml` with new checksums, sizes and open-checksums. Sign it as `repomd.xml.asc`.
-- **APT**: drop stanzas from `Packages` (and `Sources`, `Contents` if mirrored). Recompress, write a new `Release` with new hashes and `Acquire-By-Hash`, and sign it as `InRelease` and `Release.gpg`.
+- **APT**: drop stanzas from `Packages` (and `Sources` if mirrored); leave out `Contents`, `dep11` and `cnf`, which describe every upstream package. Recompress, write a new `Release` with new hashes and `Acquire-By-Hash`, and sign it as `InRelease` and `Release.gpg`.
 - Package files and their own signatures stay untouched. Clients keep `gpgcheck=1` against the vendor's package key and trust **our** key for the repository metadata (`repo_gpgcheck`, or `signed-by=` for APT).
 
 **Re-signing only** (`mirror` + `resign = true`): keep the metadata byte-identical and replace the signature. For RPM, sign `repomd.xml` again. For APT, re-sign the unchanged `Release` into new `InRelease`/`Release.gpg`. This is useful for upstreams that are unsigned, or signed with keys that clients should not have to trust.

@@ -135,16 +135,20 @@ fn arch_of(path: &str) -> Option<&str> {
 pub struct Selection {
     pub components: Vec<String>,
     pub architectures: Vec<String>,
+    /// Strategy prune: indices that list the contents of every upstream
+    /// package (Contents, dep11/AppStream, cnf/Commands) are left out; they
+    /// would describe packages the repository does not have.
+    pub pruned: bool,
 }
 
-fn selection(remote: &RemoteSpec, r: &Release) -> Selection {
+fn selection(remote: &RemoteSpec, r: &Release, pruned: bool) -> Selection {
     let components = if remote.components.is_empty() { r.list("Components") } else { remote.components.clone() };
     let architectures = if remote.architectures.is_empty() {
         r.list("Architectures").into_iter().filter(|a| a != "source").collect()
     } else {
         remote.architectures.clone()
     };
-    Selection { components, architectures }
+    Selection { components, architectures, pruned }
 }
 
 /// Whether an index file listed in Release is mirrored.
@@ -152,11 +156,15 @@ fn wanted_index(path: &str, sel: &Selection, sources: bool) -> bool {
     let Some(comp) = sel.components.iter().filter(|c| path.starts_with(&format!("{c}/"))).max_by_key(|c| c.len())
     else {
         // Top-level files (older layouts): Contents only.
-        return path.starts_with("Contents-")
+        return !sel.pruned
+            && path.starts_with("Contents-")
             && arch_of(path).is_some_and(|a| sel.architectures.iter().any(|x| x == a));
     };
     let rest = &path[comp.len() + 1..];
     if rest.starts_with("debian-installer/") || rest.contains("udeb") {
+        return false;
+    }
+    if sel.pruned && (rest.starts_with("Contents-") || rest.starts_with("dep11/") || rest.starts_with("cnf/")) {
         return false;
     }
     if rest.starts_with("source/") || rest.starts_with("Contents-source") {
@@ -201,19 +209,53 @@ pub async fn fetch_indexes(
     transport: &Arc<dyn Transport>,
     remote: &RemoteSpec,
     up: &DebUpstream,
+    pruned: bool,
 ) -> Result<Indexes> {
-    let mut reqs = Vec::new();
+    // Wanted index files: (suite, base, rank of the compression, request).
+    let mut wanted = Vec::new();
     let mut sels = Vec::new();
-    for s in &up.suites {
-        let sel = selection(remote, &s.release);
+    for (i, s) in up.suites.iter().enumerate() {
+        let sel = selection(remote, &s.release, pruned);
         for (p, f) in &s.release.files {
             if wanted_index(p, &sel, remote.sources) {
-                reqs.push(FileReq::new(rp(&s.dist(p))?, Expect::new(Some(f.size), f.strongest().cloned())));
+                let (base, c) = index_base(p);
+                let rank = VARIANTS.iter().position(|(_, v)| *v == c).unwrap_or(VARIANTS.len());
+                let req = FileReq::new(rp(&s.dist(p))?, Expect::new(Some(f.size), f.strongest().cloned()));
+                wanted.push((i, base.to_string(), rank, req));
             }
         }
         sels.push(sel);
     }
-    let set = fetch_set(ctx, transport, reqs, "index files").await?;
+    let set = if pruned {
+        // Packages and Sources are regenerated and the rest needs only one
+        // variant: fetch the best one of each index, and the others only
+        // where it is missing upstream (Ubuntu lists uncompressed files it
+        // does not serve).
+        wanted.sort_by(|a, b| (a.0, &a.1, a.2).cmp(&(b.0, &b.1, b.2)));
+        let mut groups: Vec<Vec<FileReq>> = Vec::new();
+        let mut prev: Option<(usize, String)> = None;
+        for (suite, base, _, req) in wanted {
+            let key = Some((suite, base));
+            if prev != key {
+                groups.push(Vec::new());
+                prev = key;
+            }
+            groups.last_mut().unwrap().push(req);
+        }
+        let mut set = FetchSet::default();
+        let mut pending: Vec<usize> = (0..groups.len()).collect();
+        for round in 0.. {
+            let reqs: Vec<FileReq> = pending.iter().filter_map(|&g| groups[g].get(round).cloned()).collect();
+            if reqs.is_empty() {
+                break;
+            }
+            set.merge(fetch_set(ctx, transport, reqs, "index files").await?);
+            pending.retain(|&g| !groups[g].iter().take(round + 1).any(|r| set.stored.contains_key(&r.path)));
+        }
+        set
+    } else {
+        fetch_set(ctx, transport, wanted.into_iter().map(|w| w.3).collect(), "index files").await?
+    };
     fail_on(&set, "index files")?;
     let mut stored = Vec::new();
     for s in &up.suites {
@@ -407,7 +449,7 @@ pub async fn sync_mirror(
         report.duration_secs = started.elapsed().as_secs_f64();
         return Ok(report);
     }
-    let idx = fetch_indexes(ctx, &transport, remote, &up).await?;
+    let idx = fetch_indexes(ctx, &transport, remote, &up, false).await?;
     let bins = binary_entries(ctx, &up, &idx).await?;
     let mut files: BTreeMap<String, FileReq> = BTreeMap::new();
     for (_, _, es) in &bins {
@@ -597,7 +639,7 @@ pub async fn sync_prune(
         report.duration_secs = started.elapsed().as_secs_f64();
         return Ok(report);
     }
-    let idx = fetch_indexes(ctx, &src.transport, remote, &up).await?;
+    let idx = fetch_indexes(ctx, &src.transport, remote, &up, true).await?;
     let bins = binary_entries(ctx, &up, &idx).await?;
 
     // Filters apply per name/arch across all indexes.
@@ -668,7 +710,7 @@ pub async fn sync_prune(
                 regenerated.insert(base);
             }
         }
-        // Everything else (Contents, i18n, dep11, per-arch Release) passes through.
+        // Everything else (i18n, per-arch Release) passes through.
         for (p, (f, b)) in &idx.stored[i] {
             if !regenerated.contains(index_base(p).0) {
                 served.push((p.clone(), f.clone(), Some(b.clone())));
@@ -805,7 +847,11 @@ mod tests {
 
     #[test]
     fn index_selection() {
-        let sel = Selection { components: vec!["main".into(), "contrib".into()], architectures: vec!["amd64".into()] };
+        let mut sel = Selection {
+            components: vec!["main".into(), "contrib".into()],
+            architectures: vec!["amd64".into()],
+            pruned: false,
+        };
         for (p, want) in [
             ("main/binary-amd64/Packages.xz", true),
             ("main/binary-arm64/Packages.xz", false),
@@ -825,6 +871,19 @@ mod tests {
             assert_eq!(wanted_index(p, &sel, false), want, "{p}");
         }
         assert!(wanted_index("main/source/Sources.xz", &sel, true));
+        sel.pruned = true;
+        for (p, want) in [
+            ("main/binary-amd64/Packages.xz", true),
+            ("main/i18n/Translation-en.bz2", true),
+            ("main/binary-amd64/Release", true),
+            ("main/Contents-amd64.gz", false),
+            ("Contents-amd64.gz", false),
+            ("main/dep11/Components-amd64.yml.gz", false),
+            ("main/dep11/icons-64x64.tar.gz", false),
+            ("main/cnf/Commands-amd64.xz", false),
+        ] {
+            assert_eq!(wanted_index(p, &sel, false), want, "{p}");
+        }
         assert_eq!(index_base("main/binary-amd64/Packages.xz"), ("main/binary-amd64/Packages", Compression::Xz));
     }
 }

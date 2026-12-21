@@ -1,0 +1,56 @@
+# Large upstreams for tests/perf/memory-budget.sh: each keeps one package.
+
+[[remote]]
+name = "epel9"
+type = "rpm"
+url = "https://dl.fedoraproject.org/pub/epel/9/Everything/x86_64/"
+
+[[repository]]
+name = "epel9"
+remotes = ["epel9"]
+strategy = "prune"
+signing_key = "mem"
+filters = { include = ["htop"] }
+
+[[remote]]
+name = "alma9-appstream"
+type = "rpm"
+url = "https://repo.almalinux.org/almalinux/9/AppStream/x86_64/os/"
+
+[[repository]]
+name = "alma9-appstream"
+remotes = ["alma9-appstream"]
+strategy = "prune"
+signing_key = "mem"
+filters = { include = ["nodejs"] }
+
+[[remote]]
+name = "trixie-main"
+type = "deb"
+url = "https://deb.debian.org/debian/"
+suites = ["trixie"]
+components = ["main"]
+architectures = ["amd64"]
+gpg_keys = ["/usr/share/keyrings/debian-archive-keyring.gpg"]
+
+[[repository]]
+name = "trixie-main"
+remotes = ["trixie-main"]
+strategy = "prune"
+signing_key = "mem"
+filters = { include = ["hello"] }
+
+[[remote]]
+name = "noble-universe"
+type = "deb"
+url = "http://archive.ubuntu.com/ubuntu/"
+suites = ["noble"]
+components = ["universe"]
+architectures = ["amd64"]
+
+[[repository]]
+name = "noble-universe"
+remotes = ["noble-universe"]
+strategy = "prune"
+signing_key = "mem"
+filters = { include = ["cowsay"] }

@@ -1,6 +1,7 @@
 name: Nightly
 
-# Long-running checks: real clients in containers and fuzzing.
+# Long-running checks: real clients in containers, fuzzing and the memory
+# budget against large real upstreams.
 on:
   schedule:
     - cron: "17 2 * * *"
@@ -22,6 +23,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: ENGINE=docker tests/compat/clients.sh
+
+  memory:
+    # Metadata of EPEL 9, AlmaLinux 9 AppStream, Debian main and Ubuntu
+    # universe, pruned to one package each, within 384 MiB peak.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y time debian-archive-keyring
+      - run: cargo build --release --locked -p rustyrepo
+      - run: tests/perf/memory-budget.sh 384
 
   fuzz:
     runs-on: ubuntu-24.04

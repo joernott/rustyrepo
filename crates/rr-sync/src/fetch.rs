@@ -24,6 +24,17 @@ pub struct FetchSet {
 }
 
 impl FetchSet {
+    /// Adds the results of another fetch.
+    pub fn merge(&mut self, other: FetchSet) {
+        self.stored.extend(other.stored);
+        self.inaccessible.extend(other.inaccessible);
+        self.errors.extend(other.errors);
+        self.downloaded_files += other.downloaded_files;
+        self.downloaded_bytes += other.downloaded_bytes;
+        self.reused_files += other.reused_files;
+        self.retries += other.retries;
+    }
+
     pub fn first_error(&self) -> Option<String> {
         let n = self.errors.len();
         self.errors.first().map(|(r, e)| {
