@@ -4,8 +4,8 @@ Rustyrepo mirrors, filters, re-signs and serves **RPM** and **APT**
 repositories. It replaces `reposync`, `rsync` scripts and `createrepo_c` with
 one tool that has a CLI, a REST API and a web UI.
 
-> Status: early development (RPM, APT, daemon, packages and login work; the
-> web UI follows). See [docs/concept.md](docs/concept.md) and
+> Status: early development (RPM, APT, daemon, packages, login and the web UI
+> work; hardening for 1.0 follows). See [docs/concept.md](docs/concept.md) and
 > [docs/implementation-plan.md](docs/implementation-plan.md).
 
 ## Features (planned for 1.0)
@@ -142,10 +142,10 @@ the job queue and two listeners:
                     access = { allow = ["10.0.0.0/8"], users = ["build"] } }]
   ```
   `rustyrepo content-user set build` sets the password.
-- **admin** (`[admin] listen`, default `127.0.0.1:8081`): the REST API under
-  `/api/v1` (OpenAPI document at `/api/v1/openapi.json`), job logs as
-  server-sent events, `/metrics` (Prometheus), `/healthz` and `/readyz`.
-  See [Login and roles](#login-and-roles).
+- **admin** (`[admin] listen`, default `127.0.0.1:8081`): the [web UI](#web-ui)
+  at `/ui/`, the REST API under `/api/v1` (OpenAPI document at
+  `/api/v1/openapi.json`), job logs as server-sent events, `/metrics`
+  (Prometheus), `/healthz` and `/readyz`. See [Login and roles](#login-and-roles).
 
   ```sh
   export RUSTYREPO_SERVER=https://rustyrepo.example.com
@@ -160,6 +160,34 @@ synced by the scheduler; `[scheduler]` sets the missed-run policy, jitter and
 the maintenance window (garbage collection, log retention). Jobs run one per
 repository and at most `[sync] max_parallel_jobs` at once; a restart marks
 interrupted jobs as failed and leaves published snapshots untouched.
+
+## Web UI
+
+Open the admin listener in a browser (`http://127.0.0.1:8081/` by default, or
+your reverse proxy) and log in with LDAP, OIDC or – from an allowed network –
+as root. The UI covers the daily work:
+
+- **Dashboard**: repositories with the last job and snapshot, running jobs,
+  disk space, and what needs attention (failed syncs, packages that recently
+  became inaccessible, low disk space, break-glass logins).
+- **Remotes** and **repositories**: create, edit (secrets are write-only:
+  leave the field empty to keep the stored one), delete, test the connection
+  with the remote's credentials, sync now. The *skip report* of a remote lists
+  the packages upstream refuses, with a forced recheck.
+- **Snapshots**: list, compare two snapshots (packages added, updated,
+  removed, skipped), delete; **publications**: promote a snapshot to a pinned
+  publication.
+- **Uploads** for `rebuild` repositories (drag and drop) and package removal.
+- **Jobs**: filter, live log, cancel. **Signing keys**: generate, download the
+  public key. **Access** (admins): service tokens, content users, sessions;
+  **audit log** with filters. Users of LDAP and OIDC create personal tokens
+  under *My account*.
+
+The UI is a set of static files in the binary that uses the REST API with the
+session cookie, so it can do exactly what the API allows for your role. It
+loads nothing from other servers (strict Content-Security-Policy). The same
+operations exist in the CLI, for example `rustyrepo remote test vendor` and
+`rustyrepo snapshot diff 42`.
 
 ## Login and roles
 

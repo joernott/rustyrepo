@@ -290,6 +290,12 @@ async fn in_scope(s: &AppState, scope: &[String], route: &str, uri_path: &str) -
     if route.starts_with("/api/v1/repositories/{name}") {
         return segs.get(3).is_some_and(|n| scope.contains(&decode(n)));
     }
+    if route.starts_with("/api/v1/snapshots/{id}") {
+        let Some(id) = segs.get(3).and_then(|i| i.parse::<i64>().ok()) else { return false };
+        let db = &s.runner.context().db;
+        let Ok(snap) = db.snapshot(id).await else { return false };
+        return db.repository_by_id(snap.repository_id).await.is_ok_and(|r| scope.contains(&r.name));
+    }
     if route.starts_with("/api/v1/jobs/{id}") {
         let Some(id) = segs.get(3).and_then(|i| i.parse::<i64>().ok()) else { return false };
         let db = &s.runner.context().db;

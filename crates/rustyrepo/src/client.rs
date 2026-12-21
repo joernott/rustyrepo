@@ -543,6 +543,13 @@ pub async fn dispatch(api: &Api, cmd: Command, out: &Output) -> Result<ExitCode>
                 let r = api.post(&format!("/remotes/{name}/recheck"), json!({})).await?;
                 println!("{} skipped packages will be requested again at the next sync of {name}", r["expired"]);
             }
+            RemoteCommand::Test { name } => {
+                let r = api.post(&format!("/remotes/{name}/test"), json!({})).await?;
+                if r["ok"] != true {
+                    bail!("{name}: {}", r["error"].as_str().unwrap_or("connection test failed"));
+                }
+                print_json(&r["report"]);
+            }
             RemoteCommand::Delete { name } => {
                 api.delete(&format!("/remotes/{name}")).await?;
                 println!("deleted remote {name}");
@@ -556,6 +563,10 @@ pub async fn dispatch(api: &Api, cmd: Command, out: &Output) -> Result<ExitCode>
             SnapshotCommand::Delete { id } => {
                 api.delete(&format!("/snapshots/{id}")).await?;
                 println!("deleted snapshot #{id}");
+            }
+            SnapshotCommand::Diff { id, base } => {
+                let q = base.map(|b| format!("?base={b}")).unwrap_or_default();
+                print_json(&api.get(&format!("/snapshots/{id}/diff{q}")).await?)
             }
         },
         Command::Key { command } => match command {

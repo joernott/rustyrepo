@@ -1,0 +1,13 @@
+{
+  "name": "rustyrepo-ui-tests",
+  "private": true,
+  "description": "Browser tests of the Rustyrepo web UI (run with tests/ui/run.sh)",
+  "license": "BSD-3-Clause",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  }
+}

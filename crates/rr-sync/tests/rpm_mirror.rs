@@ -166,6 +166,21 @@ async fn basic_auth_upstream() {
     .unwrap();
     let rep = rr_sync::apply::apply(&env.ctx, &f, true).await.unwrap();
     assert_eq!(rep.changed(), 0, "{rep:?}");
+
+    // An exported file (secrets redacted) keeps the stored secret.
+    let exported = rr_sync::apply::export(&env.ctx).await.unwrap();
+    assert!(toml::to_string(&exported).unwrap().contains("<redacted>"));
+    let rep = rr_sync::apply::apply(&env.ctx, &exported, false).await.unwrap();
+    assert_eq!(rep.changed(), 0, "{rep:?}");
+    let r = rr_sync::probe::probe_remote(&env.ctx, "up").await.unwrap();
+    assert!(r.details[0].contains("5 metadata files") && r.details[0].contains("signed"), "{r:?}");
+    assert!(!r.transport.contains("s3cret"), "{r:?}");
+    // A redacted secret without a stored one is refused.
+    let mut other = exported.remotes[0].clone();
+    other.name = "other".into();
+    let f = rr_core::model::ApplyFile { remotes: vec![other], repositories: vec![] };
+    let e = rr_sync::apply::apply(&env.ctx, &f, false).await.unwrap_err().to_string();
+    assert!(e.contains("redacted"), "{e}");
 }
 
 #[tokio::test]

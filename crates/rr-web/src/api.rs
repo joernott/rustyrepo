@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 use crate::AppState;
-use crate::auth::{Access, Actor};
+use crate::auth::{Access, Actor, Principal};
 use rr_auth::Role;
 
 /// Every route of the API: (method, path, who may call it). The OpenAPI
@@ -35,6 +35,7 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ("delete", "/api/v1/remotes/{name}", ADMIN),
     ("get", "/api/v1/remotes/{name}/skips", VIEWER),
     ("post", "/api/v1/remotes/{name}/recheck", OPERATOR),
+    ("post", "/api/v1/remotes/{name}/test", OPERATOR),
     ("get", "/api/v1/repositories", VIEWER),
     ("get", "/api/v1/repositories/{name}", VIEWER),
     ("delete", "/api/v1/repositories/{name}", ADMIN),
@@ -45,6 +46,7 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ("post", "/api/v1/repositories/{name}/uploads/remove", OPERATOR),
     ("get", "/api/v1/snapshots/{id}", VIEWER),
     ("delete", "/api/v1/snapshots/{id}", ADMIN),
+    ("get", "/api/v1/snapshots/{id}/diff", VIEWER),
     ("get", "/api/v1/publications", VIEWER),
     ("put", "/api/v1/publications/{path}", OPERATOR),
     ("delete", "/api/v1/publications/{path}", ADMIN),
@@ -97,6 +99,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/api/v1/remotes/{name}", get(remote).delete(delete_remote))
         .route("/api/v1/remotes/{name}/skips", get(skips))
         .route("/api/v1/remotes/{name}/recheck", post(recheck))
+        .route("/api/v1/remotes/{name}/test", post(test_remote))
         .route("/api/v1/repositories", get(repositories))
         .route("/api/v1/repositories/{name}", get(repository).delete(delete_repository))
         .route("/api/v1/repositories/{name}/sync", post(sync))
@@ -104,6 +107,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/api/v1/repositories/{name}/uploads", get(uploads).post(upload).layer(DefaultBodyLimit::disable()))
         .route("/api/v1/repositories/{name}/uploads/remove", post(remove_uploads))
         .route("/api/v1/snapshots/{id}", get(snapshot).delete(delete_snapshot))
+        .route("/api/v1/snapshots/{id}/diff", get(snapshot_diff))
         .route("/api/v1/publications", get(publications))
         .route("/api/v1/publications/{*path}", axum::routing::put(publish).delete(unpublish))
         .route("/api/v1/jobs", get(jobs))
@@ -195,16 +199,62 @@ pub(crate) async fn audit_log(state: &AppState, actor: &Actor, action: &str, tar
 
 // ------------------------------------------------------------------ status
 
-async fn status(State(s): State<AppState>) -> ApiResult {
+async fn status(State(s): State<AppState>, Extension(p): Extension<Option<Principal>>) -> ApiResult {
     let ctx = s.runner.context();
     let queued = ctx.db.queued_jobs().await?.len();
-    Ok(Json(json!({
+    let mut v = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "uptime_seconds": s.started.elapsed().as_secs(),
         "jobs_running": s.runner.running_jobs(),
         "jobs_queued": queued,
         "repositories": ctx.db.repositories().await?.len(),
-    })))
+    });
+    // Tokens limited to some repositories see only the counters.
+    if p.as_ref().is_some_and(|p| p.repositories.is_none()) {
+        let disk = disk_usage(&ctx.paths.root);
+        v["disk"] = disk.map_or(Value::Null, |(total, free)| json!({"total_bytes": total, "free_bytes": free}));
+        v["warnings"] = Value::Array(warnings(&s, disk).await?);
+    }
+    Ok(Json(v))
+}
+
+/// Size and free space of the file system holding the data directory.
+fn disk_usage(path: &std::path::Path) -> Option<(u64, u64)> {
+    let st = rustix::fs::statvfs(path).ok()?;
+    Some((st.f_blocks.saturating_mul(st.f_frsize), st.f_bavail.saturating_mul(st.f_frsize)))
+}
+
+/// Things an operator should look at: failed syncs, newly inaccessible
+/// packages, low disk space, recent break-glass logins.
+async fn warnings(s: &AppState, disk: Option<(u64, u64)>) -> Result<Vec<Value>, ApiError> {
+    let db = &s.runner.context().db;
+    let now = rr_core::time::now();
+    let mut out = Vec::new();
+    if let Some((n, last)) = Some(db.audit_count_since("root.login", now - 86_400).await?).filter(|(n, _)| *n > 0) {
+        out.push(json!({"kind": "root_login", "count": n, "last": last,
+            "message": format!("{n} break-glass root login(s) in the last 24 hours")}));
+    }
+    for r in db.repositories().await? {
+        let filter = JobFilter { repository_id: Some(r.id), limit: Some(1), ..Default::default() };
+        if let Some(j) = db.jobs(&filter).await?.into_iter().next()
+            && j.state == JobState::Failed
+        {
+            out.push(json!({"kind": "job_failed", "repository": r.name, "job": j.id,
+                "message": format!("{} {} failed: {}", r.name, j.kind, j.error.as_deref().unwrap_or("unknown error"))}));
+        }
+    }
+    for (remote, n) in db.new_skips_since(now - 7 * 86_400).await? {
+        out.push(json!({"kind": "newly_inaccessible", "remote": remote, "count": n,
+            "message": format!("{remote}: {n} package(s) became inaccessible in the last 7 days")}));
+    }
+    if let Some((total, free)) = disk
+        && total > 0
+        && free.saturating_mul(10) < total
+    {
+        out.push(json!({"kind": "disk_low", "message": format!("only {} free on the data file system",
+            rr_sync::report::human_bytes(free))}));
+    }
+    Ok(out)
 }
 
 async fn openapi() -> Response {
@@ -280,6 +330,18 @@ async fn delete_remote(
     s.runner.context().db.delete_remote(&name).await?;
     audit_log(&s, &a, "remote.delete", Some(&name), json!({})).await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Connection test: fetches and verifies the top-level metadata.
+async fn test_remote(State(s): State<AppState>, Path(name): Path<String>) -> ApiResult {
+    let ctx = s.runner.context();
+    ctx.db.remote(&name).await?;
+    match tokio::time::timeout(Duration::from_secs(120), rr_sync::probe::probe_remote(ctx, &name)).await {
+        Ok(Ok(r)) => Ok(Json(json!({"ok": true, "report": r}))),
+        Ok(Err(e @ (SyncError::Db(_) | SyncError::Config(_)))) => Err(e.into()),
+        Ok(Err(e)) => Ok(Json(json!({"ok": false, "error": e.to_string()}))),
+        Err(_) => Ok(Json(json!({"ok": false, "error": "no answer within 2 minutes"}))),
+    }
 }
 
 async fn skips(State(s): State<AppState>, Path(name): Path<String>) -> ApiResult {
@@ -363,6 +425,15 @@ async fn snapshot(State(s): State<AppState>, Path(id): Path<i64>, Query(q): Quer
     let snap = db.snapshot(id).await?;
     let files = if q.files { db.snapshot_entries(id).await? } else { Vec::new() };
     Ok(Json(json!({"snapshot": snap, "files": files})))
+}
+
+#[derive(Deserialize)]
+struct DiffQuery {
+    base: Option<i64>,
+}
+
+async fn snapshot_diff(State(s): State<AppState>, Path(id): Path<i64>, Query(q): Query<DiffQuery>) -> ApiResult {
+    Ok(to_json(&rr_sync::diff::diff_snapshots(s.runner.context(), id, q.base).await?))
 }
 
 async fn delete_snapshot(
@@ -659,9 +730,11 @@ async fn delete_key(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// `limit`, `action` (prefix) and `actor` (exact).
 async fn audit(State(s): State<AppState>, Query(q): Query<HashMap<String, String>>) -> ApiResult {
     let limit = q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(100i64).clamp(1, 10_000);
-    Ok(to_json(&s.runner.context().db.audit_entries(limit).await?))
+    let nonempty = |k: &str| q.get(k).map(String::as_str).filter(|v| !v.is_empty());
+    Ok(to_json(&s.runner.context().db.audit_search(limit, nonempty("action"), nonempty("actor")).await?))
 }
 
 #[cfg(test)]

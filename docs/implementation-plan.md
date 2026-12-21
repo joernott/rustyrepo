@@ -35,7 +35,7 @@ rustyrepo/
 │   ├── rr-sync/               # sync engine: format-agnostic pipeline, skip list, safeguards
 │   ├── rr-jobs/               # job queue, scheduler, per-job log capture
 │   ├── rr-auth/               # OIDC, LDAP, local root/service accounts, sessions, tokens, RBAC
-│   ├── rr-web/                # axum: content server, REST API, UI (askama + htmx), SSE
+│   ├── rr-web/                # axum: content server, REST API, UI (static files, uses the API), SSE
 │   ├── rr-testkit/            # test-only: fault-injecting HTTP server, rsync daemon, fixtures
 │   └── rustyrepo/             # binary: CLI (clap) + `serve`
 ├── packaging/                 # rpm/deb metadata, systemd unit, Containerfile
@@ -73,7 +73,7 @@ trait BlobStore { /* put_stream, put_hardlink(path), get, exists, delete, iter �
 | rsync | system `rsync` via `tokio::process` | parse `--itemize-changes` / `--out-format` for progress and per-file errors |
 | DB | `sqlx` 0.9 (SQLite) | 0.8 bundles an SQLite with RUSTSEC-2026-0459; 0.9 needs Rust 1.94 (MSRV) |
 | CLI | `clap` | |
-| UI | `askama` + htmx, `rust-embed` | no Node toolchain |
+| UI | static HTML/CSS/ES module via `include_str!`, client of the REST API (phase 6) | no Node toolchain in the build (Node only for the Playwright tests) |
 | XML | `quick-xml` | streaming parse **and** streaming element-filtering for prune |
 | YAML (modules.yaml) | `serde_yaml`-successor / `yaml-rust2` | multi-document streams; evaluate |
 | Compression | `flate2`, `liblzma`, `zstd`, `bzip2` | |
@@ -261,6 +261,15 @@ Crates are created in the phase that first needs them, not all up front.
 - Signing keys (public key download), service accounts and tokens, audit log.
 
 **Exit criteria**: every daily operation can be done in the UI. Playwright tests for the main flows run in CI against a seeded daemon with the auth test stack.
+
+**Status: done.** Results and deviations:
+- **Deviation – no askama/htmx:** the UI is a small static client (HTML, CSS, one ES module without dependencies or build step, compiled into the binary, served at `/ui/` on the admin listener) that uses the REST API with the session cookie and the CSRF token. Reasons: one authorisation path (the route table of phase 5) instead of a second set of server-rendered handlers that would each need their own checks; the UI cannot do anything the API does not allow; no template engine or JavaScript toolchain in the build. The UI hides actions the role cannot do, the API refuses them anyway (tested).
+- Security: strict CSP (`default-src 'none'`, scripts/styles only from the server, no inline code, `frame-ancestors 'none'`), `nosniff`, `X-Frame-Options`, `Referrer-Policy: no-referrer` on every admin response; text reaches the DOM only via `textContent` (a test rejects markup injection APIs in the script); links only to the UI and the API.
+- Login page: OIDC button, LDAP form, root only when the client network may use it (`/auth/providers` now reports this per client). OIDC callback errors redirect browsers to the login page with the message.
+- Added API tasks: `POST /remotes/{name}/test` (connection test with the remote's credentials, TLS and proxy; fetches and verifies the top-level metadata, no snapshot; also `rustyrepo remote test`), `GET /snapshots/{id}/diff` (packages added/removed/updated by name and architecture, skipped packages of the sync, changed metadata; also `rustyrepo snapshot diff`), `/status` with disk space and warnings (failed last jobs, packages newly inaccessible in the last 7 days, disk below 10 %, root logins in the last 24 h – the "banner" of §4.11), audit log filters (`action` prefix, `actor`). Repository scope of tokens now also covers `/snapshots/{id}`.
+- Remotes and repositories are edited through `POST /apply` with one item (dry-run preview in the form). Fixed on the way: a redacted secret (`<redacted>`, from `export` or the API) is kept instead of being stored as the password; without a stored secret it is refused.
+- Pages: dashboard (auto-refresh), repositories (overview, snapshots with compare/delete, uploads with drag and drop and removal, jobs), remotes (configuration, connection test, skip report with recheck), snapshot changes and file list, publications with promotion, jobs with filters and live log (SSE) and cancel, signing keys (generate, download), access (service tokens shown once, personal tokens, content users, sessions), my account (personal tokens), audit log. Light and dark colour schemes, keyboard-usable controls, labelled form fields.
+- Tests: `tests/ui/run.sh` starts OpenLDAP and Keycloak (shared with `tests/compat/auth.sh` via `tests/compat/auth/stack.sh`), a daemon with LDAP and OIDC login and file:// upstreams, and runs Playwright (Chromium): login methods and refusals, break-glass banner, the complete admin flow (key, remote with signature check and connection test, repository with two publications, sync with live log, upstream update and second sync, snapshot comparison, promotion checked on the content listener, uploads and removal, scoped service token used and revoked, content user, sessions, audit filter, dashboard), viewer and operator limits including direct API calls and CSRF, Keycloak login with personal token and logout at the provider, OIDC user without a mapped group. `RR_UI_SCREENSHOTS=1` stores screenshots of the main pages in both colour schemes. CI job `ui`.
 
 ## Phase 7 – Hardening and release 1.0
 

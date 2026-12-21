@@ -701,10 +701,43 @@ impl Db {
     }
 
     pub async fn audit_entries(&self, limit: i64) -> Result<Vec<AuditRow>> {
+        self.audit_search(limit, None, None).await
+    }
+
+    /// Newest first; `action` matches a prefix (`root.` or `auth.login`),
+    /// `actor` exactly.
+    pub async fn audit_search(&self, limit: i64, action: Option<&str>, actor: Option<&str>) -> Result<Vec<AuditRow>> {
+        let prefix = action.map(|a| format!("{}%", a.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
         Ok(sqlx::query_as(
-            "SELECT id, at, actor, action, target, source, details FROM audit_log ORDER BY id DESC LIMIT ?",
+            "SELECT id, at, actor, action, target, source, details FROM audit_log
+             WHERE (?1 IS NULL OR action LIKE ?1 ESCAPE '\\') AND (?2 IS NULL OR actor = ?2)
+             ORDER BY id DESC LIMIT ?3",
         )
+        .bind(prefix)
+        .bind(actor)
         .bind(limit)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Number and time of the newest audit entries with exactly this action
+    /// since `since` (Unix seconds).
+    pub async fn audit_count_since(&self, action: &str, since: i64) -> Result<(i64, Option<i64>)> {
+        Ok(sqlx::query_as("SELECT COUNT(*), MAX(at) FROM audit_log WHERE action = ? AND at >= ?")
+            .bind(action)
+            .bind(since)
+            .fetch_one(&self.pool)
+            .await?)
+    }
+
+    /// Per remote: skip-list entries first seen since `since` (newly
+    /// inaccessible packages).
+    pub async fn new_skips_since(&self, since: i64) -> Result<Vec<(String, i64)>> {
+        Ok(sqlx::query_as(
+            "SELECT r.name, COUNT(*) FROM skip_entry s JOIN remote r ON r.id = s.remote_id
+             WHERE s.first_seen >= ? GROUP BY r.name ORDER BY r.name",
+        )
+        .bind(since)
         .fetch_all(&self.pool)
         .await?)
     }
@@ -1087,11 +1120,22 @@ mod tests {
         assert_eq!(db.skip_entries(rid).await.unwrap().len(), 1);
         assert_eq!(db.expire_skips(rid).await.unwrap(), 1);
         assert_eq!(db.skip_entries(rid).await.unwrap()[0].last_checked, 0);
+        assert_eq!(db.new_skips_since(0).await.unwrap(), vec![("r".to_string(), 1)]);
+        assert!(db.new_skips_since(now() + 10).await.unwrap().is_empty());
         db.clear_skip(rid, "Packages/a.rpm").await.unwrap();
         assert!(db.skip_entries(rid).await.unwrap().is_empty());
 
         db.audit("root", "login", None, Some("127.0.0.1"), &json!({"ok": true})).await.unwrap();
         assert_eq!(db.audit_entries(10).await.unwrap()[0].action, "login");
+        db.audit("root", "root.login", None, None, &json!({})).await.unwrap();
+        db.audit("alice", "root_login", None, None, &json!({})).await.unwrap();
+        let (n, last) = db.audit_count_since("root.login", 0).await.unwrap();
+        assert!(n == 1 && last.is_some());
+        // `_` and `%` in the prefix are literal.
+        let hits = db.audit_search(10, Some("root."), None).await.unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(db.audit_search(10, Some("root_"), None).await.unwrap()[0].actor, "alice");
+        assert_eq!(db.audit_search(10, None, Some("root")).await.unwrap().len(), 2);
     }
 
     #[tokio::test]

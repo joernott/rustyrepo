@@ -76,7 +76,8 @@
       "clientAuthenticatorType": "client-secret",
       "secret": "rustyrepo-test-secret",
       "redirectUris": [
-        "https://rr.test/*"
+        "https://rr.test/*",
+        "http://127.0.0.1:18480/*"
       ],
       "webOrigins": [
         "+"
@@ -86,7 +87,7 @@
       "attributes": {
         "pkce.code.challenge.method": "S256",
         "oauth2.device.authorization.grant.enabled": "true",
-        "post.logout.redirect.uris": "https://rr.test/*"
+        "post.logout.redirect.uris": "https://rr.test/*##http://127.0.0.1:18480/*"
       },
       "protocolMappers": [
         {

@@ -269,6 +269,10 @@ pub enum RemoteCommand {
     Recheck {
         name: String,
     },
+    /// Connection test: fetch and verify the upstream metadata (no snapshot).
+    Test {
+        name: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -355,6 +359,13 @@ pub enum SnapshotCommand {
     },
     Delete {
         id: i64,
+    },
+    /// Packages added, removed, updated and skipped since another snapshot.
+    Diff {
+        id: i64,
+        /// Snapshot to compare with (default: the previous one).
+        #[arg(long)]
+        base: Option<i64>,
     },
 }
 

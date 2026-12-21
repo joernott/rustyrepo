@@ -41,7 +41,8 @@
             "$ref": "#/components/responses/Error"
           }
         },
-        "x-required-role": "viewer"
+        "x-required-role": "viewer",
+        "description": "Counters; for principals without a repository limit also `disk` (total and free bytes of the data file system) and `warnings` (failed jobs, newly inaccessible packages, low disk space, recent root logins)."
       }
     },
     "/api/v1/apply": {
@@ -227,6 +228,38 @@
         "responses": {
           "200": {
             "description": "Expired entries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "operator"
+      }
+    },
+    "/api/v1/remotes/{name}/test": {
+      "parameters": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Connection test: fetch and verify the upstream top-level metadata with the remote's credentials",
+        "description": "Answers 200 also when the test fails: `ok` is false and `error` says why. `report` has `transport`, `details` and `signature`.",
+        "responses": {
+          "200": {
+            "description": "Test result",
             "content": {
               "application/json": {
                 "schema": {
@@ -572,6 +605,47 @@
           }
         },
         "x-required-role": "admin"
+      }
+    },
+    "/api/v1/snapshots/{id}/diff": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Packages added, removed, updated and skipped compared with another snapshot of the repository",
+        "parameters": [
+          {
+            "name": "base",
+            "in": "query",
+            "description": "Snapshot to compare with (default: the previous one)",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Differences",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "viewer"
       }
     },
     "/api/v1/publications": {
@@ -1033,6 +1107,22 @@
             "in": "query",
             "schema": {
               "type": "integer"
+            }
+          },
+          {
+            "name": "action",
+            "in": "query",
+            "description": "Action prefix, e.g. `root.`",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "actor",
+            "in": "query",
+            "description": "Exact actor",
+            "schema": {
+              "type": "string"
             }
           }
         ],

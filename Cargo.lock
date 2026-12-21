@@ -2900,6 +2900,7 @@ dependencies = [
  "rr-pgp",
  "rr-sync",
  "rr-testkit",
+ "rustix",
  "rustls",
  "rustls-pki-types",
  "serde",

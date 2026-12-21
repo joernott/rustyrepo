@@ -4,11 +4,13 @@
 pub mod apply;
 pub mod context;
 pub mod deb;
+pub mod diff;
 pub mod fetch;
 pub mod filters;
 pub mod keys;
 pub mod lock;
 pub mod maint;
+pub mod probe;
 pub mod publish;
 pub mod report;
 pub mod rpm;
