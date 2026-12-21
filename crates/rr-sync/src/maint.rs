@@ -102,6 +102,7 @@ pub async fn gc(ctx: &Context, grace: Duration, dry_run: bool) -> Result<Mainten
         let after: HashSet<String> = ctx.store.list().await?.into_iter().map(|b| b.sha256).collect();
         let removed: Vec<String> = before.difference(&after).cloned().collect();
         ctx.db.prune_checksum_aliases(&removed).await?;
+        ctx.db.prune_package_meta(&removed).await?;
     }
     report.blobs = r.into();
 

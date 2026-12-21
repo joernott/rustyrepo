@@ -130,6 +130,62 @@ impl RepoMd {
         self.data.iter().find(|d| d.data_type == data_type)
     }
 
+    /// Serialises in the layout createrepo_c uses.
+    pub fn to_xml(&self) -> String {
+        use quick_xml::escape::escape;
+        use std::fmt::Write;
+        let mut s = String::from(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<repomd xmlns=\"http://linux.duke.edu/metadata/repo\" xmlns:rpm=\"http://linux.duke.edu/metadata/rpm\">\n",
+        );
+        if let Some(r) = &self.revision {
+            let _ = writeln!(s, "  <revision>{}</revision>", escape(r.as_str()));
+        }
+        if !self.tags.is_empty() {
+            s.push_str("  <tags>\n");
+            for (name, cpeid, text) in &self.tags {
+                match cpeid {
+                    Some(c) => {
+                        let _ = writeln!(
+                            s,
+                            "    <{name} cpeid=\"{}\">{}</{name}>",
+                            escape(c.as_str()),
+                            escape(text.as_str())
+                        );
+                    }
+                    None => {
+                        let _ = writeln!(s, "    <{name}>{}</{name}>", escape(text.as_str()));
+                    }
+                }
+            }
+            s.push_str("  </tags>\n");
+        }
+        for d in &self.data {
+            let _ = writeln!(s, "  <data type=\"{}\">", escape(d.data_type.as_str()));
+            let _ = writeln!(s, "    <checksum type=\"{}\">{}</checksum>", d.checksum.algo.name(), d.checksum.value);
+            if let Some(c) = &d.open_checksum {
+                let _ = writeln!(s, "    <open-checksum type=\"{}\">{}</open-checksum>", c.algo.name(), c.value);
+            }
+            if let Some(c) = &d.header_checksum {
+                let _ = writeln!(s, "    <header-checksum type=\"{}\">{}</header-checksum>", c.algo.name(), c.value);
+            }
+            let _ = writeln!(s, "    <location href=\"{}\"/>", escape(d.location.as_str()));
+            for (tag, v) in [
+                ("timestamp", d.timestamp),
+                ("size", d.size),
+                ("open-size", d.open_size),
+                ("header-size", d.header_size),
+                ("database_version", d.database_version),
+            ] {
+                if let Some(v) = v {
+                    let _ = writeln!(s, "    <{tag}>{v}</{tag}>");
+                }
+            }
+            s.push_str("  </data>\n");
+        }
+        s.push_str("</repomd>\n");
+        s
+    }
+
     /// The best parseable variant of the primary metadata (not zchunk).
     pub fn primary(&self) -> Option<&RepoMdData> {
         self.get("primary").or_else(|| self.get("primary_zck"))
@@ -202,6 +258,8 @@ mod tests {
         assert!(p.location.as_str().starts_with("repodata/") && p.location.as_str().ends_with("-primary.xml.gz"));
         assert_eq!(p.checksum.algo, ChecksumAlgo::Sha256);
         assert!(p.open_checksum.is_some() && p.size.is_some() && p.open_size.is_some());
+        let again = RepoMd::parse_bytes(md.to_xml().as_bytes()).unwrap();
+        assert_eq!(again, md);
     }
 
     #[test]

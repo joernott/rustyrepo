@@ -120,26 +120,28 @@ impl fmt::Display for Checksum {
     }
 }
 
-/// Incremental hasher for any supported algorithm.
+/// Incremental hasher for any supported algorithm. SHA-1/256/384/512 use
+/// ring's assembly implementations (about twice as fast as the portable
+/// ones on CPUs without SHA extensions).
 #[derive(Clone)]
 pub enum Hasher {
     Md5(md5::Md5),
-    Sha1(sha1::Sha1),
+    Sha1(ring::digest::Context),
     Sha224(sha2::Sha224),
-    Sha256(sha2::Sha256),
-    Sha384(sha2::Sha384),
-    Sha512(sha2::Sha512),
+    Sha256(ring::digest::Context),
+    Sha384(ring::digest::Context),
+    Sha512(ring::digest::Context),
 }
 
 impl Hasher {
     pub fn new(algo: ChecksumAlgo) -> Self {
         match algo {
             ChecksumAlgo::Md5 => Self::Md5(md5::Md5::new()),
-            ChecksumAlgo::Sha1 => Self::Sha1(sha1::Sha1::new()),
+            ChecksumAlgo::Sha1 => Self::Sha1(ring::digest::Context::new(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY)),
             ChecksumAlgo::Sha224 => Self::Sha224(sha2::Sha224::new()),
-            ChecksumAlgo::Sha256 => Self::Sha256(sha2::Sha256::new()),
-            ChecksumAlgo::Sha384 => Self::Sha384(sha2::Sha384::new()),
-            ChecksumAlgo::Sha512 => Self::Sha512(sha2::Sha512::new()),
+            ChecksumAlgo::Sha256 => Self::Sha256(ring::digest::Context::new(&ring::digest::SHA256)),
+            ChecksumAlgo::Sha384 => Self::Sha384(ring::digest::Context::new(&ring::digest::SHA384)),
+            ChecksumAlgo::Sha512 => Self::Sha512(ring::digest::Context::new(&ring::digest::SHA512)),
         }
     }
 
@@ -157,11 +159,8 @@ impl Hasher {
     pub fn update(&mut self, data: &[u8]) {
         match self {
             Self::Md5(h) => h.update(data),
-            Self::Sha1(h) => h.update(data),
+            Self::Sha1(h) | Self::Sha256(h) | Self::Sha384(h) | Self::Sha512(h) => h.update(data),
             Self::Sha224(h) => h.update(data),
-            Self::Sha256(h) => h.update(data),
-            Self::Sha384(h) => h.update(data),
-            Self::Sha512(h) => h.update(data),
         }
     }
 
@@ -169,11 +168,8 @@ impl Hasher {
         let algo = self.algo();
         let value = match self {
             Self::Md5(h) => hex::encode(h.finalize()),
-            Self::Sha1(h) => hex::encode(h.finalize()),
+            Self::Sha1(h) | Self::Sha256(h) | Self::Sha384(h) | Self::Sha512(h) => hex::encode(h.finish()),
             Self::Sha224(h) => hex::encode(h.finalize()),
-            Self::Sha256(h) => hex::encode(h.finalize()),
-            Self::Sha384(h) => hex::encode(h.finalize()),
-            Self::Sha512(h) => hex::encode(h.finalize()),
         };
         Checksum { algo, value }
     }

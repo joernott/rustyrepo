@@ -47,6 +47,26 @@ pub enum Command {
         #[command(subcommand)]
         command: RepoCommand,
     },
+    /// Manage signing keys.
+    Key {
+        #[command(subcommand)]
+        command: KeyCommand,
+    },
+    /// Add packages to a repository with `sources = ["upload"]`.
+    Upload {
+        repo: String,
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Overwrite packages with the same file name but different content.
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Remove uploaded packages (by path, NEVRA or name glob).
+    Remove {
+        repo: String,
+        #[arg(required = true)]
+        patterns: Vec<String>,
+    },
     /// Synchronise repositories from their upstreams.
     Sync(SyncArgs),
     /// List, show or delete snapshots.
@@ -79,6 +99,9 @@ pub enum Command {
         #[command(subcommand)]
         command: JobCommand,
     },
+    /// Generate rpm-md metadata for a directory of packages (offline,
+    /// like createrepo_c).
+    Createrepo(CreaterepoArgs),
     /// Print version information.
     Version,
 }
@@ -119,10 +142,59 @@ pub enum RemoteCommand {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum KeyCommand {
+    List,
+    /// Generate a new signing key (stored sealed with the master key).
+    Generate {
+        name: String,
+        /// User id, e.g. "Example Repo Signing <repo@example.com>".
+        #[arg(long)]
+        uid: String,
+        /// rsa4096 (default, works with every client) or ed25519.
+        #[arg(long, default_value = "rsa4096")]
+        algo: rr_pgp::KeyAlgo,
+    },
+    /// Import an ASCII-armored secret key without passphrase.
+    Import {
+        name: String,
+        /// File with the secret key; `-` reads stdin.
+        file: PathBuf,
+    },
+    /// Use an external signing command (e.g. gpg with an HSM-backed agent).
+    AddExternal {
+        name: String,
+        /// The armored public key.
+        #[arg(long)]
+        public_key: PathBuf,
+        /// Command that reads data on stdin and writes an armored signature,
+        /// e.g. "gpg --batch --local-user ABCD --armor". `--detach-sign` or
+        /// `--clearsign` is appended.
+        #[arg(long)]
+        command: String,
+    },
+    /// Print the armored public key.
+    Export {
+        name: String,
+    },
+    /// Delete a key that no repository uses.
+    Delete {
+        name: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum RepoCommand {
     List,
-    Show { name: String },
-    Delete { name: String },
+    Show {
+        name: String,
+    },
+    /// List uploaded packages.
+    Uploads {
+        name: String,
+    },
+    Delete {
+        name: String,
+    },
 }
 
 #[derive(Args, Debug)]
@@ -177,6 +249,29 @@ pub struct ImportArgs {
     pub link: bool,
 }
 
+#[derive(Args, Debug)]
+pub struct CreaterepoArgs {
+    pub dir: PathBuf,
+    /// Reuse metadata of unchanged packages (same path, size and mtime).
+    #[arg(long)]
+    pub update: bool,
+    /// Compression of the generated metadata: gz, xz, zstd or bz2.
+    #[arg(long, default_value = "gz")]
+    pub compress_type: String,
+    /// comps.xml to include as group data.
+    #[arg(long, short = 'g')]
+    pub groupfile: Option<PathBuf>,
+    /// Keep other metadata (updateinfo, modules, …) from the existing repodata.
+    #[arg(long)]
+    pub keep_all_metadata: bool,
+    /// Parallel workers (default: number of CPUs).
+    #[arg(long)]
+    pub workers: Option<usize>,
+    /// Revision string for repomd.xml (default: current time).
+    #[arg(long)]
+    pub revision: Option<String>,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum JobCommand {
     List {
@@ -204,9 +299,14 @@ pub fn load_config(path: &std::path::Path) -> Result<Config> {
 }
 
 pub async fn run(cli: Cli) -> Result<ExitCode> {
-    let config = load_config(&cli.config)?;
+    // Offline commands do not need a configuration file.
+    let config = if matches!(cli.command, Command::Createrepo(_) | Command::Version) {
+        load_config(&cli.config).unwrap_or_default()
+    } else {
+        load_config(&cli.config)?
+    };
     let job_logs = JobLogs::new(&config.paths().job_logs);
-    let uses_jobs = matches!(cli.command, Command::Sync(_));
+    let uses_jobs = matches!(cli.command, Command::Sync(_) | Command::Upload { .. } | Command::Remove { .. });
     rr_core::logging::init(config.log.format, &config.log.level, uses_jobs.then_some(&job_logs));
     let out = commands::Output { json: cli.json };
     match cli.command {
@@ -223,6 +323,7 @@ pub async fn run(cli: Cli) -> Result<ExitCode> {
             init(&config).await?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Createrepo(a) => commands::createrepo(a, &out).await,
         cmd => {
             if !config.database_path().exists() {
                 bail!("{} does not exist; run `rustyrepo init` first", config.database_path().display());

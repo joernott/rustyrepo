@@ -55,6 +55,23 @@ pub async fn dispatch(ctx: &Context, cmd: Command, out: &Output, logs: &JobLogs)
         }
         Command::Remote { command } => remote(ctx, command, out).await?,
         Command::Repo { command } => repo(ctx, command, out).await?,
+        Command::Key { command } => key(ctx, command, out).await?,
+        Command::Upload { repo, files, replace } => {
+            let name = repo.clone();
+            return upload_job(ctx, &name, "upload", out, logs, |ctx, job| {
+                let o = SyncOptions { force: true, job_id: Some(job) };
+                Box::pin(async move { rr_sync::uploads::upload(ctx, &repo, &files, "cli", replace, &o).await })
+            })
+            .await;
+        }
+        Command::Remove { repo, patterns } => {
+            let name = repo.clone();
+            return upload_job(ctx, &name, "remove", out, logs, |ctx, job| {
+                let o = SyncOptions { force: true, job_id: Some(job) };
+                Box::pin(async move { rr_sync::uploads::remove(ctx, &repo, &patterns, &o).await })
+            })
+            .await;
+        }
         Command::Sync(a) => return sync(ctx, a, out, logs).await,
         Command::Snapshot { command } => snapshot(ctx, command, out).await?,
         Command::Publication { command: PublicationCommand::List } => publications(ctx, out).await?,
@@ -100,9 +117,158 @@ pub async fn dispatch(ctx: &Context, cmd: Command, out: &Output, logs: &JobLogs)
             }
         }
         Command::Job { command } => job(ctx, command, out, logs).await?,
-        Command::Init | Command::Config { .. } | Command::Version => unreachable!("handled earlier"),
+        Command::Init | Command::Config { .. } | Command::Version | Command::Createrepo(_) => {
+            unreachable!("handled earlier")
+        }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn key(ctx: &Context, cmd: KeyCommand, out: &Output) -> Result<()> {
+    let show = |k: &rr_db::SigningKeyRow| {
+        println!("{}: {} ({})", k.name, k.fingerprint, if k.external_command.is_some() { "external" } else { "local" })
+    };
+    match cmd {
+        KeyCommand::List => {
+            let keys = ctx.db.signing_keys().await?;
+            out.print(&keys, || {
+                table(
+                    &["NAME", "FINGERPRINT", "TYPE", "CREATED"],
+                    keys.iter()
+                        .map(|k| {
+                            vec![
+                                k.name.clone(),
+                                k.fingerprint.clone(),
+                                if k.external_command.is_some() { "external" } else { "local" }.into(),
+                                rr_core::time::to_rfc3339(k.created_at),
+                            ]
+                        })
+                        .collect(),
+                )
+            });
+        }
+        KeyCommand::Generate { name, uid, algo } => {
+            let k = rr_sync::keys::generate(ctx, &name, &uid, algo).await?;
+            ctx.db
+                .audit(
+                    "cli",
+                    "key.generate",
+                    Some(&name),
+                    Some("cli"),
+                    &serde_json::json!({"fingerprint": k.fingerprint}),
+                )
+                .await?;
+            out.print(&k, || show(&k));
+        }
+        KeyCommand::Import { name, file } => {
+            let text = if file.as_os_str() == "-" {
+                std::io::read_to_string(std::io::stdin())?
+            } else {
+                std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?
+            };
+            let k = rr_sync::keys::import(ctx, &name, &text).await?;
+            ctx.db
+                .audit(
+                    "cli",
+                    "key.import",
+                    Some(&name),
+                    Some("cli"),
+                    &serde_json::json!({"fingerprint": k.fingerprint}),
+                )
+                .await?;
+            out.print(&k, || show(&k));
+        }
+        KeyCommand::AddExternal { name, public_key, command } => {
+            let text =
+                std::fs::read_to_string(&public_key).with_context(|| format!("reading {}", public_key.display()))?;
+            let k = rr_sync::keys::add_external(ctx, &name, &text, &command).await?;
+            ctx.db
+                .audit(
+                    "cli",
+                    "key.add-external",
+                    Some(&name),
+                    Some("cli"),
+                    &serde_json::json!({"fingerprint": k.fingerprint}),
+                )
+                .await?;
+            out.print(&k, || show(&k));
+        }
+        KeyCommand::Export { name } => print!("{}", ctx.db.signing_key(&name).await?.public_key),
+        KeyCommand::Delete { name } => {
+            rr_sync::keys::delete(ctx, &name).await?;
+            ctx.db.audit("cli", "key.delete", Some(&name), Some("cli"), &serde_json::json!({})).await?;
+            println!("deleted signing key {name}");
+        }
+    }
+    Ok(())
+}
+
+type UploadFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = rr_sync::Result<rr_sync::uploads::UploadReport>> + 'a>>;
+
+/// Runs an upload or remove as a job with its own log.
+async fn upload_job<'a>(
+    ctx: &'a Context,
+    repo: &str,
+    kind: &str,
+    out: &Output,
+    logs: &JobLogs,
+    f: impl FnOnce(&'a Context, i64) -> UploadFuture<'a>,
+) -> Result<ExitCode> {
+    let row = ctx.db.repository(repo).await?;
+    let job = ctx.db.create_job(kind, Some(row.id), "cli", &serde_json::json!({})).await?;
+    if !ctx.db.start_job(job).await? {
+        ctx.db.finish_job(job, JobState::Cancelled, &serde_json::json!({}), Some("already running")).await?;
+        bail!("{repo}: another job is running");
+    }
+    let span = tracing::info_span!("job", job_id = job, repo);
+    let res = tracing::Instrument::instrument(f(ctx, job), span).await;
+    let code = match res {
+        Ok(r) => {
+            let warn = r.sync.as_ref().is_some_and(|s| !s.warnings.is_empty());
+            ctx.db
+                .finish_job(
+                    job,
+                    if warn { JobState::Warning } else { JobState::Succeeded },
+                    &serde_json::to_value(&r)?,
+                    None,
+                )
+                .await?;
+            ctx.db
+                .audit(
+                    "cli",
+                    kind,
+                    Some(repo),
+                    Some("cli"),
+                    &serde_json::json!({"added": r.added, "replaced": r.replaced, "removed": r.removed}),
+                )
+                .await?;
+            out.print(&r, || {
+                for (what, list) in [
+                    ("added", &r.added),
+                    ("replaced", &r.replaced),
+                    ("unchanged", &r.unchanged),
+                    ("removed", &r.removed),
+                ] {
+                    for p in list {
+                        println!("{what:<9} {p}");
+                    }
+                }
+                if let Some(s) = &r.sync {
+                    println!("{}", s.summary_line());
+                }
+            });
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            logs.append(job, &format!("ERROR {kind} failed: {e}"));
+            ctx.db.finish_job(job, JobState::Failed, &serde_json::json!({}), Some(&e.to_string())).await?;
+            eprintln!("{repo}: {kind} failed: {e}");
+            ExitCode::FAILURE
+        }
+    };
+    logs.close(job);
+    Ok(code)
 }
 
 async fn apply(ctx: &Context, a: ApplyArgs, out: &Output) -> Result<()> {
@@ -217,6 +383,26 @@ async fn repo(ctx: &Context, cmd: RepoCommand, out: &Output) -> Result<()> {
                 json.push(serde_json::json!({"repository": r, "latest_snapshot": latest, "last_job": last_job}));
             }
             out.print(&json, || table(&["NAME", "TYPE", "STRATEGY", "SNAPSHOT", "FILES", "SIZE", "LAST SYNC"], rows));
+        }
+        RepoCommand::Uploads { name } => {
+            let row = ctx.db.repository(&name).await?;
+            let ups = ctx.db.uploads(row.id).await?;
+            out.print(&ups, || {
+                table(
+                    &["PATH", "NEVRA", "SIZE", "UPLOADED", "BY"],
+                    ups.iter()
+                        .map(|u| {
+                            vec![
+                                u.path.clone(),
+                                u.nevra.clone(),
+                                human_bytes(u.size as u64),
+                                to_rfc3339(u.uploaded_at),
+                                u.uploaded_by.clone(),
+                            ]
+                        })
+                        .collect(),
+                )
+            });
         }
         RepoCommand::Show { name } => {
             let (row, spec) = ctx.repository_spec(&name).await?;
@@ -440,4 +626,43 @@ async fn job(ctx: &Context, cmd: JobCommand, out: &Output, logs: &JobLogs) -> Re
         }
     }
     Ok(())
+}
+
+pub async fn createrepo(a: CreaterepoArgs, out: &Output) -> Result<ExitCode> {
+    use rr_rpm::compress::Compression;
+    let compression = match a.compress_type.as_str() {
+        "gz" | "gzip" => Compression::Gz,
+        "xz" => Compression::Xz,
+        "zstd" | "zst" => Compression::Zstd,
+        "bz2" | "bzip2" => Compression::Bz2,
+        other => bail!("unknown compression {other:?} (gz, xz, zstd, bz2)"),
+    };
+    let mut opts = rr_rpm::createrepo::Options {
+        compression,
+        update: a.update,
+        keep_extra: a.keep_all_metadata,
+        groupfile: a.groupfile,
+        revision: a.revision,
+        ..Default::default()
+    };
+    if let Some(w) = a.workers {
+        opts.workers = w;
+    }
+    let dir = a.dir.clone();
+    let started = std::time::Instant::now();
+    let s = tokio::task::spawn_blocking(move || rr_rpm::createrepo::createrepo(&dir, &opts)).await??;
+    out.print(&s, || {
+        println!(
+            "{}: {} packages ({} read, {} reused) in {:.1}s",
+            a.dir.display(),
+            s.packages,
+            s.parsed,
+            s.reused,
+            started.elapsed().as_secs_f64()
+        );
+        for e in &s.errors {
+            println!("  skipped: {e}");
+        }
+    });
+    Ok(if s.errors.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }

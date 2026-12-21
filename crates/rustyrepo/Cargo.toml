@@ -12,6 +12,8 @@ clap = { version = "4.6.10", features = ["derive", "env"] }
 rr-core = { version = "0.1.0", path = "../rr-core" }
 rr-db = { version = "0.1.0", path = "../rr-db" }
 rr-fetch = { version = "0.1.0", path = "../rr-fetch" }
+rr-pgp = { version = "0.1.0", path = "../rr-pgp" }
+rr-rpm = { version = "0.1.0", path = "../rr-rpm" }
 rr-store = { version = "0.1.0", path = "../rr-store" }
 rr-sync = { version = "0.1.0", path = "../rr-sync" }
 serde = { version = "1.0.230", features = ["derive"] }

@@ -32,6 +32,59 @@ cargo build --release --target x86_64-unknown-linux-musl
 ```sh
 cp packaging/rustyrepo.toml /etc/rustyrepo/rustyrepo.toml   # adjust data_dir
 rustyrepo init
+rustyrepo key generate repo --uid "Example Repo Signing <repo@example.com>"
+rustyrepo apply -f repos.toml
+rustyrepo sync --all
+```
+
+`repos.toml` describes remotes and repositories:
+
+```toml
+# A vendor repository that lists packages we may not download.
+[[remote]]
+name = "vendor"
+type = "rpm"
+url = "https://repo.vendor.example/el9/x86_64/"
+gpg_keys = ["/etc/pki/rpm-gpg/RPM-GPG-KEY-vendor"]     # verify repomd.xml
+auth = { type = "basic", username = "acme", password_file = "/etc/rustyrepo/vendor.pw" }
+on_inaccessible = "skip"        # leave out packages that return 401/403/404
+max_inaccessible = "60%"        # but fail if more than that is missing
+
+[[repository]]
+name = "vendor-el9"
+remotes = ["vendor"]
+strategy = "prune"              # keep what we can download, sign with our key
+signing_key = "repo"
+filters = { architectures = ["x86_64"], keep_newest = 3 }
+publications = [{ path = "vendor/el9", follow = "latest" }, { path = "vendor/el9-prod" }]
+
+# Our own packages.
+[[repository]]
+name = "internal"
+type = "rpm"
+strategy = "rebuild"
+sources = ["upload"]
+signing_key = "repo"
+publications = [{ path = "internal/el9", follow = "latest" }]
+```
+
+```sh
+rustyrepo upload internal ./build/*.rpm
+rustyrepo remote skips vendor            # packages left out, and why
+rustyrepo publish vendor/el9-prod vendor/el9   # promote a tested snapshot
+rustyrepo createrepo /srv/repo --update  # drop-in for createrepo_c
+```
+
+Clients verify the metadata with our key (`repodata/repomd.xml.key` in every
+publication) and the packages with the vendor's key:
+
+```ini
+[vendor]
+baseurl=https://mirror.example.com/vendor/el9/
+repo_gpgcheck=1
+gpgcheck=1
+gpgkey=https://mirror.example.com/vendor/el9/repodata/repomd.xml.key
+       file:///etc/pki/rpm-gpg/RPM-GPG-KEY-vendor
 ```
 
 ## Licence

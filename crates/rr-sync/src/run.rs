@@ -24,15 +24,28 @@ pub async fn sync_repository(ctx: &Context, name: &str, opts: &SyncOptions) -> R
         let _data = lock::data_shared(&ctx.paths.root)?;
         let _repo = lock::repository(&ctx.paths.root, name)?;
         let (row, spec) = ctx.repository_spec(name).await?;
+        let format = format_of(&row)?;
         if spec.remotes.is_empty() {
-            return Err(SyncError::Config(format!("repository {name} has no remote to sync from")));
+            return match (format, spec.strategy) {
+                (Format::Rpm, Strategy::Rebuild) => {
+                    crate::rpm_rebuild::sync_rebuild(ctx, &row, &spec, None, opts.force, opts.job_id).await
+                }
+                _ => Err(SyncError::Config(format!("repository {name} has no remote to sync from"))),
+            };
         }
-        let (_, remote) = ctx.remote_spec(&spec.remotes[0]).await?;
+        let (remote_row, remote) = ctx.remote_spec(&spec.remotes[0]).await?;
         let transport =
             rr_fetch::build_transport(&remote, &ctx.config.sync, &ctx.paths.staging, ctx.master_key.as_ref()).await?;
-        match (format_of(&row)?, spec.strategy) {
+        let src = crate::rpm_prune::RemoteSource { id: remote_row.id, spec: &remote, transport };
+        match (format, spec.strategy) {
             (Format::Rpm, Strategy::Mirror) => {
-                crate::rpm::sync_mirror(ctx, &row, &spec, &remote, transport, opts.force, opts.job_id).await
+                crate::rpm::sync_mirror(ctx, &row, &spec, &remote, src.transport, opts.force, opts.job_id).await
+            }
+            (Format::Rpm, Strategy::Prune) => {
+                crate::rpm_prune::sync_prune(ctx, &row, &spec, src, opts.force, opts.job_id).await
+            }
+            (Format::Rpm, Strategy::Rebuild) => {
+                crate::rpm_rebuild::sync_rebuild(ctx, &row, &spec, Some(src), opts.force, opts.job_id).await
             }
             (f, s) => Err(SyncError::Config(format!(
                 "{} repositories with strategy {} are not supported yet",
