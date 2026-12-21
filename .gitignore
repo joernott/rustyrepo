@@ -4,3 +4,6 @@
 /.vscode
 /dist/
 /packaging/container/linux/
+/tests/ui/node_modules/
+/tests/ui/results/
+/tests/ui/report/

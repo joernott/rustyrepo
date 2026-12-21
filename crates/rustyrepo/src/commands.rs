@@ -382,6 +382,10 @@ async fn remote(ctx: &Context, cmd: RemoteCommand, out: &Output) -> Result<()> {
             let n = ctx.db.expire_skips(ctx.db.remote(&name).await?.id).await?;
             println!("{n} skipped packages will be requested again at the next sync of {name}");
         }
+        RemoteCommand::Test { name } => {
+            let r = rr_sync::probe::probe_remote(ctx, &name).await?;
+            out.print(&r, || print_probe(&r));
+        }
         RemoteCommand::Delete { name } => {
             ctx.db.delete_remote(&name).await?;
             ctx.db.audit("cli", "remote.delete", Some(&name), Some("cli"), &serde_json::json!({})).await?;
@@ -567,8 +571,51 @@ async fn snapshot(ctx: &Context, cmd: SnapshotCommand, out: &Output) -> Result<(
             ctx.db.delete_snapshot(id).await?;
             println!("deleted snapshot #{id} (run `rustyrepo gc` to free space)");
         }
+        SnapshotCommand::Diff { id, base } => {
+            let d = rr_sync::diff::diff_snapshots(ctx, id, base).await?;
+            out.print(&d, || print_diff(&d));
+        }
     }
     Ok(())
+}
+
+pub fn print_probe(r: &rr_sync::probe::ProbeReport) {
+    println!("{}: connection works ({:.1}s)", r.remote, r.duration_secs);
+    println!("upstream  {}", r.transport);
+    for d in &r.details {
+        println!("found     {d}");
+    }
+    match &r.signature {
+        Some(k) => println!("signature verified, key {k}"),
+        None => println!("signature not checked (no gpg_keys)"),
+    }
+}
+
+pub fn print_diff(d: &rr_sync::diff::SnapshotDiff) {
+    match d.base {
+        Some(b) => println!("snapshot #{} compared with #{b}", d.target),
+        None => println!("snapshot #{} (no earlier snapshot)", d.target),
+    }
+    for u in &d.updated {
+        println!("~ {} {}: {} -> {}", u.name, u.arch, u.from.join(", "), u.to.join(", "));
+    }
+    for p in &d.added {
+        println!("+ {} {} {}", p.name, p.version, p.arch);
+    }
+    for p in &d.removed {
+        println!("- {} {} {}", p.name, p.version, p.arch);
+    }
+    for s in &d.skipped {
+        println!("! {} ({})", s.path, s.reason);
+    }
+    println!(
+        "{} added, {} updated, {} removed, {} skipped, {} metadata files changed",
+        d.added.len(),
+        d.updated.len(),
+        d.removed.len(),
+        d.skipped.len(),
+        d.other_changed
+    );
 }
 
 async fn publications(ctx: &Context, out: &Output) -> Result<()> {

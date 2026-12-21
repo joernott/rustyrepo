@@ -205,6 +205,10 @@ fn daemon_end_to_end() {
     assert!(!ok && err.contains("401"), "{err}");
     let (ok, _, err) = env.remote(&token, &["init"]);
     assert!(!ok && err.contains("not available with --server"), "{err}");
+    let (ok, out, err) = env.remote(&token, &["remote", "test", "up"]);
+    assert!(ok && out.contains("repomd.xml"), "{out}{err}");
+    let (ok, out, err) = env.remote(&token, &["snapshot", "diff", "2"]);
+    assert!(ok && out.contains("\"base\": 1"), "{out}{err}");
 
     // kill -9 in the middle of a sync: nothing is corrupted, the job is
     // marked failed after the restart, and the next sync works.
@@ -242,6 +246,13 @@ fn daemon_end_to_end() {
     let (_, out, _) = env.cli(&["--json", "job", "show", &job.to_string()]);
     let j: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(j["state"], "succeeded", "a short job finishes within the grace period: {j}");
+
+    // Local CLI: connection test and snapshot differences.
+    upstream.clear_rules();
+    let out = env.ok(&["remote", "test", "up"]);
+    assert!(out.contains("connection works") && out.contains("signature not checked"), "{out}");
+    let out = env.ok(&["snapshot", "diff", "2", "--base", "1"]);
+    assert!(out.contains("0 added, 0 updated, 0 removed"), "{out}");
 }
 
 /// CLI login with OIDC (device flow against a mock provider), the stored

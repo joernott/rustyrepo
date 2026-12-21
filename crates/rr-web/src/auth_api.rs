@@ -162,9 +162,10 @@ async fn revoke_user(s: &AppState, name: &str) {
 
 // ------------------------------------------------------------- handlers
 
-async fn providers(State(s): State<AppState>) -> Json<Value> {
+/// Login methods offered to this client (root only from its networks).
+async fn providers(State(s): State<AppState>, Extension(ip): Extension<ClientIp>) -> Json<Value> {
     Json(json!({
-        "root": true,
+        "root": s.auth.root_allowed(ip.0),
         "ldap": s.auth.ldap.is_some(),
         "oidc": s.auth.oidc.as_ref().map(|o| json!({"display_name": o.display_name(), "login": "/api/v1/auth/oidc/login"})),
     }))
@@ -388,12 +389,33 @@ struct CallbackQuery {
     error_description: Option<String>,
 }
 
+/// Browsers get errors as a redirect to the UI's login page.
 async fn oidc_callback(
     State(s): State<AppState>,
     Extension(ip): Extension<ClientIp>,
     headers: HeaderMap,
     Query(q): Query<CallbackQuery>,
+) -> Response {
+    let browser = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).is_some_and(|a| a.contains("text/html"));
+    match oidc_callback_inner(&s, ip, &headers, q).await {
+        Ok(r) => r,
+        Err(e) if browser => {
+            let msg = percent_encoding::utf8_percent_encode(&e.1, percent_encoding::NON_ALPHANUMERIC);
+            let mut h = HeaderMap::new();
+            h.insert(header::LOCATION, HeaderValue::from_str(&format!("/ui/#/login?error={msg}")).expect("encoded"));
+            (StatusCode::SEE_OTHER, h).into_response()
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn oidc_callback_inner(
+    s: &AppState,
+    ip: ClientIp,
+    headers: &HeaderMap,
+    q: CallbackQuery,
 ) -> Result<Response, ApiError> {
+    let s = s.clone();
     let oidc = oidc(&s)?;
     if let Some(e) = &q.error {
         let msg = format!("{e}: {}", q.error_description.as_deref().unwrap_or_default());
@@ -403,7 +425,7 @@ async fn oidc_callback(
     let (Some(code), Some(state)) = (q.code, q.state) else {
         return Err(ApiError::bad("missing code or state"));
     };
-    let bound = crate::auth::cookie(&headers, OIDC_COOKIE)
+    let bound = crate::auth::cookie(headers, OIDC_COOKIE)
         .is_some_and(|c| rr_auth::constant_time_eq(c.as_bytes(), state.as_bytes()));
     let pending = s.auth.pending.lock().unwrap().remove(&state);
     let Some(pending) = pending.filter(|p| bound && p.created.elapsed() < Duration::from_secs(600)) else {
@@ -418,7 +440,7 @@ async fn oidc_callback(
     };
     let (name, role) = oidc_role(&s, &user, ip).await?;
     let (mut h, _) =
-        start_session(&s, &name, role, s.auth.cfg.session_lifetime(), ip, &headers, Some(user.id_token)).await?;
+        start_session(&s, &name, role, s.auth.cfg.session_lifetime(), ip, headers, Some(user.id_token)).await?;
     auth_audit(&s, &name, "auth.login", ip, json!({"method": "oidc", "role": role})).await;
     h.append(header::SET_COOKIE, cookie_header(&s, OIDC_COOKIE, "", "/api/v1/auth/oidc", 0));
     h.insert(header::LOCATION, HeaderValue::from_str(&pending.return_to).expect("checked path"));

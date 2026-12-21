@@ -303,3 +303,104 @@ async fn api_and_content() {
     let _ = &d.state;
     d.stop.cancel();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ui_and_operator_views() {
+    let d = start().await;
+    let c = client();
+    use reqwest::Method as M;
+
+    // The UI: static files with a strict CSP, redirect from /.
+    let r = c.get(format!("{}/", d.admin)).send().await.unwrap();
+    assert!(r.status().is_redirection());
+    assert_eq!(r.headers()["location"], "/ui/");
+    let r = c.get(format!("{}/ui/", d.admin)).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()["content-type"], "text/html; charset=utf-8");
+    let csp = r.headers()["content-security-policy"].to_str().unwrap().to_string();
+    assert!(csp.contains("script-src 'self'") && csp.contains("frame-ancestors 'none'"), "{csp}");
+    assert!(r.text().await.unwrap().contains("app.js"));
+    let js = c.get(format!("{}/ui/app.js", d.admin)).send().await.unwrap();
+    assert_eq!(js.headers()["content-type"], "text/javascript; charset=utf-8");
+    assert!(!js.text().await.unwrap().contains("innerHTML"), "the UI must not use innerHTML");
+    assert_eq!(c.get(format!("{}/ui/nope.js", d.admin)).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    let api = d.api(M::GET, "/api/v1/status").send().await.unwrap();
+    assert_eq!(api.headers()["x-frame-options"], "DENY");
+    assert_eq!(api.headers()["x-content-type-options"], "nosniff");
+    // Root is offered to loopback clients only (default allow list).
+    let p: Value = c.get(format!("{}/api/v1/auth/providers", d.admin)).send().await.unwrap().json().await.unwrap();
+    assert_eq!(p["root"], true);
+
+    // Connection test.
+    let t: Value = d.api(M::POST, "/api/v1/remotes/up/test").send().await.unwrap().json().await.unwrap();
+    assert_eq!(t["ok"], true, "{t}");
+    assert!(t["report"]["details"][0].as_str().unwrap().contains("repomd.xml"), "{t}");
+    assert_eq!(d.api(M::POST, "/api/v1/remotes/nope/test").send().await.unwrap().status(), StatusCode::NOT_FOUND);
+
+    // Two syncs (v1, then v2 from another server) and their differences.
+    let j = d.api(M::POST, "/api/v1/repositories/el9/sync").send().await.unwrap().json::<Value>().await.unwrap();
+    d.wait_job(j["job"].as_i64().unwrap()).await;
+    let v2 = TestServer::start(fixture("rpm/v2")).await;
+    let r = d
+        .api(M::POST, "/api/v1/apply")
+        .json(&json!({"remote": [{"name": "up", "type": "rpm", "url": v2.url()}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
+    let j = d.api(M::POST, "/api/v1/repositories/el9/sync").send().await.unwrap().json::<Value>().await.unwrap();
+    let j = d.wait_job(j["job"].as_i64().unwrap()).await;
+    let snap = j["stats"]["snapshot_id"].as_i64().unwrap();
+    let diff: Value =
+        d.api(M::GET, &format!("/api/v1/snapshots/{snap}/diff")).send().await.unwrap().json().await.unwrap();
+    assert!(diff["base"].is_i64(), "{diff}");
+    let updated: Vec<&str> = diff["updated"].as_array().unwrap().iter().map(|u| u["name"].as_str().unwrap()).collect();
+    assert_eq!(updated, ["hello", "secret-tool"], "{diff}");
+    assert_eq!(diff["added"].as_array().unwrap().len(), 0);
+    assert!(diff["other_changed"].as_u64().unwrap() > 0);
+    let first: Value = d
+        .api(M::GET, &format!("/api/v1/snapshots/{snap}/diff?base={snap}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(first["updated"].as_array().unwrap().len(), 0);
+
+    // A failing remote: the test says why, the failed sync is a warning.
+    let r = d
+        .api(M::POST, "/api/v1/apply")
+        .json(&json!({
+            "remote": [{"name": "down", "type": "rpm", "url": "http://127.0.0.1:1/", "retries": 0}],
+            "repository": [{"name": "broken", "remotes": ["down"]}],
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
+    let t: Value = d.api(M::POST, "/api/v1/remotes/down/test").send().await.unwrap().json().await.unwrap();
+    assert_eq!(t["ok"], false, "{t}");
+    assert!(!t["error"].as_str().unwrap().is_empty());
+    let j = d.api(M::POST, "/api/v1/repositories/broken/sync").send().await.unwrap().json::<Value>().await.unwrap();
+    assert_eq!(d.wait_job(j["job"].as_i64().unwrap()).await["state"], "failed");
+    let st: Value = d.api(M::GET, "/api/v1/status").send().await.unwrap().json().await.unwrap();
+    assert!(st["disk"]["total_bytes"].as_u64().unwrap() > 0, "{st}");
+    let kinds: Vec<&str> = st["warnings"].as_array().unwrap().iter().map(|w| w["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["job_failed"], "{st}");
+
+    // A redacted secret without a stored one is refused.
+    let r = d
+        .api(M::POST, "/api/v1/apply")
+        .json(&json!({"remote": [{"name": "s", "type": "rpm", "url": "http://x.invalid/",
+            "auth": {"type": "basic", "username": "u", "password": "<redacted>"}}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+
+    // Audit filter.
+    let a: Value = d.api(M::GET, "/api/v1/audit?action=apply").send().await.unwrap().json().await.unwrap();
+    assert!(!a.as_array().unwrap().is_empty() && a.as_array().unwrap().iter().all(|e| e["action"] == "apply"));
+    d.stop.cancel();
+}

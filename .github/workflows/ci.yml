@@ -99,6 +99,28 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: ENGINE=docker tests/compat/auth.sh
 
+  ui:
+    # Playwright tests of the web UI against a seeded daemon with OpenLDAP and
+    # Keycloak login (tests/ui/run.sh).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tests/ui/package-lock.json
+      - run: node --check crates/rr-web/ui/app.js
+      - run: cd tests/ui && npm ci --no-audit --no-fund && npx playwright install --with-deps chromium
+      - run: ENGINE=docker tests/ui/run.sh
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: ui-test-results
+          path: tests/ui/results/
+
   packages:
     # Builds the .deb, .rpm and image, then installs, upgrades and removes the
     # packages on the supported distributions (packaging/test-packages.sh).

@@ -1,8 +1,8 @@
 //! HTTP listeners of the Rustyrepo daemon.
 //!
 //! * content listener (`content.listen`): published repositories
-//! * admin listener (`admin.listen`): REST API, `/metrics`, `/healthz`,
-//!   `/readyz`
+//! * admin listener (`admin.listen`): web UI (`/ui/`), REST API,
+//!   `/metrics`, `/healthz`, `/readyz`
 //!
 //! Both can use TLS (`tls = { cert, key }`, PEM files).
 
@@ -11,6 +11,7 @@ pub mod auth;
 pub mod auth_api;
 pub mod content;
 pub mod metrics;
+pub mod ui;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -104,6 +105,8 @@ pub fn admin_router(state: AppState) -> Router {
         .route("/readyz", get(ready))
         .route("/metrics", get(metrics))
         .merge(api::router(state.clone()))
+        .merge(ui::router())
+        .layer(axum::middleware::map_response(ui::security_headers))
         .with_state(state)
 }
 

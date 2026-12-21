@@ -57,6 +57,26 @@ fn reuse_sealed(new: &mut RemoteSpec, old: &RemoteSpec, ctx: &Context) {
     }
 }
 
+/// A secret sent back as `<redacted>` (from `export` or the API) means "keep
+/// the stored value". Without a stored value it is an error, never stored.
+fn keep_redacted(new: &mut RemoteSpec, old: Option<&RemoteSpec>) -> Result<()> {
+    let marker = Secret::redacted();
+    let old_secret = |want_basic: bool| match old.and_then(|o| o.auth.as_ref()) {
+        Some(Auth::Basic { password: Some(p), .. }) if want_basic => Some(p.clone()),
+        Some(Auth::Bearer { token: Some(t), .. }) if !want_basic => Some(t.clone()),
+        _ => None,
+    };
+    let (slot, basic) = match &mut new.auth {
+        Some(Auth::Basic { password: Some(p), .. }) if *p == marker => (p, true),
+        Some(Auth::Bearer { token: Some(t), .. }) if *t == marker => (t, false),
+        _ => return Ok(()),
+    };
+    *slot = old_secret(basic).ok_or_else(|| {
+        SyncError::Config(format!("remote {}: the secret is redacted and no stored value exists; give it", new.name))
+    })?;
+    Ok(())
+}
+
 pub async fn apply(ctx: &Context, file: &ApplyFile, dry_run: bool) -> Result<ApplyReport> {
     file.validate().map_err(SyncError::Config)?;
     let mut report = ApplyReport::default();
@@ -73,6 +93,7 @@ pub async fn apply(ctx: &Context, file: &ApplyFile, dry_run: bool) -> Result<App
     let mut remotes_to_store = Vec::new();
     for r in &file.remotes {
         let mut spec = r.clone();
+        keep_redacted(&mut spec, existing.get(&r.name))?;
         let has_inline = matches!(
             spec.auth,
             Some(Auth::Basic { password: Some(_), .. }) | Some(Auth::Bearer { token: Some(_), .. })
