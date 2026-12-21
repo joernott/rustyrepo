@@ -4,7 +4,8 @@ Rustyrepo mirrors, filters, re-signs and serves **RPM** and **APT**
 repositories. It replaces `reposync`, `rsync` scripts and `createrepo_c` with
 one tool that has a CLI, a REST API and a web UI.
 
-> Status: early development. See [docs/concept.md](docs/concept.md) and
+> Status: early development (RPM, APT, daemon and packages work; login and
+> web UI follow). See [docs/concept.md](docs/concept.md) and
 > [docs/implementation-plan.md](docs/implementation-plan.md).
 
 ## Features (planned for 1.0)
@@ -125,6 +126,64 @@ Suites: stable
 Components: main
 Signed-By: /etc/apt/keyrings/rustyrepo.asc
 ```
+
+## Daemon
+
+`rustyrepo serve` (the systemd unit `rustyrepo.service`) runs the scheduler,
+the job queue and two listeners:
+
+- **content** (`[content] listen`, default `0.0.0.0:8080`): the published
+  repositories with Range, ETag and conditional requests and an optional
+  directory listing. A publication can be limited to client networks and to
+  content users (HTTP basic auth):
+
+  ```toml
+  publications = [{ path = "vendor/el9", follow = "latest",
+                    access = { allow = ["10.0.0.0/8"], users = ["build"] } }]
+  ```
+  `rustyrepo content-user set build` sets the password.
+- **admin** (`[admin] listen`, default `127.0.0.1:8081`): the REST API under
+  `/api/v1` (OpenAPI document at `/api/v1/openapi.json`), job logs as
+  server-sent events, `/metrics` (Prometheus), `/healthz` and `/readyz`.
+  Until LDAP/OIDC login arrives, the API accepts service-account tokens only:
+
+  ```sh
+  rustyrepo token create ci                # prints the token once
+  export RUSTYREPO_SERVER=http://127.0.0.1:8081 RUSTYREPO_TOKEN=rr_...
+  rustyrepo status                         # now goes through the API
+  rustyrepo sync --no-wait vendor-el9      # prints the job id
+  rustyrepo job log --follow 42
+  ```
+
+Repositories with a `schedule = "0 3 * * *"` (cron syntax, local time) are
+synced by the scheduler; `[scheduler]` sets the missed-run policy, jitter and
+the maintenance window (garbage collection, log retention). Jobs run one per
+repository and at most `[sync] max_parallel_jobs` at once; a restart marks
+interrupted jobs as failed and leaves published snapshots untouched.
+
+## Packages
+
+Releases on GitHub provide a static binary (x86_64, aarch64), `.deb`
+(Debian 12/13, Ubuntu 22.04/24.04), `.rpm` (EL 8–10) and a multi-arch image
+`ghcr.io/OWNER/rustyrepo`. All artefacts are signed with Sigstore and carry
+build provenance (`gh attestation verify <file> --repo OWNER/rustyrepo`).
+
+The packages create the `rustyrepo` user, `/var/lib/rustyrepo`, the
+configuration in `/etc/rustyrepo/` and the master key (readable by root and
+the `rustyrepo` group only); start with `systemctl enable --now rustyrepo`.
+Purging the `.deb` removes `/etc/rustyrepo` including the master key but keeps
+`/var/lib/rustyrepo`.
+
+```sh
+docker run -d --name rustyrepo -p 8080:8080 -p 127.0.0.1:8081:8081 \
+    -v rustyrepo-data:/var/lib/rustyrepo ghcr.io/OWNER/rustyrepo
+docker exec rustyrepo rustyrepo token create admin
+```
+
+In the image the master key lives in the volume (`secrets/master.key`); back
+the volume up. Build everything locally with `packaging/build-packages.sh` and
+test install/upgrade/remove on all distributions with
+`packaging/test-packages.sh`.
 
 ## Licence
 

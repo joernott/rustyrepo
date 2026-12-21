@@ -1,0 +1,14 @@
+# Container configuration. Everything persistent lives in the volume
+# /var/lib/rustyrepo (including the master key in secrets/; back it up).
+data_dir = "/var/lib/rustyrepo"
+master_key = "/var/lib/rustyrepo/secrets/master.key"
+
+[log]
+format = "json"
+
+[content]
+listen = "0.0.0.0:8080"
+directory_listing = true
+
+[admin]
+listen = "0.0.0.0:8081"

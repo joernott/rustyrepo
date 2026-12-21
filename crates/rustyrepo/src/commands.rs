@@ -135,7 +135,12 @@ pub async fn dispatch(ctx: &Context, cmd: Command, out: &Output, logs: &JobLogs)
         }
         Command::Token { command } => token(ctx, command, out).await?,
         Command::ContentUser { command } => content_user(ctx, command, out).await?,
-        Command::Init | Command::Config { .. } | Command::Version | Command::Createrepo(_) | Command::Serve => {
+        Command::Init
+        | Command::Config { .. }
+        | Command::Version
+        | Command::Createrepo(_)
+        | Command::Serve
+        | Command::Health => {
             unreachable!("handled earlier")
         }
     }

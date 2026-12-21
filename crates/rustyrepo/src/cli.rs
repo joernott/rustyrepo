@@ -125,6 +125,9 @@ pub enum Command {
         #[command(subcommand)]
         command: ContentUserCommand,
     },
+    /// Check that the daemon on this host is ready (GET /readyz on the admin
+    /// listener); for container health checks.
+    Health,
     /// Print version information.
     Version,
 }
@@ -357,14 +360,14 @@ pub fn load_config(path: &std::path::Path) -> Result<Config> {
 
 pub async fn run(cli: Cli) -> Result<ExitCode> {
     // Offline commands do not need a configuration file.
-    let config = if matches!(cli.command, Command::Createrepo(_) | Command::Version) {
+    let config = if matches!(cli.command, Command::Createrepo(_) | Command::Version | Command::Health) {
         load_config(&cli.config).unwrap_or_default()
     } else {
         load_config(&cli.config)?
     };
     let out = commands::Output { json: cli.json };
     if let Some(server) = &cli.server
-        && !matches!(cli.command, Command::Version | Command::Createrepo(_))
+        && !matches!(cli.command, Command::Version | Command::Createrepo(_) | Command::Health)
     {
         rr_core::logging::init(config.log.format, "warn", None);
         let api = crate::client::Api::new(server, cli.token.clone())?;
@@ -376,6 +379,33 @@ pub async fn run(cli: Cli) -> Result<ExitCode> {
     rr_core::logging::init(config.log.format, &config.log.level, uses_jobs.then_some(&job_logs));
     match cli.command {
         Command::Serve => crate::serve::serve(config, job_logs).await,
+        Command::Health => {
+            let mut addr = config.admin.listen;
+            if addr.ip().is_unspecified() {
+                addr.set_ip(if addr.is_ipv4() { [127, 0, 0, 1].into() } else { std::net::Ipv6Addr::LOCALHOST.into() });
+            }
+            let scheme = if config.admin.tls.is_some() { "https" } else { "http" };
+            rr_fetch::http::init_crypto();
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(5))
+                .danger_accept_invalid_certs(true)
+                .build()?;
+            let r = client.get(format!("{scheme}://{addr}/readyz")).send().await;
+            match r {
+                Ok(r) if r.status().is_success() => {
+                    println!("ready");
+                    Ok(ExitCode::SUCCESS)
+                }
+                Ok(r) => {
+                    eprintln!("not ready: HTTP {}", r.status());
+                    Ok(ExitCode::FAILURE)
+                }
+                Err(e) => {
+                    eprintln!("not ready: {e}");
+                    Ok(ExitCode::FAILURE)
+                }
+            }
+        }
         Command::Version => {
             println!("rustyrepo {}", env!("CARGO_PKG_VERSION"));
             Ok(ExitCode::SUCCESS)

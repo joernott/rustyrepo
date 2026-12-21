@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+description = "Mirror, filter, sign and serve RPM and APT repositories"
 
 [dependencies]
 anyhow = "1.0.105"
@@ -38,3 +39,57 @@ rr-testkit = { path = "../rr-testkit" }
 serde_json = "1.0.157"
 tempfile = "3.27.0"
 tokio = { version = "1.55.0", features = ["full"] }
+
+# Packages are built from the static musl binary:
+#   cargo build --profile dist --target x86_64-unknown-linux-musl -p rustyrepo
+#   cargo deb -p rustyrepo --profile dist --target x86_64-unknown-linux-musl --no-build
+#   cargo generate-rpm -p crates/rustyrepo --profile dist --target x86_64-unknown-linux-musl
+# (see packaging/build-packages.sh)
+[package.metadata.deb]
+name = "rustyrepo"
+maintainer = "Rustyrepo maintainers <rustyrepo@example.invalid>"
+copyright = "Rustyrepo contributors"
+license-file = ["../../LICENSE", "0"]
+extended-description = """\
+Rustyrepo mirrors, filters, re-signs and serves RPM and APT repositories. \
+It replaces reposync, rsync scripts and createrepo_c with one daemon that \
+has a CLI, a REST API and a scheduler."""
+section = "net"
+priority = "optional"
+depends = "ca-certificates, adduser"
+recommends = "rsync, openssh-client"
+conf-files = ["/etc/rustyrepo/rustyrepo.toml"]
+maintainer-scripts = "../../packaging/deb/"
+assets = [
+    ["target/release/rustyrepo", "usr/bin/", "755"],
+    ["../../packaging/rustyrepo.toml", "etc/rustyrepo/rustyrepo.toml", "640"],
+    ["../../packaging/systemd/rustyrepo.service", "usr/lib/systemd/system/rustyrepo.service", "644"],
+    ["../../README.md", "usr/share/doc/rustyrepo/README.md", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "rustyrepo"
+summary = "Mirror, filter, sign and serve RPM and APT repositories"
+license = "BSD-3-Clause"
+url = "https://github.com/OWNER/rustyrepo"
+pre_install_script = "../../packaging/rpm/pre.sh"
+post_install_script = "../../packaging/rpm/post.sh"
+pre_uninstall_script = "../../packaging/rpm/preun.sh"
+post_uninstall_script = "../../packaging/rpm/postun.sh"
+# Static binary: no shared-library requirements.
+auto-req = "no"
+assets = [
+    { source = "target/release/rustyrepo", dest = "/usr/bin/rustyrepo", mode = "755" },
+    { source = "../../packaging/rustyrepo.toml", dest = "/etc/rustyrepo/rustyrepo.toml", mode = "640", config = "noreplace" },
+    { source = "../../packaging/systemd/rustyrepo.service", dest = "/usr/lib/systemd/system/rustyrepo.service", mode = "644" },
+    { source = "../../README.md", dest = "/usr/share/doc/rustyrepo/README.md", mode = "644", doc = true },
+    { source = "../../LICENSE", dest = "/usr/share/licenses/rustyrepo/LICENSE", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+ca-certificates = "*"
+shadow-utils = "*"
+
+[package.metadata.generate-rpm.recommends]
+rsync = "*"
+openssh-clients = "*"

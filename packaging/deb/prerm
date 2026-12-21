@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+if [ "$1" = "remove" ] && [ -d /run/systemd/system ]; then
+    systemctl stop rustyrepo.service >/dev/null 2>&1 || true
+    systemctl disable rustyrepo.service >/dev/null 2>&1 || true
+fi
+#DEBHELPER#
+exit 0

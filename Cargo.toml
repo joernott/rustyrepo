@@ -20,3 +20,8 @@ todo = "warn"
 lto = "thin"
 codegen-units = 4
 strip = "debuginfo"
+
+# Release artefacts (packages, container image): fully stripped.
+[profile.dist]
+inherits = "release"
+strip = "symbols"

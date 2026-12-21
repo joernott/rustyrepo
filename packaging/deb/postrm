@@ -1,0 +1,16 @@
+#!/bin/sh
+set -e
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+if [ "$1" = "purge" ]; then
+    # The master key goes with the configuration. Mirrored data can be large
+    # and expensive to fetch again, so it is kept.
+    rm -f /etc/rustyrepo/master.key
+    rmdir /etc/rustyrepo 2>/dev/null || true
+    if [ -d /var/lib/rustyrepo ]; then
+        echo "rustyrepo: /var/lib/rustyrepo was kept; remove it manually if it is no longer needed."
+    fi
+fi
+#DEBHELPER#
+exit 0

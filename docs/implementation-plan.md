@@ -210,6 +210,16 @@ Crates are created in the phase that first needs them, not all up front.
 
 **Exit criteria**: a scheduled sync runs unattended for one week on the dev VM, installed from our own `.rpm`/`.deb`, with several repos including the vendor repo. The container image runs the same setup. Restarting during a sync corrupts nothing.
 
+**Status: done, except the one-week observation.** Results and deviations:
+- New crate `rr-jobs`: job queue in the database (one job per repository, `max_parallel_jobs`, gc/verify run alone), cancellation by dropping the job future (rsync children are killed), restart recovery that leaves jobs of running CLI processes alone, own cron parser (5 fields, DST-aware, tested), scheduler with `missed_runs = run-once|skip`, stable per-repo jitter and a maintenance window (gc + log retention).
+- New crate `rr-web` (axum): content listener (Range, ETag/If-None-Match/If-Modified-Since, HEAD, directory listing, per-publication CIDR allow list and content users with Argon2 passwords), admin listener with 34 API routes, OpenAPI 3.1 document checked against the route table in a test, SSE job logs, Prometheus metrics, `/healthz`, `/readyz`, optional TLS (rustls). API access with service-account tokens (`rustyrepo token`, stored as SHA-256).
+- `rustyrepo serve` with `sd_notify` (`Type=notify`), graceful shutdown (60 s for running jobs). The CLI talks to the API with `--server`/`RUSTYREPO_SERVER` (+ `RUSTYREPO_TOKEN`); `job log --follow` streams. `rustyrepo health` for container health checks. Promotion and repository deletion moved into `rr-sync` so CLI and API share them.
+- Bug found by the parallel queue: two repositories downloading the same upstream file at once wrote to the same partial file in the pool. Partial files are now locked (`flock`) and a second writer uses its own temp file.
+- Packaging: static musl binary (`[profile.dist]`, 24 MB), `.deb` (cargo-deb) and `.rpm` (cargo-generate-rpm) with system user, directories, master key `0640 root:rustyrepo`, config marked as conffile, hardened systemd unit (`systemd-analyze security`: 1.2 OK), container image on `debian:trixie-slim` (uid 10001, rsync + openssh-client, master key in the volume, health check). `packaging/test-packages.sh` installs, runs the daemon as `rustyrepo`, uses the API, upgrades (config, key and database kept), removes and purges on Debian 12/13, Ubuntu 22.04/24.04 and AlmaLinux 8/9/10, and starts the image twice on one volume — all pass.
+- GitHub: `ci.yml` gains the apt compat tests and the package tests; `release.yml` (tag `vX.Y.Z`) builds x86_64 and aarch64 on native runners, signs every artefact with Sigstore (cosign bundles), adds build provenance attestations, pushes a signed multi-arch image with SBOM to ghcr.io and creates the GitHub release. Not run yet: there is no GitHub remote.
+- E2E test (`crates/rustyrepo/tests/daemon.rs`): daemon process with scheduler catch-up, remote CLI, `kill -9` during a sync (restart: job marked interrupted, `verify` clean), SIGTERM shutdown.
+- Pending: the one-week unattended run (vendor repo not reachable from the dev VM; it runs with Debian and AlmaLinux mirrors instead, see below).
+
 ## Phase 5 – Authentication and authorisation (D3)
 
 **Tasks**
