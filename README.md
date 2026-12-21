@@ -240,8 +240,8 @@ user and the source address with a doubling delay. Behind a reverse proxy set
 
 Releases on GitHub provide a static binary (x86_64, aarch64), `.deb`
 (Debian 12/13, Ubuntu 22.04/24.04), `.rpm` (EL 8–10) and a multi-arch image
-`ghcr.io/OWNER/rustyrepo`. All artefacts are signed with Sigstore and carry
-build provenance (`gh attestation verify <file> --repo OWNER/rustyrepo`).
+`ghcr.io/joernott/rustyrepo`. All artefacts are signed with Sigstore and carry
+build provenance (`gh attestation verify <file> --repo joernott/rustyrepo`).
 
 The packages create the `rustyrepo` user, `/var/lib/rustyrepo`, the
 configuration in `/etc/rustyrepo/` and the master key (readable by root and
@@ -251,7 +251,7 @@ Purging the `.deb` removes `/etc/rustyrepo` including the master key but keeps
 
 ```sh
 docker run -d --name rustyrepo -p 8080:8080 -p 127.0.0.1:8081:8081 \
-    -v rustyrepo-data:/var/lib/rustyrepo ghcr.io/OWNER/rustyrepo
+    -v rustyrepo-data:/var/lib/rustyrepo ghcr.io/joernott/rustyrepo
 docker exec -i rustyrepo rustyrepo root reset-password    # or RUSTYREPO_ROOT_PASSWORD_FILE
 docker exec rustyrepo rustyrepo token create ci --role operator
 ```

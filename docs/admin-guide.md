@@ -59,7 +59,7 @@ Each release provides, for x86_64 and aarch64:
 | Static binary (musl) | `rustyrepo-<version>-x86_64-unknown-linux-musl`, `rustyrepo-<version>-aarch64-unknown-linux-musl` |
 | Debian/Ubuntu package | `rustyrepo_<version>-1_amd64.deb`, `..._arm64.deb` (Debian 12/13, Ubuntu 22.04/24.04) |
 | RPM package | `rustyrepo-<version>-1.x86_64.rpm`, `...aarch64.rpm` (EL 8 to 10) |
-| Container image | `ghcr.io/OWNER/rustyrepo:<version>` and `:<major>.<minor>` (linux/amd64, linux/arm64) |
+| Container image | `ghcr.io/joernott/rustyrepo:<version>` and `:<major>.<minor>` (linux/amd64, linux/arm64) |
 | Checksums | `SHA256SUMS` |
 
 The `.deb` and `.rpm` packages contain the same static binary, so they do not
@@ -74,9 +74,9 @@ provenance attestation:
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS
-gh attestation verify rustyrepo_0.1.0-1_amd64.deb --repo OWNER/rustyrepo
-cosign verify ghcr.io/OWNER/rustyrepo:0.1.0 \
-    --certificate-identity-regexp 'https://github.com/OWNER/rustyrepo/' \
+gh attestation verify rustyrepo_0.1.0-1_amd64.deb --repo joernott/rustyrepo
+cosign verify ghcr.io/joernott/rustyrepo:0.1.0 \
+    --certificate-identity-regexp 'https://github.com/joernott/rustyrepo/' \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
@@ -154,7 +154,7 @@ docker run -d --name rustyrepo \
     -p 8080:8080 -p 127.0.0.1:8081:8081 \
     -v rustyrepo-data:/var/lib/rustyrepo \
     -e TZ=Europe/Berlin \
-    ghcr.io/OWNER/rustyrepo:1.0
+    ghcr.io/joernott/rustyrepo:1.0
 docker exec -i rustyrepo rustyrepo root reset-password
 docker exec rustyrepo rustyrepo key generate repo --uid "Example Repo Signing <repo@example.com>"
 docker cp repos.toml rustyrepo:/var/lib/rustyrepo/repos.toml

@@ -1,6 +1,6 @@
 [Unit]
 Description=Rustyrepo repository mirror and server
-Documentation=https://github.com/OWNER/rustyrepo
+Documentation=https://github.com/joernott/rustyrepo
 After=network-online.target
 Wants=network-online.target
 

@@ -4,9 +4,9 @@ name: Release
 # and aarch64, a multi-arch image on ghcr.io, and a GitHub release. Every
 # artefact is signed with Sigstore (keyless, GitHub OIDC) and carries a build
 # provenance attestation:
-#   gh attestation verify rustyrepo_0.2.0-1_amd64.deb --repo OWNER/rustyrepo
-#   cosign verify ghcr.io/OWNER/rustyrepo:0.2.0 \
-#     --certificate-identity-regexp 'https://github.com/OWNER/rustyrepo/' \
+#   gh attestation verify rustyrepo_0.2.0-1_amd64.deb --repo joernott/rustyrepo
+#   cosign verify ghcr.io/joernott/rustyrepo:0.2.0 \
+#     --certificate-identity-regexp 'https://github.com/joernott/rustyrepo/' \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
 on:

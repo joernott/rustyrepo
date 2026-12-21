@@ -4,7 +4,7 @@
 #   <TARGETPLATFORM>/rustyrepo next to this file (e.g. linux/amd64/rustyrepo).
 #
 #   docker run -d -p 8080:8080 -p 127.0.0.1:8081:8081 \
-#       -v rustyrepo-data:/var/lib/rustyrepo ghcr.io/OWNER/rustyrepo
+#       -v rustyrepo-data:/var/lib/rustyrepo ghcr.io/joernott/rustyrepo
 #
 # The admin listener (8081) has the API; do not publish it to untrusted
 # networks.
@@ -34,4 +34,4 @@ CMD ["serve"]
 LABEL org.opencontainers.image.title="rustyrepo" \
       org.opencontainers.image.description="Mirror, filter, sign and serve RPM and APT repositories" \
       org.opencontainers.image.licenses="BSD-3-Clause" \
-      org.opencontainers.image.source="https://github.com/OWNER/rustyrepo"
+      org.opencontainers.image.source="https://github.com/joernott/rustyrepo"
