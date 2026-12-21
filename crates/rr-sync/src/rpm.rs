@@ -10,7 +10,7 @@ use rr_db::{RepositoryRow, SnapshotEntry};
 use rr_fetch::{FileReq, Transport};
 use rr_pgp::Keyring;
 use rr_rpm::RepoMd;
-use rr_rpm::compress::{Compression, decoder};
+use rr_rpm::compress::{Compression, limited_decoder, output_limit};
 use rr_rpm::primary::PrimaryPackage;
 use rr_store::{BlobInfo, BlobStore, Expect};
 use tracing::{info, warn};
@@ -84,9 +84,10 @@ pub async fn read_primary(
     let info = files.get(&p.location).ok_or_else(|| SyncError::Other("primary not fetched".into()))?;
     let path = ctx.store.local_path(&info.sha256).ok_or_else(|| SyncError::Other("no local pool".into()))?;
     let comp = Compression::from_path(p.location.as_str());
+    let limit = output_limit(info.size, p.open_size);
     let pkgs = tokio::task::spawn_blocking(move || -> Result<Vec<PrimaryPackage>> {
         let f = std::fs::File::open(&path).map_err(|e| SyncError::Other(format!("{}: {e}", path.display())))?;
-        let r = decoder(f, comp).map_err(|e| SyncError::Upstream(format!("primary: {e}")))?;
+        let r = limited_decoder(f, comp, limit).map_err(|e| SyncError::Upstream(format!("primary: {e}")))?;
         Ok(rr_rpm::primary::parse_all(r)?)
     })
     .await

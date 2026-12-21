@@ -10,7 +10,7 @@ use rr_core::model::{OnInaccessible, RemoteSpec, RepositorySpec, Threshold};
 use rr_core::{Checksum, ChecksumAlgo, RelPath};
 use rr_db::RepositoryRow;
 use rr_fetch::{FileReq, Transport};
-use rr_rpm::compress::{Compression, Encoder, HashWriter, decoder};
+use rr_rpm::compress::{Compression, Encoder, HashWriter, limited_decoder, output_limit};
 use rr_rpm::primary::PrimaryPackage;
 use rr_rpm::prune::Nevra;
 use rr_rpm::repomd::{RepoMd, RepoMdData};
@@ -58,9 +58,10 @@ where
     };
     let tmp_dir = ctx.paths.tmp.clone();
     let data_type = src.data_type.clone();
+    let limit = output_limit(blob.size, src.open_size);
     let (tmp, open_checksum, open_size) = tokio::task::spawn_blocking(move || -> Result<_> {
         let io = |e: std::io::Error| SyncError::Other(format!("rewriting {data_type}: {e}"));
-        let reader = decoder(std::fs::File::open(&input).map_err(io)?, comp).map_err(io)?;
+        let reader = limited_decoder(std::fs::File::open(&input).map_err(io)?, comp, limit).map_err(io)?;
         let tmp = tempfile::NamedTempFile::new_in(&tmp_dir).map_err(io)?;
         let file = std::io::BufWriter::with_capacity(256 * 1024, tmp.reopen().map_err(io)?);
         let enc = Encoder::new(file, comp).map_err(io)?;

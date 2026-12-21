@@ -14,7 +14,7 @@ use rr_deb::packages::{BinaryEntry, SourceEntry};
 use rr_deb::release::{FileSums, Release, release_date};
 use rr_fetch::{FileReq, Transport};
 use rr_pgp::Keyring;
-use rr_rpm::compress::{Compression, compress, decoder};
+use rr_rpm::compress::{Compression, compress, limited_decoder, output_limit};
 use rr_store::{BlobInfo, BlobStore, Expect};
 use tracing::{info, warn};
 
@@ -273,10 +273,11 @@ async fn read_paragraphs<T: Send + 'static>(
     f: impl FnMut(Paragraph) -> rr_deb::Result<Option<T>> + Send + 'static,
 ) -> Result<Vec<T>> {
     let path = ctx.store.local_path(&blob.sha256).ok_or_else(|| SyncError::Other("no local pool".into()))?;
+    let limit = output_limit(blob.size, None);
     tokio::task::spawn_blocking(move || -> Result<Vec<T>> {
         let mut f = f;
         let file = std::fs::File::open(&path).map_err(|e| SyncError::Other(format!("{}: {e}", path.display())))?;
-        let r = decoder(file, comp).map_err(|e| SyncError::Upstream(e.to_string()))?;
+        let r = limited_decoder(file, comp, limit).map_err(|e| SyncError::Upstream(e.to_string()))?;
         let mut out = Vec::new();
         deb822::parse(r, |p| {
             if let Some(t) = f(p)? {

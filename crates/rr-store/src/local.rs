@@ -129,11 +129,15 @@ struct LocalSink {
     path: PathBuf,
     file: fs::File,
     hasher: MultiHasher,
+    limit: u64,
 }
 
 #[async_trait]
 impl BlobSink for LocalSink {
     async fn write(&mut self, buf: &[u8]) -> Result<()> {
+        if self.hasher.size().saturating_add(buf.len() as u64) > self.limit {
+            return Err(StoreError::TooLarge { limit: self.limit });
+        }
         self.file.write_all(buf).await.map_err(StoreError::io(&self.path))?;
         self.hasher.update(buf);
         Ok(())
@@ -200,12 +204,19 @@ impl BlobStore for LocalStore {
                 (path, file)
             }
         };
-        Ok(Box::new(LocalSink { store: self.clone(), path, file, hasher }))
+        Ok(Box::new(LocalSink { store: self.clone(), path, file, hasher, limit: expect.limit() }))
     }
 
     async fn ingest_file(&self, path: &Path, expect: &Expect, mode: IngestMode) -> Result<BlobInfo> {
         let mut hasher = MultiHasher::new(expect.algos());
         let mut f = fs::File::open(path).await.map_err(StoreError::io(path))?;
+        let len = f.metadata().await.map_err(StoreError::io(path))?.len();
+        if len > expect.limit() {
+            return Err(match expect.size {
+                Some(expected) => StoreError::SizeMismatch { expected, actual: len },
+                None => StoreError::TooLarge { limit: expect.limit() },
+            });
+        }
         let mut buf = vec![0u8; 256 * 1024];
         loop {
             let n = f.read(&mut buf).await.map_err(StoreError::io(path))?;

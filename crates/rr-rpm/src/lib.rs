@@ -30,8 +30,13 @@ pub enum RpmError {
 }
 
 impl From<quick_xml::Error> for RpmError {
+    /// quick-xml's message names only the kind of error; the cause
+    /// (position, I/O error) is in its source.
     fn from(e: quick_xml::Error) -> Self {
-        Self::Xml(e.to_string())
+        match std::error::Error::source(&e) {
+            Some(cause) => Self::Xml(format!("{e}: {cause}")),
+            None => Self::Xml(e.to_string()),
+        }
     }
 }
 

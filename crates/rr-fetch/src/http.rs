@@ -105,12 +105,22 @@ impl HttpTransport {
         Ok(t)
     }
 
+    /// Mirror lists and metalinks: at most 1 MiB.
     async fn get_text(&self, url: &str) -> Result<String, String> {
+        const MAX: usize = 1 << 20;
         let r = self.auth(self.client.get(url)).send().await.map_err(|e| e.to_string())?;
         if !r.status().is_success() {
             return Err(format!("HTTP {}", r.status()));
         }
-        r.text().await.map_err(|e| e.to_string())
+        let mut out = Vec::new();
+        let mut stream = r.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            out.extend_from_slice(&chunk.map_err(|e| e.to_string())?);
+            if out.len() > MAX {
+                return Err(format!("larger than {MAX} bytes"));
+            }
+        }
+        String::from_utf8(out).map_err(|_| "not UTF-8".to_string())
     }
 
     fn auth(&self, rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
@@ -198,7 +208,12 @@ impl HttpTransport {
                     }
                     if let Err(e) = writer.write(&bytes).await {
                         writer.abort().await;
-                        return Attempt::Fatal(FetchError::Store(e));
+                        // More data than announced: like a checksum mismatch.
+                        return if e.is_verification() {
+                            Attempt::Verification(e)
+                        } else {
+                            Attempt::Fatal(FetchError::Store(e))
+                        };
                     }
                     progress.add_bytes(bytes.len() as u64);
                 }

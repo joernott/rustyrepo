@@ -26,6 +26,8 @@ pub enum StoreError {
     Io { path: PathBuf, source: std::io::Error },
     #[error("size mismatch: expected {expected} bytes, got {actual}")]
     SizeMismatch { expected: u64, actual: u64 },
+    #[error("larger than {limit} bytes")]
+    TooLarge { limit: u64 },
     #[error("checksum mismatch: expected {expected}, got {actual}")]
     ChecksumMismatch { expected: Checksum, actual: Checksum },
     #[error("blob {0} not found")]
@@ -46,9 +48,12 @@ impl StoreError {
 
     /// True for verification failures (as opposed to local I/O problems).
     pub fn is_verification(&self) -> bool {
-        matches!(self, Self::SizeMismatch { .. } | Self::ChecksumMismatch { .. })
+        matches!(self, Self::SizeMismatch { .. } | Self::ChecksumMismatch { .. } | Self::TooLarge { .. })
     }
 }
+
+pub const MAX_UNVERIFIED: u64 = 64 << 20;
+pub const MAX_UNSIZED_CHECKSUMMED: u64 = 64 << 30;
 
 /// What a blob is expected to look like. Verified on commit.
 #[derive(Debug, Clone, Default)]
@@ -73,6 +78,17 @@ impl Expect {
     pub fn with_also(mut self, algos: &[ChecksumAlgo]) -> Self {
         self.also.extend_from_slice(algos);
         self
+    }
+    /// Most bytes a writer accepts: the expected size; without one 64 GiB
+    /// for files with a checksum (installer images) and 64 MiB for files
+    /// without (top-level metadata such as `repomd.xml` or `InRelease`), so
+    /// that a hostile upstream cannot fill the disk.
+    pub fn limit(&self) -> u64 {
+        match (self.size, &self.checksum) {
+            (Some(s), _) => s,
+            (None, Some(_)) => MAX_UNSIZED_CHECKSUMMED,
+            (None, None) => MAX_UNVERIFIED,
+        }
     }
     fn algos(&self) -> Vec<ChecksumAlgo> {
         self.checksum.iter().map(|c| c.algo).chain(self.also.iter().copied()).collect()
