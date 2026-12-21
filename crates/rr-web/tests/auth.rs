@@ -70,7 +70,7 @@ remotes = ["up"]
     let runner = JobRunner::new(ctx.clone(), logs);
     let state = AppState::new(runner.clone()).await.unwrap();
     let stop = CancellationToken::new();
-    let a = Listener::bind("admin", &ctx.config.admin).await.unwrap();
+    let a = Listener::bind("admin", &ctx.config().admin).await.unwrap();
     let admin = format!("http://{}", a.local_addr());
     tokio::spawn(a.serve(rr_web::admin_router(state.clone()), stop.clone()));
     Daemon { _dir: dir, admin, state, stop }
@@ -210,9 +210,11 @@ async fn root_session_csrf_logout_and_lockout() {
     let cookie = set_cookie(&r, "rr_session").unwrap();
     let set = r.headers()[header::SET_COOKIE].to_str().unwrap().to_string();
     assert!(set.contains("HttpOnly") && set.contains("SameSite=Lax") && set.contains("Secure"), "{set}");
-    // Short break-glass session (default 15 min).
+    // Root sessions follow `session_lifetime` (12 h) unless
+    // `auth.root.session_lifetime` shortens them.
     let v: Value = r.json().await.unwrap();
-    assert!(v["expires_at"].as_i64().unwrap() - rr_core::time::now() <= 900);
+    let left = v["expires_at"].as_i64().unwrap() - rr_core::time::now();
+    assert!(left > 11 * 3600 && left <= 12 * 3600, "{left}");
     let csrf = v["csrf"].as_str().unwrap().to_string();
 
     let me: Value = d

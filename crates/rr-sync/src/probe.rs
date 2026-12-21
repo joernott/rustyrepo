@@ -25,7 +25,7 @@ pub async fn probe_remote(ctx: &Context, name: &str) -> Result<ProbeReport> {
     let started = Instant::now();
     let (_, spec) = ctx.remote_spec(name).await?;
     let transport =
-        rr_fetch::build_transport(&spec, &ctx.config.sync, &ctx.paths.staging, ctx.master_key.as_ref()).await?;
+        rr_fetch::build_transport(&spec, &ctx.config().sync, &ctx.paths.staging, ctx.master_key.as_ref()).await?;
     let mut details = Vec::new();
     let signature = match spec.format {
         Format::Rpm => {

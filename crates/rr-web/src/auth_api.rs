@@ -70,7 +70,7 @@ fn duration(s: Option<&str>, default: Duration, max: Duration) -> Result<Duratio
 }
 
 fn cookie_header(s: &AppState, name: &str, value: &str, path: &str, max_age: u64) -> HeaderValue {
-    let secure = if s.auth.cfg.secure_cookies { "; Secure" } else { "" };
+    let secure = if s.auth().cfg.secure_cookies { "; Secure" } else { "" };
     HeaderValue::from_str(&format!("{name}={value}; Path={path}; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}"))
         .expect("cookie characters")
 }
@@ -126,7 +126,7 @@ async fn personal_token(
     if name.is_empty() || name.len() > 64 || name.chars().any(char::is_control) {
         return Err(ApiError::bad("invalid token name"));
     }
-    let max = s.auth.cfg.max_token_lifetime();
+    let max = s.auth().cfg.max_token_lifetime();
     let life = duration(expires_in, default.min(max), max)?;
     let expires_at = rr_core::time::now() + life.as_secs() as i64;
     let db = &s.runner.context().db;
@@ -165,9 +165,9 @@ async fn revoke_user(s: &AppState, name: &str) {
 /// Login methods offered to this client (root only from its networks).
 async fn providers(State(s): State<AppState>, Extension(ip): Extension<ClientIp>) -> Json<Value> {
     Json(json!({
-        "root": s.auth.root_allowed(ip.0),
-        "ldap": s.auth.ldap.is_some(),
-        "oidc": s.auth.oidc.as_ref().map(|o| json!({"display_name": o.display_name(), "login": "/api/v1/auth/oidc/login"})),
+        "root": s.auth().root_allowed(ip.0),
+        "ldap": s.auth().ldap.is_some(),
+        "oidc": s.auth().oidc.as_ref().map(|o| json!({"display_name": o.display_name(), "login": "/api/v1/auth/oidc/login"})),
     }))
 }
 
@@ -196,7 +196,7 @@ async fn login(
     let username = body.username.trim().to_string();
     let keys = [format!("user:{}", username.to_lowercase()), format!("ip:{}", ip.0)];
     let keys: [&str; 2] = [&keys[0], &keys[1]];
-    if let Err(wait) = s.auth.limiter.check(&keys) {
+    if let Err(wait) = s.auth().limiter.check(&keys) {
         auth_audit(&s, &username, "auth.login.locked", ip, json!({})).await;
         let secs = wait.as_secs() + 1;
         return Ok((
@@ -211,15 +211,15 @@ async fn login(
         return root_login(&s, ip, &headers, &keys, body).await;
     }
 
-    let Some(ldap) = &s.auth.ldap else {
-        s.auth.limiter.failed(&keys);
+    let Some(ldap) = &s.auth().ldap else {
+        s.auth().limiter.failed(&keys);
         auth_audit(&s, &username, "auth.login.failed", ip, json!({"method": "password", "reason": "no LDAP"})).await;
         return Err(invalid_login());
     };
     let user = match ldap.authenticate(&username, &body.password).await {
         Ok(Some(u)) => u,
         Ok(None) => {
-            s.auth.limiter.failed(&keys);
+            s.auth().limiter.failed(&keys);
             auth_audit(&s, &username, "auth.login.failed", ip, json!({"method": "ldap"})).await;
             return Err(invalid_login());
         }
@@ -232,7 +232,7 @@ async fn login(
             return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, format!("directory error: {e}")));
         }
     };
-    s.auth.limiter.succeeded(&keys);
+    s.auth().limiter.succeeded(&keys);
     let name = format!("ldap:{}", user.username);
     let Some(role) = user.role else {
         auth_audit(&s, &name, "auth.login.denied", ip, json!({"method": "ldap", "reason": "no role"})).await;
@@ -241,11 +241,11 @@ async fn login(
     };
     if let Some(t) = &body.token {
         let v =
-            personal_token(&s, &name, role, &t.name, t.expires_in.as_deref(), s.auth.cfg.session_lifetime()).await?;
+            personal_token(&s, &name, role, &t.name, t.expires_in.as_deref(), s.auth().cfg.session_lifetime()).await?;
         auth_audit(&s, &name, "auth.login", ip, json!({"method": "ldap", "role": role, "token": t.name})).await;
         return Ok(Json(v).into_response());
     }
-    let (h, v) = start_session(&s, &name, role, s.auth.cfg.session_lifetime(), ip, &headers, None).await?;
+    let (h, v) = start_session(&s, &name, role, s.auth().cfg.session_lifetime(), ip, &headers, None).await?;
     auth_audit(&s, &name, "auth.login", ip, json!({"method": "ldap", "role": role})).await;
     Ok((h, Json(v)).into_response())
 }
@@ -264,7 +264,7 @@ async fn root_login(
     let verified =
         tokio::task::spawn_blocking(move || rr_auth::verify_password(&hash, &password)).await.unwrap_or(false)
             && stored.is_some();
-    let allowed = s.auth.root_allowed(ip.0);
+    let allowed = s.auth().root_allowed(ip.0);
     let (ok, reason) = match (verified, allowed, body.token.is_some()) {
         (_, false, _) => (false, "address not allowed"),
         (false, _, _) => (false, if stored.is_none() { "no root password set" } else { "wrong password" }),
@@ -275,11 +275,11 @@ async fn root_login(
     warn!(ip = %ip.0, success = ok, reason, "break-glass root login attempt");
     let details = json!({"method": "root", "success": ok, "reason": reason});
     auth_audit(s, "root", if ok { "root.login" } else { "root.login.failed" }, ip, details.clone()).await;
-    if let Some(url) = &s.auth.cfg.root.webhook {
+    if let Some(url) = &s.auth().cfg.root.webhook {
         rr_auth::notify_webhook(
             url,
             json!({"event": "root_login", "success": ok, "reason": reason, "ip": ip.0.to_string(),
-                   "at": rr_core::time::now(), "host": s.runner.context().config.admin.listen.to_string()}),
+                   "at": rr_core::time::now(), "host": s.runner.context().config().admin.listen.to_string()}),
         );
     }
     if !ok {
@@ -288,9 +288,9 @@ async fn root_login(
         // source address: otherwise anyone who reaches the admin listener
         // could keep the break-glass account locked.
         if !allowed {
-            s.auth.limiter.failed(&keys[1..]);
+            s.auth().limiter.failed(&keys[1..]);
         } else if !verified {
-            s.auth.limiter.failed(keys);
+            s.auth().limiter.failed(keys);
         }
         return Err(match reason {
             "address not allowed" => ApiError(StatusCode::FORBIDDEN, "root is not allowed from this address".into()),
@@ -298,8 +298,8 @@ async fn root_login(
             _ => invalid_login(),
         });
     }
-    s.auth.limiter.succeeded(keys);
-    let (h, v) = start_session(s, "root", Role::Admin, s.auth.cfg.root_session_lifetime(), ip, headers, None).await?;
+    s.auth().limiter.succeeded(keys);
+    let (h, v) = start_session(s, "root", Role::Admin, s.auth().cfg.root_session_lifetime(), ip, headers, None).await?;
     Ok((h, Json(v)).into_response())
 }
 
@@ -312,7 +312,7 @@ async fn logout(State(s): State<AppState>, p: P, Extension(ip): Extension<Client
     auth_audit(&s, &p.name, "auth.logout", ip, json!({})).await;
     let mut logout_url = None;
     if p.kind == PrincipalKind::Oidc
-        && let (Some(oidc), Some(base)) = (&s.auth.oidc, &s.auth.cfg.public_url)
+        && let (Some(oidc), Some(base)) = (&s.auth().oidc, &s.auth().cfg.public_url)
     {
         logout_url = oidc.logout_url(row.and_then(|r| r.id_token).as_deref(), &format!("{base}/")).await;
     }
@@ -334,8 +334,8 @@ async fn me(p: P) -> ApiResult {
     })))
 }
 
-fn oidc(s: &AppState) -> Result<&rr_auth::oidc::Oidc, ApiError> {
-    s.auth.oidc.as_ref().ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "OIDC login is not configured".into()))
+fn oidc(s: &AppState) -> Result<std::sync::Arc<rr_auth::oidc::Oidc>, ApiError> {
+    s.auth().oidc.clone().ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "OIDC login is not configured".into()))
 }
 
 fn oidc_error(e: OidcError) -> ApiError {
@@ -369,8 +369,8 @@ struct OidcLoginQuery {
 
 async fn oidc_login(State(s): State<AppState>, Query(q): Query<OidcLoginQuery>) -> Result<Response, ApiError> {
     let req = oidc(&s)?.authorize().await.map_err(oidc_error)?;
-    s.auth.purge_pending();
-    s.auth.pending.lock().unwrap().insert(
+    s.auth().purge_pending();
+    s.auth().pending.lock().unwrap().insert(
         req.state.clone(),
         PendingLogin {
             nonce: req.nonce,
@@ -432,7 +432,7 @@ async fn oidc_callback_inner(
     };
     let bound = crate::auth::cookie(headers, OIDC_COOKIE)
         .is_some_and(|c| rr_auth::constant_time_eq(c.as_bytes(), state.as_bytes()));
-    let pending = s.auth.pending.lock().unwrap().remove(&state);
+    let pending = s.auth().pending.lock().unwrap().remove(&state);
     let Some(pending) = pending.filter(|p| bound && p.created.elapsed() < Duration::from_secs(600)) else {
         return Err(ApiError(StatusCode::BAD_REQUEST, "unknown or expired login; start again".into()));
     };
@@ -445,7 +445,7 @@ async fn oidc_callback_inner(
     };
     let (name, role) = oidc_role(&s, &user, ip).await?;
     let (mut h, _) =
-        start_session(&s, &name, role, s.auth.cfg.session_lifetime(), ip, headers, Some(user.id_token)).await?;
+        start_session(&s, &name, role, s.auth().cfg.session_lifetime(), ip, headers, Some(user.id_token)).await?;
     auth_audit(&s, &name, "auth.login", ip, json!({"method": "oidc", "role": role})).await;
     h.append(header::SET_COOKIE, cookie_header(&s, OIDC_COOKIE, "", "/api/v1/auth/oidc", 0));
     h.insert(header::LOCATION, HeaderValue::from_str(&pending.return_to).expect("checked path"));
@@ -480,8 +480,8 @@ struct DeviceStart {
 async fn device_start(State(s): State<AppState>, body: Option<Json<DeviceStart>>) -> ApiResult {
     let d = oidc(&s)?.device_start().await.map_err(oidc_error)?;
     let handle = rr_auth::random_hex(16);
-    s.auth.purge_pending();
-    s.auth.devices.lock().unwrap().insert(
+    s.auth().purge_pending();
+    s.auth().devices.lock().unwrap().insert(
         handle.clone(),
         PendingDevice {
             device_code: d.device_code,
@@ -509,7 +509,8 @@ async fn device_poll(
 ) -> Result<Response, ApiError> {
     let oidc = oidc(&s)?;
     let (code, verifier, token_name) = {
-        let devices = s.auth.devices.lock().unwrap();
+        let auth = s.auth();
+        let devices = auth.devices.lock().unwrap();
         let d = devices
             .get(&b.handle)
             .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "unknown or expired device login".into()))?;
@@ -520,9 +521,9 @@ async fn device_poll(
         DevicePoll::SlowDown => return Ok((StatusCode::ACCEPTED, Json(json!({"status": "slow_down"}))).into_response()),
         DevicePoll::Done(u) => u,
     };
-    s.auth.devices.lock().unwrap().remove(&b.handle);
+    s.auth().devices.lock().unwrap().remove(&b.handle);
     let (name, role) = oidc_role(&s, &user, ip).await?;
-    let v = personal_token(&s, &name, role, &token_name, None, s.auth.cfg.session_lifetime()).await?;
+    let v = personal_token(&s, &name, role, &token_name, None, s.auth().cfg.session_lifetime()).await?;
     auth_audit(&s, &name, "auth.login", ip, json!({"method": "oidc-device", "role": role, "token": token_name})).await;
     Ok(Json(v).into_response())
 }

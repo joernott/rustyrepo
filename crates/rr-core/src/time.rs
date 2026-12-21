@@ -23,7 +23,7 @@ pub fn parse_duration(s: &str) -> Option<std::time::Duration> {
     let n: u64 = num.parse().ok()?;
     let secs = match unit {
         "s" => n,
-        "m" => n * 60,
+        "m" | "min" => n * 60,
         "h" => n * 3600,
         "d" => n * 86_400,
         "w" => n * 604_800,

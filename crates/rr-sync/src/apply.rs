@@ -1,4 +1,5 @@
-//! `rustyrepo apply -f repos.toml`: declarative configuration.
+//! `rustyrepo apply` and the declarations in the configuration files:
+//! signing keys, remotes and repositories.
 
 use std::collections::HashMap;
 
@@ -81,6 +82,16 @@ pub async fn apply(ctx: &Context, file: &ApplyFile, dry_run: bool) -> Result<App
     file.validate().map_err(SyncError::Config)?;
     let mut report = ApplyReport::default();
 
+    // Signing keys first: repositories refer to them.
+    let mut new_keys = std::collections::HashSet::new();
+    for k in &file.signing_keys {
+        let created = crate::keys::ensure(ctx, k, dry_run).await?;
+        report.push("signing-key", &k.name, if created { Action::Create } else { Action::Unchanged });
+        if created {
+            new_keys.insert(k.name.as_str());
+        }
+    }
+
     // Remotes
     let existing: HashMap<String, RemoteSpec> = ctx
         .db
@@ -132,6 +143,7 @@ pub async fn apply(ctx: &Context, file: &ApplyFile, dry_run: bool) -> Result<App
         }
         let format = format.expect("validated: type or remotes");
         if let Some(k) = &r.signing_key
+            && !new_keys.contains(k.as_str())
             && ctx.db.signing_key(k).await.is_err()
         {
             return Err(SyncError::Config(format!(

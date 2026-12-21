@@ -178,7 +178,7 @@ async fn basic_auth_upstream() {
     // A redacted secret without a stored one is refused.
     let mut other = exported.remotes[0].clone();
     other.name = "other".into();
-    let f = rr_core::model::ApplyFile { remotes: vec![other], repositories: vec![] };
+    let f = rr_core::model::ApplyFile { remotes: vec![other], ..Default::default() };
     let e = rr_sync::apply::apply(&env.ctx, &f, false).await.unwrap_err().to_string();
     assert!(e.contains("redacted"), "{e}");
 }

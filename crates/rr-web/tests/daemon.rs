@@ -39,7 +39,12 @@ async fn start() -> Daemon {
     MasterKey::load_or_create(&config.master_key).unwrap();
     let ctx = Arc::new(rr_sync::Context::open(config).await.unwrap());
     let logs = JobLogs::new(&ctx.paths.job_logs);
-    rr_core::logging::init(rr_core::config::LogFormat::Text, "info", Some(&logs));
+    let _ = rr_core::logging::init(
+        rr_core::config::LogFormat::Text,
+        "info",
+        &rr_core::logging::LogTarget::Stderr,
+        Some(&logs),
+    );
     let toml = format!(
         r#"
 [[remote]]
@@ -87,8 +92,8 @@ publications = [{{ path = "local", follow = "latest" }}]
     let runner = JobRunner::new(ctx.clone(), logs);
     let state = AppState::new(runner.clone()).await.unwrap();
     let stop = CancellationToken::new();
-    let c = Listener::bind("content", &ctx.config.content).await.unwrap();
-    let a = Listener::bind("admin", &ctx.config.admin).await.unwrap();
+    let c = Listener::bind("content", &ctx.config().content).await.unwrap();
+    let a = Listener::bind("admin", &ctx.config().admin).await.unwrap();
     let (content, admin) = (format!("http://{}", c.local_addr()), format!("http://{}", a.local_addr()));
     tokio::spawn(c.serve(rr_web::content_router(state.clone()), stop.clone()));
     tokio::spawn(a.serve(rr_web::admin_router(state.clone()), stop.clone()));
@@ -291,8 +296,32 @@ async fn api_and_content() {
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
-    let exported = d.api(M::GET, "/api/v1/export").send().await.unwrap().text().await.unwrap();
+    let exported = d.api(M::GET, "/api/v1/export?format=toml").send().await.unwrap().text().await.unwrap();
     assert!(exported.contains("name = \"el9\"") && !exported.contains("name = \"x\""));
+    // YAML is the default, and what `apply` takes back unchanged.
+    let r = d.api(M::GET, "/api/v1/export").send().await.unwrap();
+    assert_eq!(r.headers()["content-type"], "application/yaml");
+    let exported = r.text().await.unwrap();
+    assert!(exported.contains("repositories:\n  el9:") && exported.contains("remotes:"), "{exported}");
+    let r = d
+        .api(M::POST, "/api/v1/apply?dry_run=true")
+        .header("content-type", "application/yaml")
+        .body(exported)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let rep: Value = r.json().await.unwrap();
+    assert!(rep["changes"].as_array().unwrap().iter().all(|c| c["action"] == "unchanged"), "{rep}");
+    // Key files are paths on the server: not through the API.
+    let r = d
+        .api(M::POST, "/api/v1/apply")
+        .header("content-type", "application/yaml")
+        .body("signing_keys:\n  k:\n    secret_key_file: /etc/shadow\n")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
 
     // Keys, audit, gc, metrics, OpenAPI.
     let keys: Value = d.api(M::GET, "/api/v1/keys").send().await.unwrap().json().await.unwrap();
@@ -300,6 +329,27 @@ async fn api_and_content() {
     assert!(keys[0].get("secret_key").is_none());
     let pk = d.api(M::GET, "/api/v1/keys/ours").send().await.unwrap().text().await.unwrap();
     assert!(pk.starts_with("-----BEGIN PGP PUBLIC KEY BLOCK-----"));
+    // Importing an existing, passphrase-protected key.
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/keys");
+    let secret = std::fs::read_to_string(fixture.join("subkey-protected.sec.asc")).unwrap();
+    let import = |name: &'static str, pass: Option<&'static str>| {
+        let mut body = json!({"name": name, "secret_key": secret});
+        if let Some(p) = pass {
+            body["passphrase"] = json!(p);
+        }
+        d.api(M::POST, "/api/v1/keys/import").json(&body).send()
+    };
+    let r = import("theirs", None).await.unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert!(r.text().await.unwrap().contains("passphrase"));
+    assert_eq!(import("theirs", Some("wrong")).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    let r = import("theirs", Some("fixture-passphrase")).await.unwrap();
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let k: Value = r.json().await.unwrap();
+    assert_eq!(k["fingerprint"].as_str().unwrap().to_uppercase(), "A594F6943F7D154D0F27FAB6AB77302D93D7F683");
+    assert!(k.get("secret_key").is_none());
+    assert_eq!(import("theirs", Some("fixture-passphrase")).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    assert_eq!(d.api(M::DELETE, "/api/v1/keys/theirs").send().await.unwrap().status(), StatusCode::NO_CONTENT);
     let audit: Value = d.api(M::GET, "/api/v1/audit").send().await.unwrap().json().await.unwrap();
     assert!(audit.as_array().unwrap().iter().any(|a| a["action"] == "publish" && a["actor"] == "token:ci"));
     let r = d.api(M::POST, "/api/v1/maintenance/gc").send().await.unwrap();

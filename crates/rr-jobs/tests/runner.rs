@@ -33,7 +33,12 @@ async fn setup_with(url: &str, tweak: impl FnOnce(&mut Config)) -> (tempfile::Te
     }
     rr_sync::apply::apply(&ctx, &ApplyFile::parse(&toml).unwrap(), false).await.unwrap();
     let logs = JobLogs::new(&ctx.paths.job_logs);
-    rr_core::logging::init(rr_core::config::LogFormat::Text, "info", Some(&logs));
+    let _ = rr_core::logging::init(
+        rr_core::config::LogFormat::Text,
+        "info",
+        &rr_core::logging::LogTarget::Stderr,
+        Some(&logs),
+    );
     (dir, JobRunner::new(Arc::new(ctx), logs))
 }
 

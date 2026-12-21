@@ -43,7 +43,7 @@ pub async fn sync_repository(ctx: &Context, name: &str, opts: &SyncOptions) -> R
             let mut srcs = Vec::new();
             for (row, remote) in &specs {
                 let transport =
-                    rr_fetch::build_transport(remote, &ctx.config.sync, &ctx.paths.staging, ctx.master_key.as_ref())
+                    rr_fetch::build_transport(remote, &ctx.config().sync, &ctx.paths.staging, ctx.master_key.as_ref())
                         .await?;
                 srcs.push(crate::rpm_prune::RemoteSource { id: row.id, spec: remote, transport });
             }
@@ -51,7 +51,7 @@ pub async fn sync_repository(ctx: &Context, name: &str, opts: &SyncOptions) -> R
         }
         let (remote_row, remote) = ctx.remote_spec(&spec.remotes[0]).await?;
         let transport =
-            rr_fetch::build_transport(&remote, &ctx.config.sync, &ctx.paths.staging, ctx.master_key.as_ref()).await?;
+            rr_fetch::build_transport(&remote, &ctx.config().sync, &ctx.paths.staging, ctx.master_key.as_ref()).await?;
         let src = crate::rpm_prune::RemoteSource { id: remote_row.id, spec: &remote, transport };
         match (format, spec.strategy) {
             (Format::Rpm, Strategy::Mirror) => {
