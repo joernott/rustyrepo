@@ -8,8 +8,8 @@ rust-version.workspace = true
 
 [dependencies]
 jiff = "1.1.1"
-rr-core = { version = "1.0.0", path = "../rr-core" }
-rr-rpm = { version = "1.0.0", path = "../rr-rpm" }
+rr-core = { version = "0.1.0", path = "../rr-core" }
+rr-rpm = { version = "0.1.0", path = "../rr-rpm" }
 serde = { version = "1.0.230", features = ["derive"] }
 tar = "0.4"
 thiserror = "2.0.21"

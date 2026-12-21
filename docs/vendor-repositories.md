@@ -240,7 +240,11 @@ The skip list avoids asking for refused packages at every sync:
 
 Access is checked only for packages that are not yet in the pool. A package
 already downloaded earlier (matched by checksum) is reused without a request,
-so it stays in the repository if the vendor later refuses it.
+so it stays in the repository if the vendor later refuses it. This is
+intended: withdrawn access affects only newer versions, and packages already
+licensed and downloaded stay. To enforce the end of a licence, remove the
+packages yourself (an `exclude` filter, then `rustyrepo gc` once no snapshot
+refers to them) and uninstall the software on the servers where needed.
 
 ```sh
 rustyrepo remote skips vendor-x     # path, reason (e.g. HTTP 403), first seen, last checked
