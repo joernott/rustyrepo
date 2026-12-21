@@ -326,6 +326,36 @@ Requirements that came up before the first release.
 
 ---
 
+## Phase 9 – Colour schemes
+
+Done: three colour schemes ("Fancy" with rusty metal plates, "Boring
+bright", "Boring dark"), the font Alte DIN 1451 Mittelschrift, the notice
+bar at the bottom of the window.
+
+## Phase 10 – Feedback from the first UI review
+
+Done:
+
+- Strategy `hosted` for repositories of uploaded packages; the repository
+  form restricts strategies and fields to what fits earlier choices;
+  architectures are chosen from a list or typed; the example publication
+  path follows the type.
+- Changes made in the web UI or through the API are written to
+  `zz-rustyrepo-managed.yaml` in the configuration directory, which is read
+  last and replaces whole definitions; deletions of objects declared in
+  other files are refused.
+- Hosted APT and RPM repositories keep all uploaded versions installable
+  (tested with apt against the Compose setup).
+- Documentation inside the UI (Markdown viewer, "Documentation" menu, "?"
+  links to chapters; a unit test checks that every linked chapter exists).
+- Logos of operating systems next to repository and remote names; the
+  optional `os` field of a repository.
+- Breadcrumbs as part of the headline; footer with source link and credits;
+  cards bolted instead of welded.
+- `packaging/compose`: Docker Compose project with Traefik (UI and
+  repositories on 443/80, Traefik dashboard on 10443); the content listener
+  honours `auth.trusted_proxies`.
+
 ## Cross-cutting testing strategy
 
 | Level | What | Where |

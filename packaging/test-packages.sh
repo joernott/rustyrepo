@@ -132,7 +132,7 @@ if $ENGINE run -d --name $C -v $C:/var/lib/rustyrepo "$IMAGE" >/dev/null \
     && $ENGINE exec $C rustyrepo reload | grep -q "configuration reloaded" \
     && $ENGINE logs $C 2>/dev/null | grep -q '"message":"configuration reloaded"' \
     && $ENGINE exec $C sh -c 'printf "repositories:\n  own:\n    type: deb\n    strategy: hosted\n" >/tmp/own.yaml \
-        && RUSTYREPO_TOKEN=$(rustyrepo token create pkgadmin --role admin) rustyrepo --server http://127.0.0.1:8081 apply -f /tmp/own.yaml >/dev/null \
+        && RUSTYREPO_TOKEN=$(rustyrepo token create pkgadmin --role admin 2>/dev/null) rustyrepo --server http://127.0.0.1:8081 apply -f /tmp/own.yaml >/dev/null \
         && grep -q own /var/lib/rustyrepo/config/zz-rustyrepo-managed.yaml && rustyrepo reload >/dev/null' \
     && [ "$($ENGINE exec $C stat -c %a /var/lib/rustyrepo/secrets/master.key)" = 600 ]; then
     echo ok
