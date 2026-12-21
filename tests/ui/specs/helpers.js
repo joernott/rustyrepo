@@ -35,10 +35,19 @@ export async function finishedJob(page) {
   return badge.textContent();
 }
 
-/** Clicks the link in the toast that announces a started job. */
-export async function openStartedJob(page) {
-  const toast = page.locator('.toasts .msg').filter({ hasText: /job #\d+ started/ }).last();
-  await toast.getByRole('link').click();
+/**
+ * Clicks `button`, which starts a job, then the link in the toast that
+ * announces it; returns the job's final state. Toasts of earlier jobs may
+ * still be visible, so it waits for a job number newer than theirs.
+ */
+export async function startAndOpenJob(page, button) {
+  const toasts = page.locator('.toasts .msg').filter({ hasText: /job #\d+ started/ });
+  const newest = async () => Math.max(0, ...(await toasts.allTextContents()).map((t) => Number(/job #(\d+)/.exec(t)[1])));
+  const before = await newest();
+  await button.click();
+  await expect.poll(newest, { timeout: 15_000 }).toBeGreaterThan(before);
+  const id = await newest();
+  await toasts.filter({ hasText: `job #${id} started` }).getByRole('link').click();
   return finishedJob(page);
 }
 

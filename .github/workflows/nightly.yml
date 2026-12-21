@@ -1,0 +1,56 @@
+name: Nightly
+
+# Long-running checks: real clients in containers, fuzzing and the memory
+# budget against large real upstreams.
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  clients:
+    # dnf (AlmaLinux 8/9/10, Fedora), zypper (openSUSE Leap) and apt (Debian
+    # 12/13, Ubuntu 24.04) install from repositories published by rustyrepo.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: ENGINE=docker tests/compat/clients.sh
+
+  memory:
+    # Metadata of EPEL 9, AlmaLinux 9 AppStream, Debian main and Ubuntu
+    # universe, pruned to one package each, within 384 MiB peak.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y time debian-archive-keyring
+      - run: cargo build --release --locked -p rustyrepo
+      - run: tests/perf/memory-budget.sh 384
+
+  fuzz:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      - name: Five minutes per target
+        run: fuzz/run.sh 300
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts/

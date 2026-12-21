@@ -61,26 +61,25 @@ pub fn filter_by_pkgid<R: BufRead, W: Write>(r: R, w: W, keep: &HashSet<String>)
 /// Collections without packages and advisories without collections are
 /// dropped. Returns the number of advisories kept.
 pub fn filter_updateinfo<R: BufRead, W: Write>(r: R, w: W, present: &HashSet<Nevra>) -> Result<(u64, W)> {
-    rewrite_records(
-        r,
-        w,
-        |_| {},
-        |update| {
-            let mut any = false;
-            for pkglist in update.elems_mut().filter(|e| e.name() == "pkglist") {
-                pkglist.retain_elems(|coll| {
-                    if coll.name() != "collection" {
-                        return true;
-                    }
-                    coll.retain_elems(|p| p.name() != "package" || present.contains(&nevra_of(p)));
-                    let has = coll.elems().any(|p| p.name() == "package");
-                    any |= has;
-                    has
-                });
+    rewrite_records(r, w, |_| {}, |update| Ok(keep_update(update, present)))
+}
+
+/// Drops the packages of an `<update>` that are not present (and empty
+/// collections); false if none is left.
+pub fn keep_update(update: &mut Elem, present: &HashSet<Nevra>) -> bool {
+    let mut any = false;
+    for pkglist in update.elems_mut().filter(|e| e.name() == "pkglist") {
+        pkglist.retain_elems(|coll| {
+            if coll.name() != "collection" {
+                return true;
             }
-            Ok(any)
-        },
-    )
+            coll.retain_elems(|p| p.name() != "package" || present.contains(&nevra_of(p)));
+            let has = coll.elems().any(|p| p.name() == "package");
+            any |= has;
+            has
+        });
+    }
+    any
 }
 
 fn nevra_of(p: &Elem) -> Nevra {

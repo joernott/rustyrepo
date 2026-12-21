@@ -1,0 +1,68 @@
+[package]
+name = "rustyrepo-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "BSD-3-Clause"
+description = "Fuzz targets for the parsers of upstream and client input (cargo +nightly fuzz run <target>)"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Not part of the main workspace: needs nightly and libFuzzer.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rr-auth = { path = "../crates/rr-auth" }
+rr-core = { path = "../crates/rr-core" }
+rr-deb = { path = "../crates/rr-deb" }
+rr-fetch = { path = "../crates/rr-fetch" }
+rr-jobs = { path = "../crates/rr-jobs" }
+rr-rpm = { path = "../crates/rr-rpm" }
+serde_json = "1"
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "rpm_metadata"
+path = "fuzz_targets/rpm_metadata.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rpm_header"
+path = "fuzz_targets/rpm_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deb_metadata"
+path = "fuzz_targets/deb_metadata.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deb_package"
+path = "fuzz_targets/deb_package.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "text_formats"
+path = "fuzz_targets/text_formats.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jwt"
+path = "fuzz_targets/jwt.rs"
+test = false
+doc = false
+bench = false

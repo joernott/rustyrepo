@@ -34,8 +34,8 @@ impl std::str::FromStr for Format {
     }
 }
 
-/// A secret given inline or as a file. Inline values are sealed with the
-/// master key before they are stored.
+/// A secret given inline (files are given with `password_file`/`token_file`).
+/// It is sealed with the master key before it is stored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Secret {
@@ -511,11 +511,7 @@ impl RepositorySpec {
                     return Err(format!("repository {n}: strategy prune needs signing_key"));
                 }
             }
-            Strategy::Rebuild => {
-                if self.remotes.len() > 1 {
-                    return Err(format!("repository {n}: strategy rebuild supports at most one remote for now"));
-                }
-            }
+            Strategy::Rebuild => {}
         }
         if self.resign && self.strategy != Strategy::Mirror {
             return Err(format!("repository {n}: resign only applies to strategy mirror"));

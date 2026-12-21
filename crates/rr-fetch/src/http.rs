@@ -21,15 +21,12 @@ use crate::{
 
 static CRYPTO: Once = Once::new();
 
-/// Installs the ring crypto provider for rustls (once per process).
-///
-/// ring builds without cmake for all musl targets. rustls marks it deprecated
-/// because it lacks post-quantum key exchange; switching to aws-lc-rs is
-/// tracked in the implementation plan (phase 7).
-#[allow(deprecated)]
+/// Installs the aws-lc-rs crypto provider for rustls (once per process). It
+/// offers post-quantum hybrid key exchange (X25519MLKEM768) first and builds
+/// for the musl targets without cmake.
 pub fn init_crypto() {
     CRYPTO.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     });
 }
 
@@ -105,12 +102,22 @@ impl HttpTransport {
         Ok(t)
     }
 
+    /// Mirror lists and metalinks: at most 1 MiB.
     async fn get_text(&self, url: &str) -> Result<String, String> {
+        const MAX: usize = 1 << 20;
         let r = self.auth(self.client.get(url)).send().await.map_err(|e| e.to_string())?;
         if !r.status().is_success() {
             return Err(format!("HTTP {}", r.status()));
         }
-        r.text().await.map_err(|e| e.to_string())
+        let mut out = Vec::new();
+        let mut stream = r.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            out.extend_from_slice(&chunk.map_err(|e| e.to_string())?);
+            if out.len() > MAX {
+                return Err(format!("larger than {MAX} bytes"));
+            }
+        }
+        String::from_utf8(out).map_err(|_| "not UTF-8".to_string())
     }
 
     fn auth(&self, rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
@@ -198,7 +205,12 @@ impl HttpTransport {
                     }
                     if let Err(e) = writer.write(&bytes).await {
                         writer.abort().await;
-                        return Attempt::Fatal(FetchError::Store(e));
+                        // More data than announced: like a checksum mismatch.
+                        return if e.is_verification() {
+                            Attempt::Verification(e)
+                        } else {
+                            Attempt::Fatal(FetchError::Store(e))
+                        };
                     }
                     progress.add_bytes(bytes.len() as u64);
                 }

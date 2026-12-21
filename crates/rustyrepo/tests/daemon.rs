@@ -230,6 +230,22 @@ fn daemon_end_to_end() {
     assert!(ok, "pool intact after kill -9: {out}{err}");
     let (ok, out, err) = env.remote(&token, &["sync", "el9", "--force"]);
     assert!(ok && out.contains("succeeded"), "{out}{err}");
+    let (ok, out, err) = env.remote(&token, &["closure", "el9", "--newest"]);
+    assert!(ok && out.contains("0 with unresolved dependencies"), "{out}{err}");
+    let (ok, _, err) = env.remote(&token, &["closure", "el9", "--lookaside", "nope"]);
+    assert!(!ok && err.contains("nope"), "{err}");
+    let (ok, out, err) = env.remote(&token, &["usage"]);
+    assert!(ok && out.contains("el9") && out.contains("unreferenced"), "{out}{err}");
+    let (ok, out, err) = env.remote(&token, &["--json", "usage"]);
+    let u: Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}{err}"));
+    assert!(ok && u["pool"]["blobs"].as_u64().unwrap() >= u["referenced"]["blobs"].as_u64().unwrap(), "{u}");
+    assert!(u["repositories"][0]["bytes"].as_u64().unwrap() > 0, "{u}");
+    let (ok, out, err) = env.remote(&token, &["gc", "--dry-run"]);
+    assert!(ok && out.contains("succeeded: would remove"), "{out}{err}");
+    let (ok, out, err) = env.remote(&token, &["verify"]);
+    assert!(ok && out.contains("0 corrupt, 0 missing"), "{out}{err}");
+    let (ok, _, err) = env.remote(&token, &["gc", "--grace", "0s"]);
+    assert!(!ok && err.contains("--grace"), "{err}");
     let r =
         rt.block_on(async { reqwest::get(format!("{}/el9/repodata/repomd.xml", env.content)).await.unwrap().status() });
     assert_eq!(r, 200);

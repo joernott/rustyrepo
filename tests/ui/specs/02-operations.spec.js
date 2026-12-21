@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { confirm, env, finishedJob, ldapLogin, openStartedJob, users } from './helpers.js';
+import { confirm, env, finishedJob, ldapLogin, startAndOpenJob, users } from './helpers.js';
 
 // The daily work of an admin, in order: keys, remotes, repositories, syncs,
 // snapshot differences, promotion, uploads, access and the audit log.
@@ -11,6 +11,9 @@ test('admin operations', async ({ page, request }) => {
     await page.getByRole('link', { name: 'Signing keys' }).click();
     await page.getByLabel('Name', { exact: true }).fill('repo');
     await page.getByLabel('User id').fill('UI Test <ui@example.invalid>');
+    // RSA 4096 is the default; Ed25519 is much faster to generate in a debug build.
+    await expect(page.getByLabel('Algorithm')).toHaveValue('rsa4096');
+    await page.getByLabel('Algorithm').selectOption('ed25519');
     await page.getByRole('button', { name: 'Generate' }).click();
     const row = page.getByRole('row').filter({ hasText: 'repo' });
     await expect(row).toBeVisible();
@@ -48,8 +51,7 @@ test('admin operations', async ({ page, request }) => {
   });
 
   await test.step('sync and follow the job log', async () => {
-    await page.getByRole('button', { name: 'Sync now' }).click();
-    expect(await openStartedJob(page)).toBe('succeeded');
+    expect(await startAndOpenJob(page, page.getByRole('button', { name: 'Sync now' }))).toBe('succeeded');
     await expect(page.locator('#job-log')).toContainText('published');
   });
 
@@ -59,8 +61,7 @@ test('admin operations', async ({ page, request }) => {
     await page.getByRole('button', { name: 'Save' }).click();
     await expect(page).toHaveURL(/#\/remotes\/fixtures$/);
     await page.goto('/ui/#/repositories/el9');
-    await page.getByRole('button', { name: 'Sync now' }).click();
-    expect(await openStartedJob(page)).toBe('succeeded');
+    expect(await startAndOpenJob(page, page.getByRole('button', { name: 'Sync now' }))).toBe('succeeded');
   });
 
   await test.step('compare the two snapshots', async () => {
@@ -70,6 +71,12 @@ test('admin operations', async ({ page, request }) => {
     const updated = page.getByRole('heading', { name: 'Updated' }).locator('xpath=following-sibling::*[1]');
     await expect(updated.getByRole('cell', { name: 'hello', exact: true })).toBeVisible();
     await expect(updated.getByRole('cell', { name: 'secret-tool', exact: true })).toBeVisible();
+  });
+
+  await test.step('check dependencies', async () => {
+    await page.goto('/ui/#/repositories/el9?tab=deps');
+    await page.getByRole('button', { name: 'Check dependencies' }).click();
+    await expect(page.getByText(/checked \d+ packages?, every dependency is satisfied/)).toBeVisible();
   });
 
   await test.step('promote the first snapshot to the pinned publication', async () => {
@@ -156,5 +163,17 @@ test('admin operations', async ({ page, request }) => {
       await expect(page.getByRole('row').filter({ has: page.getByRole('link', { name, exact: true }) }).first().getByText('succeeded')).toBeVisible();
     }
     await expect(page.getByText('Disk free')).toBeVisible();
+  });
+
+  await test.step('storage: usage, verification and a garbage collection dry run', async () => {
+    await page.getByRole('link', { name: 'Storage' }).click();
+    const el9 = page.getByRole('row').filter({ has: page.getByRole('link', { name: 'el9', exact: true }) });
+    await expect(el9.getByRole('cell').nth(1)).toHaveText(/^[1-9]\d*$/);
+    await expect(page.getByText('Unreferenced', { exact: true })).toBeVisible();
+    expect(await startAndOpenJob(page, page.getByRole('button', { name: 'Verify pool' }))).toBe('succeeded');
+    await expect(page.getByText('"missing": []')).toBeAttached();
+    await page.goto('/ui/#/storage');
+    expect(await startAndOpenJob(page, page.getByRole('button', { name: 'Dry run' }))).toBe('succeeded');
+    await expect(page.getByText('"trees_removed"')).toBeAttached();
   });
 });

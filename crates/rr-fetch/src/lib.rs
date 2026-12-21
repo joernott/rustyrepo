@@ -167,9 +167,13 @@ impl std::fmt::Debug for Credentials {
 impl Credentials {
     pub fn resolve(auth: Option<&Auth>, key: Option<&MasterKey>) -> Result<Self, FetchError> {
         let read = |p: &std::path::Path| {
-            std::fs::read_to_string(p)
+            let s = std::fs::read_to_string(p)
                 .map(|s| s.trim_end_matches(['\r', '\n']).to_string())
-                .map_err(|e| FetchError::Config(format!("cannot read {}: {e}", p.display())))
+                .map_err(|e| FetchError::Config(format!("cannot read {}: {e}", p.display())))?;
+            if key.is_some_and(|k| k.is_key_text(&s)) {
+                return Err(FetchError::Config(format!("{} is the master key, not a credential", p.display())));
+            }
+            Ok(s)
         };
         Ok(match auth {
             None => Self::None,
@@ -227,5 +231,30 @@ pub fn redact_url(u: &str) -> String {
             p.to_string()
         }
         Err(_) => u.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn master_key_is_no_credential() {
+        let d = tempfile::tempdir().unwrap();
+        let key_path = d.path().join("master.key");
+        let key = MasterKey::load_or_create(&key_path).unwrap();
+        let other = d.path().join("password");
+        std::fs::write(&other, "s3cret\n").unwrap();
+        let basic = |f: &std::path::Path| rr_core::model::Auth::Basic {
+            username: "u".into(),
+            password: None,
+            password_file: Some(f.to_path_buf()),
+        };
+        let ok = Credentials::resolve(Some(&basic(&other)), Some(&key)).unwrap();
+        assert!(matches!(ok, Credentials::Basic { ref password, .. } if password == "s3cret"));
+        let e = Credentials::resolve(Some(&basic(&key_path)), Some(&key)).err().unwrap();
+        assert!(e.to_string().contains("master key"), "{e}");
+        let bearer = rr_core::model::Auth::Bearer { token: None, token_file: Some(key_path) };
+        assert!(Credentials::resolve(Some(&bearer), Some(&key)).is_err());
     }
 }

@@ -113,12 +113,33 @@ pub async fn dispatch(ctx: &Context, cmd: Command, out: &Output, logs: &JobLogs)
         Command::Verify => {
             let r = rr_sync::maint::verify_pool(ctx).await?;
             out.print(&r, || {
-                println!("checked {} blobs ({}), {} corrupt", r.checked, human_bytes(r.bytes), r.corrupt.len());
+                println!(
+                    "checked {} blobs ({}), {} corrupt, {} missing",
+                    r.checked,
+                    human_bytes(r.bytes),
+                    r.corrupt.len(),
+                    r.missing.len()
+                );
                 for c in &r.corrupt {
                     println!("  corrupt: {c}");
                 }
+                for m in &r.missing {
+                    println!("  missing: {m}");
+                }
             });
-            if !r.corrupt.is_empty() {
+            if !r.corrupt.is_empty() || !r.missing.is_empty() {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        Command::Usage => {
+            let r = serde_json::to_value(rr_sync::maint::usage(ctx).await?)?;
+            out.print(&r, || print_usage(&r));
+        }
+        Command::Closure(a) => {
+            let r = rr_sync::closure::closure(ctx, &a.repo, a.snapshot, &a.lookaside, a.newest).await?;
+            let v = serde_json::to_value(&r)?;
+            out.print(&v, || print_closure(&v));
+            if !r.unresolved.is_empty() {
                 return Ok(ExitCode::FAILURE);
             }
         }
@@ -579,6 +600,63 @@ async fn snapshot(ctx: &Context, cmd: SnapshotCommand, out: &Output) -> Result<(
     Ok(())
 }
 
+/// Prints a closure report (from `rr_sync::closure` or the API).
+pub fn print_closure(r: &serde_json::Value) {
+    let un = r["unresolved"].as_array().cloned().unwrap_or_default();
+    let look: Vec<String> = r["lookaside"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|l| format!("{} (#{})", l["repository"].as_str().unwrap_or_default(), l["snapshot"]))
+        .collect();
+    println!(
+        "{} snapshot #{}{}: checked {} packages, {} with unresolved dependencies",
+        r["repository"].as_str().unwrap_or_default(),
+        r["snapshot"],
+        if look.is_empty() { String::new() } else { format!(" with {}", look.join(", ")) },
+        r["checked"],
+        un.len()
+    );
+    for u in &un {
+        println!("{}", u["package"].as_str().unwrap_or_default());
+        for m in u["missing"].as_array().into_iter().flatten() {
+            println!("  requires {}", m.as_str().unwrap_or_default());
+        }
+    }
+}
+
+/// Prints a usage report (from `rr_sync::maint::usage` or the API).
+pub fn print_usage(r: &serde_json::Value) {
+    let n = |v: &serde_json::Value| v.as_u64().unwrap_or_default();
+    let rows = r["repositories"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|x| {
+            vec![
+                x["name"].as_str().unwrap_or_default().to_string(),
+                n(&x["snapshots"]).to_string(),
+                n(&x["blobs"]).to_string(),
+                human_bytes(n(&x["bytes"])),
+                human_bytes(n(&x["exclusive_bytes"])),
+            ]
+        })
+        .collect();
+    table(&["REPOSITORY", "SNAPSHOTS", "FILES", "SIZE", "ONLY HERE"], rows);
+    println!();
+    let amount = |k: &str| format!("{} files, {}", n(&r[k]["blobs"]), human_bytes(n(&r[k]["bytes"])));
+    println!("pool          {}", amount("pool"));
+    println!("referenced    {}", amount("referenced"));
+    println!("unreferenced  {} (freed by gc after the grace period)", amount("unreferenced"));
+    if r["disk"].is_object() {
+        println!(
+            "file system   {} free of {}",
+            human_bytes(n(&r["disk"]["free_bytes"])),
+            human_bytes(n(&r["disk"]["total_bytes"]))
+        );
+    }
+}
+
 pub fn print_probe(r: &rr_sync::probe::ProbeReport) {
     println!("{}: connection works ({:.1}s)", r.remote, r.duration_secs);
     println!("upstream  {}", r.transport);
@@ -942,7 +1020,7 @@ async fn content_user(ctx: &Context, cmd: ContentUserCommand, out: &Output) -> R
             let pw = read_secret("Password", 8)?;
             let hash = tokio::task::spawn_blocking(move || rr_auth::hash_password(&pw)).await?;
             ctx.db.set_content_user(&name, &hash).await?;
-            ctx.db.audit("cli", "content_user.set", Some(&name), Some("cli"), &serde_json::json!({})).await?;
+            ctx.db.audit("cli", "content-user.set", Some(&name), Some("cli"), &serde_json::json!({})).await?;
             println!("content user {name} saved (the daemon picks it up within 30 s)");
         }
         ContentUserCommand::List => {
@@ -955,7 +1033,7 @@ async fn content_user(ctx: &Context, cmd: ContentUserCommand, out: &Output) -> R
         }
         ContentUserCommand::Delete { name } => {
             ctx.db.delete_content_user(&name).await?;
-            ctx.db.audit("cli", "content_user.delete", Some(&name), Some("cli"), &serde_json::json!({})).await?;
+            ctx.db.audit("cli", "content-user.delete", Some(&name), Some("cli"), &serde_json::json!({})).await?;
             println!("deleted content user {name}");
         }
     }

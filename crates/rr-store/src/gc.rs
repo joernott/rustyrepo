@@ -68,4 +68,21 @@ mod tests {
         assert!(!s.exists(&drop.sha256).await.unwrap());
         assert!(s.exists(&keep.sha256).await.unwrap());
     }
+
+    /// Hardlinked files (import --link, rsync staging) keep their old mtime;
+    /// they must still get the grace period.
+    #[tokio::test]
+    async fn hardlinked_old_files_are_young() {
+        let d = tempfile::tempdir().unwrap();
+        let s = LocalStore::new(&d.path().join("pool"), &d.path().join("tmp")).unwrap();
+        let old = d.path().join("old.rpm");
+        std::fs::write(&old, b"imported long ago").unwrap();
+        let f = std::fs::File::options().write(true).open(&old).unwrap();
+        f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_500_000_000)).unwrap();
+        drop(f);
+        let b = s.ingest_file(&old, &Expect::none(), crate::IngestMode::Hardlink).await.unwrap();
+        let r = collect(&s, &HashSet::new(), Duration::from_secs(3600), false).await.unwrap();
+        assert_eq!((r.blobs_removed, r.blobs_too_young), (0, 1));
+        assert!(s.exists(&b.sha256).await.unwrap());
+    }
 }

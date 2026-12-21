@@ -1,6 +1,7 @@
 //! APT repository formats: deb822 control files, `Release`, `Packages`,
 //! `Sources`, `.deb` archives and Debian version comparison.
 
+pub mod closure;
 pub mod deb822;
 pub mod debfile;
 pub mod packages;

@@ -73,8 +73,10 @@ fn older_than(path: &Path, grace: Duration) -> bool {
 
 /// Garbage collection: unused publication trees, unreferenced blobs, stale
 /// temp files, old jobs and their logs. Needs exclusive access.
+/// A dry run changes nothing and takes no lock, so its numbers may be
+/// slightly off while a sync is running.
 pub async fn gc(ctx: &Context, grace: Duration, dry_run: bool) -> Result<MaintenanceReport> {
-    let _lock = lock::data_exclusive(&ctx.paths.root)?;
+    let _lock = if dry_run { None } else { Some(lock::data_exclusive(&ctx.paths.root)?) };
     let mut report = MaintenanceReport::default();
 
     // Trees no publication points to (kept for `grace` for clients still reading them).
@@ -145,14 +147,25 @@ pub async fn gc(ctx: &Context, grace: Duration, dry_run: bool) -> Result<Mainten
 pub struct VerifyReport {
     pub checked: u64,
     pub bytes: u64,
+    /// Blobs whose content no longer matches their checksum.
     pub corrupt: Vec<String>,
+    /// Blobs a snapshot or upload refers to that are not in the pool.
+    pub missing: Vec<String>,
 }
 
-/// Re-hashes every blob in the pool.
+/// Re-hashes every blob in the pool and checks that every referenced blob
+/// exists.
 pub async fn verify_pool(ctx: &Context) -> Result<VerifyReport> {
     let blobs = ctx.store.list().await?;
+    let referenced = ctx.db.referenced_blobs().await?;
+    let present: HashSet<&str> = blobs.iter().map(|b| b.sha256.as_str()).collect();
+    let mut missing: Vec<String> = referenced.iter().filter(|s| !present.contains(s.as_str())).cloned().collect();
+    missing.sort();
+    for m in &missing {
+        warn!(blob = %m, "referenced blob is missing from the pool");
+    }
     let store = ctx.store.clone();
-    tokio::task::spawn_blocking(move || {
+    let mut report = tokio::task::spawn_blocking(move || {
         let mut r = VerifyReport::default();
         let mut buf = vec![0u8; 1 << 20];
         for b in blobs {
@@ -181,7 +194,68 @@ pub async fn verify_pool(ctx: &Context) -> Result<VerifyReport> {
         r
     })
     .await
-    .map_err(|e| SyncError::Other(e.to_string()))
+    .map_err(|e| SyncError::Other(e.to_string()))?;
+    report.missing = missing;
+    info!(checked = report.checked, corrupt = report.corrupt.len(), missing = report.missing.len(), "pool verified");
+    Ok(report)
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Amount {
+    pub blobs: u64,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct DiskSpace {
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct UsageReport {
+    pub repositories: Vec<rr_db::RepositoryUsage>,
+    /// Distinct blobs referenced by any snapshot or upload.
+    pub referenced: Amount,
+    /// Everything in the pool.
+    pub pool: Amount,
+    /// In the pool but referenced by nothing: what `gc` would free (after
+    /// the grace period).
+    pub unreferenced: Amount,
+    /// The file system holding the data directory.
+    pub disk: Option<DiskSpace>,
+}
+
+/// Size and free space of the file system holding `path`.
+pub fn disk_space(path: &Path) -> Option<DiskSpace> {
+    let st = rustix::fs::statvfs(path).ok()?;
+    Some(DiskSpace {
+        total_bytes: st.f_blocks.saturating_mul(st.f_frsize),
+        free_bytes: st.f_bavail.saturating_mul(st.f_frsize),
+    })
+}
+
+/// Disk usage per repository and of the pool. Lists the whole pool, so it
+/// takes a moment on large installations; it changes nothing.
+pub async fn usage(ctx: &Context) -> Result<UsageReport> {
+    let repositories = ctx.db.usage_by_repository().await?;
+    let (n, bytes) = ctx.db.referenced_totals().await?;
+    let referenced_set = ctx.db.referenced_blobs().await?;
+    let mut r = UsageReport {
+        repositories,
+        referenced: Amount { blobs: n as u64, bytes: bytes as u64 },
+        disk: disk_space(&ctx.paths.root),
+        ..Default::default()
+    };
+    for b in ctx.store.list().await? {
+        r.pool.blobs += 1;
+        r.pool.bytes += b.size;
+        if !referenced_set.contains(&b.sha256) {
+            r.unreferenced.blobs += 1;
+            r.unreferenced.bytes += b.size;
+        }
+    }
+    Ok(r)
 }
 
 #[derive(Debug, Default, Serialize)]

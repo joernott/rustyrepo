@@ -1,3 +1,4 @@
+use rr_store::BlobStore as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,9 +23,8 @@ struct Daemon {
     _upstream: TestServer,
 }
 
-#[allow(deprecated)] // ring provider, see rr_fetch::http::init_crypto
 fn client() -> reqwest::Client {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap()
 }
 
@@ -34,6 +34,7 @@ async fn start() -> Daemon {
     let mut config =
         Config { data_dir: dir.path().join("data"), master_key: dir.path().join("master.key"), ..Default::default() };
     config.content.listen = "127.0.0.1:0".parse().unwrap();
+    config.content.directory_listing = true;
     config.admin.listen = "127.0.0.1:0".parse().unwrap();
     MasterKey::load_or_create(&config.master_key).unwrap();
     let ctx = Arc::new(rr_sync::Context::open(config).await.unwrap());
@@ -197,10 +198,27 @@ async fn api_and_content() {
     }
     assert_eq!(c.post(&url).send().await.unwrap().status(), StatusCode::METHOD_NOT_ALLOWED);
 
+    // A link in public/ to anything outside the publications and trees
+    // (database, pool, staging) is not served.
+    let data = d._dir.path().join("data");
+    std::os::unix::fs::symlink(data.join("rustyrepo.db"), data.join("public/leak.db")).unwrap();
+    assert!(data.join("public/leak.db").exists());
+    assert_eq!(c.get(format!("{}/leak.db", d.content)).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+
     // Access rules.
     let p = format!("{}/private/el9/repodata/repomd.xml", d.content);
     assert_eq!(c.get(&p).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
     assert_eq!(c.get(&p).basic_auth("alice", Some("wrong")).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(c.get(&p).basic_auth("alice", Some("s3cret")).send().await.unwrap().status(), StatusCode::OK);
+    // Guessing is rate limited per address: the 10th failure locks it for 1 s.
+    for _ in 0..10 {
+        let st = c.get(&p).basic_auth("alice", Some("guess")).send().await.unwrap().status();
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+    }
+    let r = c.get(&p).basic_auth("alice", Some("s3cret")).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(r.headers().contains_key("retry-after"));
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     assert_eq!(c.get(&p).basic_auth("alice", Some("s3cret")).send().await.unwrap().status(), StatusCode::OK);
     assert_eq!(
         c.get(format!("{}/lan/el9/repodata/repomd.xml", d.content)).send().await.unwrap().status(),
@@ -388,6 +406,29 @@ async fn ui_and_operator_views() {
     assert!(st["disk"]["total_bytes"].as_u64().unwrap() > 0, "{st}");
     let kinds: Vec<&str> = st["warnings"].as_array().unwrap().iter().map(|w| w["kind"].as_str().unwrap()).collect();
     assert_eq!(kinds, ["job_failed"], "{st}");
+
+    // A damaged pool file: verification fails and the dashboard says so.
+    let store = d.state.runner.context().store.clone();
+    let blob = store.put_bytes(b"pool file", &rr_store::Expect::none()).await.unwrap();
+    let path = rr_store::BlobStore::local_path(store.as_ref(), &blob.sha256).unwrap();
+    let mut perm = std::fs::metadata(&path).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perm.set_readonly(false);
+    std::fs::set_permissions(&path, perm).unwrap();
+    std::fs::write(&path, b"damaged").unwrap();
+    let j = d.api(M::POST, "/api/v1/maintenance/verify").send().await.unwrap().json::<Value>().await.unwrap();
+    let j = d.wait_job(j["job"].as_i64().unwrap()).await;
+    assert_eq!(j["state"], "failed", "{j}");
+    assert_eq!(j["stats"]["corrupt"], json!([blob.sha256]), "{j}");
+    let st: Value = d.api(M::GET, "/api/v1/status").send().await.unwrap().json().await.unwrap();
+    let w = st["warnings"].as_array().unwrap().iter().find(|w| w["kind"] == "verify_failed").expect("verify warning");
+    assert!(w["message"].as_str().unwrap().contains("1 corrupt and 0 missing"), "{w}");
+    let u: Value = d.api(M::GET, "/api/v1/maintenance/usage").send().await.unwrap().json().await.unwrap();
+    assert_eq!(u["unreferenced"]["blobs"], 1, "{u}");
+    let j = d.api(M::POST, "/api/v1/maintenance/gc").json(&json!({"dry_run": true})).send().await.unwrap();
+    let j = d.wait_job(j.json::<Value>().await.unwrap()["job"].as_i64().unwrap()).await;
+    assert_eq!((j["state"].as_str(), j["params"]["dry_run"].as_bool()), (Some("succeeded"), Some(true)), "{j}");
+    assert!(store.exists(&blob.sha256).await.unwrap());
 
     // A redacted secret without a stored one is refused.
     let r = d

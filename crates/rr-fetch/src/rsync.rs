@@ -222,6 +222,37 @@ fn first_error_line(stderr: &str) -> String {
         .to_string()
 }
 
+/// Entry point for the fuzzer: parses rsync's error output.
+#[doc(hidden)]
+pub fn fuzz_stderr(stderr: &str, paths: &[RelPath]) -> usize {
+    let refs: Vec<&RelPath> = paths.iter().collect();
+    RsyncTransport::missing_from_stderr(stderr, &refs).len()
+        + usize::from(RsyncTransport::fatal_error(stderr).is_some())
+}
+
+impl RsyncTransport {
+    /// Whether rsync left a regular file at `local`. Links are refused, also
+    /// in parent directories: `--copy-links` never creates them, so one here
+    /// was planted, and following it could publish a file of this machine.
+    fn staged(&self, local: &Path) -> Result<bool, FetchError> {
+        let meta = match std::fs::symlink_metadata(local) {
+            Ok(m) => m,
+            Err(_) => return Ok(false),
+        };
+        let inside = match (std::fs::canonicalize(local), std::fs::canonicalize(&self.staging)) {
+            (Ok(f), Ok(root)) => f.starts_with(&root),
+            _ => false,
+        };
+        if meta.file_type().is_symlink() || !inside {
+            return Err(FetchError::Config(format!(
+                "{} in the rsync staging directory is a symbolic link or leads outside it; refusing to use it",
+                local.display()
+            )));
+        }
+        Ok(meta.is_file())
+    }
+}
+
 #[async_trait]
 impl Transport for RsyncTransport {
     fn describe(&self) -> String {
@@ -238,7 +269,7 @@ impl Transport for RsyncTransport {
                 return Err(e);
             }
             let local = req.path.under(&self.staging);
-            if local.is_file() {
+            if self.staged(&local)? {
                 return match store.ingest_file(&local, &req.expect, IngestMode::Hardlink).await {
                     Ok(info) => {
                         progress.add_bytes(info.size);
@@ -298,7 +329,14 @@ impl Transport for RsyncTransport {
             let mut retry = Vec::new();
             for r in remaining.drain(..) {
                 let local = r.path.under(&self.staging);
-                if local.is_file() {
+                let staged = match self.staged(&local) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        done.push((r, Err(e)));
+                        continue;
+                    }
+                };
+                if staged {
                     match store.ingest_file(&local, &r.expect, IngestMode::Hardlink).await {
                         Ok(info) => {
                             progress.add_bytes(info.size);
@@ -413,6 +451,27 @@ mod tests {
             RelPath::new(name).unwrap(),
             Expect::new(Some(data.len() as u64), Some(Checksum::of(ChecksumAlgo::Sha256, &data))),
         )
+    }
+
+    /// Links in staging (planted, rsync with --copy-links makes none) are
+    /// never followed.
+    #[test]
+    fn staged_files_must_be_regular_and_inside() {
+        let d = tempfile::tempdir().unwrap();
+        let spec: RemoteSpec = toml::from_str("name = \"r\"\ntype = \"rpm\"\nurl = \"rsync://x/m/\"\n").unwrap();
+        let staging = d.path().join("staging");
+        let t = RsyncTransport::new(&spec, opts(), Credentials::None, staging.clone()).unwrap();
+        std::fs::create_dir_all(staging.join("repodata")).unwrap();
+        std::fs::write(staging.join("repodata/repomd.xml"), "x").unwrap();
+        let secret = d.path().join("master.key");
+        std::fs::write(&secret, "secret").unwrap();
+        assert!(t.staged(&staging.join("repodata/repomd.xml")).unwrap());
+        assert!(!t.staged(&staging.join("repodata/missing.xml")).unwrap());
+        assert!(!t.staged(&staging.join("repodata")).unwrap(), "a directory is not a file");
+        std::os::unix::fs::symlink(&secret, staging.join("repodata/repomd.xml.asc")).unwrap();
+        assert!(t.staged(&staging.join("repodata/repomd.xml.asc")).is_err());
+        std::os::unix::fs::symlink(d.path(), staging.join("Packages")).unwrap();
+        assert!(t.staged(&staging.join("Packages/master.key")).is_err(), "link in a parent directory");
     }
 
     #[tokio::test]

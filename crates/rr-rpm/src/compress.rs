@@ -62,6 +62,42 @@ pub fn decoder<'a, R: Read + 'a>(r: R, c: Compression) -> std::io::Result<Box<dy
     })
 }
 
+/// Most bytes [`limited_decoder`] lets through for a compressed file of
+/// `compressed` bytes: the uncompressed size the metadata declares (plus
+/// 1 MiB), else 200 times the compressed size but at least 256 MiB.
+pub fn output_limit(compressed: u64, declared: Option<u64>) -> u64 {
+    match declared {
+        Some(d) => d.saturating_add(1 << 20),
+        None => compressed.saturating_mul(200).max(256 << 20),
+    }
+}
+
+/// Like [`decoder`], but fails once the output exceeds `limit` bytes, so
+/// that a decompression bomb from a hostile upstream cannot exhaust memory
+/// or disk.
+pub fn limited_decoder<'a, R: Read + 'a>(r: R, c: Compression, limit: u64) -> std::io::Result<Box<dyn BufRead + 'a>> {
+    struct Limited<R> {
+        inner: R,
+        read: u64,
+        limit: u64,
+    }
+    impl<R: Read> Read for Limited<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.read += n as u64;
+            if self.read > self.limit {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("decompressed data is larger than {} bytes", self.limit),
+                ));
+            }
+            Ok(n)
+        }
+    }
+    let inner = decoder(r, c)?;
+    Ok(Box::new(BufReader::with_capacity(64 * 1024, Limited { inner, read: 0, limit })))
+}
+
 /// Decompresses a whole buffer.
 pub fn decompress(data: &[u8], c: Compression) -> std::io::Result<Vec<u8>> {
     let mut out = Vec::new();
@@ -192,6 +228,17 @@ mod tests {
         assert_eq!(Compression::from_path("repodata/x-primary.xml.zst"), Compression::Zstd);
         assert_eq!(Compression::from_path("repodata/x-primary.sqlite.bz2"), Compression::Bz2);
         assert!(decoder(&b""[..], Compression::Zck).is_err());
+        // A small bomb: 8 MiB of zeros compress to a few KiB.
+        let bomb = compress(&vec![0u8; 8 << 20], Compression::Gz).unwrap();
+        let mut out = Vec::new();
+        let e = limited_decoder(&bomb[..], Compression::Gz, 1 << 20).unwrap().read_to_end(&mut out).unwrap_err();
+        assert!(e.to_string().contains("larger than"), "{e}");
+        out.clear();
+        limited_decoder(&bomb[..], Compression::Gz, 8 << 20).unwrap().read_to_end(&mut out).unwrap();
+        assert_eq!(out.len(), 8 << 20);
+        assert_eq!(output_limit(1000, Some(5000)), 5000 + (1 << 20));
+        assert_eq!(output_limit(10 << 20, None), 2000 << 20);
+        assert_eq!(output_limit(10, None), 256 << 20);
         for c in [Compression::None, Compression::Gz, Compression::Xz, Compression::Zstd, Compression::Bz2] {
             let mut e = Encoder::new(Vec::new(), c).unwrap();
             e.write_all(&data).unwrap();

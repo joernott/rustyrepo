@@ -82,6 +82,21 @@ fn server_key(server: &str) -> String {
     server.trim_end_matches('/').to_string()
 }
 
+/// Warns when credentials would go over plain HTTP to another host.
+fn warn_cleartext(server: &str) {
+    if cleartext_remote(server) {
+        eprintln!("warning: {server} is plain HTTP; tokens and passwords cross the network unencrypted");
+    }
+}
+
+fn cleartext_remote(server: &str) -> bool {
+    let Ok(u) = reqwest::Url::parse(server) else { return false };
+    let host = u.host_str().unwrap_or("").trim_start_matches('[').trim_end_matches(']');
+    let local =
+        host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    u.scheme() == "http" && !local
+}
+
 fn http() -> Result<reqwest::Client> {
     rr_fetch::http::init_crypto();
     Ok(reqwest::Client::builder().user_agent(concat!("rustyrepo-cli/", env!("CARGO_PKG_VERSION"))).build()?)
@@ -111,6 +126,7 @@ fn store_login(server: &str, v: &Value) -> Result<()> {
 pub async fn login(server: &str, a: LoginArgs) -> Result<ExitCode> {
     let http = http()?;
     let base = server_key(server);
+    warn_cleartext(&base);
     if a.oidc {
         let r = http
             .post(format!("{base}/api/v1/auth/oidc/device"))
@@ -212,6 +228,7 @@ impl Api {
         })?;
         let http =
             reqwest::Client::builder().user_agent(concat!("rustyrepo-cli/", env!("CARGO_PKG_VERSION"))).build()?;
+        warn_cleartext(server);
         Ok(Self { base: server.trim_end_matches('/').to_string(), token, http })
     }
 
@@ -297,9 +314,41 @@ fn job_ok(j: &Value) -> bool {
 fn print_job_result(name: &str, j: &Value) {
     let state = j["state"].as_str().unwrap_or("?");
     let id = j["id"].as_i64().unwrap_or_default();
+    let s = &j["stats"];
+    let n = |v: &Value| v.as_u64().unwrap_or_default();
+    if matches!(state, "succeeded" | "failed") && s["trees_removed"].is_number() {
+        let verb = if j["params"]["dry_run"] == true { "would remove" } else { "removed" };
+        println!(
+            "{name}: job #{id} {state}: {verb} {} trees, {} of {} blobs ({}), {} temp files; purged {} jobs",
+            s["trees_removed"],
+            s["blobs"]["removed"],
+            s["blobs"]["total"],
+            rr_sync::report::human_bytes(n(&s["blobs"]["bytes_removed"])),
+            s["tmp_files_removed"],
+            s["jobs_purged"]
+        );
+        return;
+    }
+    if matches!(state, "succeeded" | "failed") && s["checked"].is_number() {
+        let list = |k: &str| s[k].as_array().cloned().unwrap_or_default();
+        let (corrupt, missing) = (list("corrupt"), list("missing"));
+        println!(
+            "{name}: job #{id} {state}: checked {} blobs ({}), {} corrupt, {} missing",
+            s["checked"],
+            rr_sync::report::human_bytes(n(&s["bytes"])),
+            corrupt.len(),
+            missing.len()
+        );
+        for c in corrupt {
+            println!("  corrupt: {}", c.as_str().unwrap_or_default());
+        }
+        for m in missing {
+            println!("  missing: {}", m.as_str().unwrap_or_default());
+        }
+        return;
+    }
     match state {
         "succeeded" | "warning" => {
-            let s = &j["stats"];
             if s["packages"].is_number() {
                 println!(
                     "{name}: job #{id} {state}: {} packages, {} files, downloaded {} files",
@@ -407,13 +456,46 @@ pub async fn dispatch(api: &Api, cmd: Command, out: &Output) -> Result<ExitCode>
             let r = api.post(&format!("/repositories/{repo}/uploads/remove"), json!({"patterns": patterns})).await?;
             return wait_job(api, &repo, r["job"].as_i64().unwrap_or_default(), out).await;
         }
-        Command::Gc(_) => {
-            let r = api.post("/maintenance/gc", json!({})).await?;
+        Command::Gc(a) => {
+            if a.grace != "1h" {
+                bail!("--grace is not supported with --server; the daemon always keeps unreferenced data for 1h");
+            }
+            let r = api.post("/maintenance/gc", json!({"dry_run": a.dry_run})).await?;
             return wait_job(api, "gc", r["job"].as_i64().unwrap_or_default(), out).await;
         }
         Command::Verify => {
             let r = api.post("/maintenance/verify", json!({})).await?;
             return wait_job(api, "verify", r["job"].as_i64().unwrap_or_default(), out).await;
+        }
+        Command::Closure(a) => {
+            let mut q = format!(
+                "/repositories/{}/closure?newest={}&lookaside={}",
+                url_escape(&a.repo),
+                a.newest,
+                url_escape(&a.lookaside.join(","))
+            );
+            if let Some(s) = a.snapshot {
+                q.push_str(&format!("&snapshot={s}"));
+            }
+            let r = api.get(&q).await?;
+            if out.json {
+                print_json(&r);
+            } else {
+                crate::commands::print_closure(&r);
+            }
+            return Ok(if r["unresolved"].as_array().is_some_and(|u| !u.is_empty()) {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            });
+        }
+        Command::Usage => {
+            let r = api.get("/maintenance/usage").await?;
+            if out.json {
+                print_json(&r);
+            } else {
+                crate::commands::print_usage(&r);
+            }
         }
         Command::Job { command } => match command {
             JobCommand::List { repo, limit } => {
@@ -668,4 +750,18 @@ fn url_escape(s: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleartext_detection() {
+        assert!(cleartext_remote("http://rustyrepo.example.com:8081"));
+        assert!(!cleartext_remote("https://rustyrepo.example.com"));
+        assert!(!cleartext_remote("http://127.0.0.1:8081"));
+        assert!(!cleartext_remote("http://localhost:8081/"));
+        assert!(!cleartext_remote("http://[::1]:8081"));
+    }
 }

@@ -116,6 +116,10 @@ async fn mirror_follows_upstream() {
     let upstream_key = std::fs::read_to_string(key()).unwrap();
     let idx = check_apt(&dir, SUITE, &upstream_key);
     assert_eq!(arch(&idx, "arm64"), ["foo_1.0-1_arm64", "hello_1.0-1_all", "hello_1.1-1_all", "world_2.0-1_all"]);
+    // Every dependency is satisfied (hello needs world, per architecture).
+    let c = rr_sync::closure::closure(&env.ctx, "vendor-deb", None, &[], false).await.unwrap();
+    assert_eq!(c.format, "deb");
+    assert!(c.checked >= 5 && c.unresolved.is_empty(), "{c:?}");
 
     // Unchanged upstream: nothing to do.
     let r = sync_repository(&env.ctx, "vendor-deb", &SyncOptions::default()).await.unwrap();
@@ -182,8 +186,10 @@ async fn prune_partial_access() {
     assert_eq!(arch(&idx, "amd64"), ["hello_1.0-1_all", "hello_1.1-1_all", "hello_1.2-1_all", "world_2.0-1_all"]);
     assert!(idx.iter().all(|(b, _)| !b.contains("arm64")), "{idx:?}");
     assert_eq!(std::fs::read_to_string(dir.join(rr_sync::deb::KEY_FILE)).unwrap(), pubkey);
-    // Contents is passed through.
-    assert!(dir.join(SUITE).join("main/Contents-amd64.gz").exists());
+    // Contents would list the files of packages we do not have: left out,
+    // also from Release.
+    assert!(!dir.join(SUITE).join("main/Contents-amd64.gz").exists());
+    assert!(!std::fs::read_to_string(dir.join(SUITE).join("Release")).unwrap().contains("Contents-"));
 
     // No recheck due: unchanged; access granted after expiry: packages appear.
     let r = sync_repository(&env.ctx, "vendor-deb", &SyncOptions::default()).await.unwrap();
@@ -216,7 +222,26 @@ fn assert_old_indexes_by_hash(dir: &Path, old_release: &str) {
         assert_eq!(&Checksum::of(sha.algo, &data), sha);
         n += 1;
     }
-    assert!(n >= 3, "{n}");
+    assert!(n >= 2, "{n}"); // Packages.gz and .xz
+}
+
+#[tokio::test]
+async fn prune_fetches_one_variant_per_index() {
+    let (env, pubkey) = env_with_key().await;
+    let srv = TestServer::start(fixture("deb/v2")).await;
+    // Listed in Release but not served (as Ubuntu does with uncompressed files).
+    srv.add_rule(Rule::new("dists/stable/main/binary-amd64/Packages.xz", Fault::Status(404)));
+    env.apply(&(remote(&srv.url(), "architectures = [\"amd64\"]") + &repo("prune", "signing_key = \"ours\""))).await;
+    let r = sync_repository(&env.ctx, "vendor-deb", &SyncOptions::default()).await.unwrap();
+    assert!(r.changed);
+    // The best variant is tried first; .gz only because .xz is missing.
+    assert_eq!(srv.hits("dists/stable/main/binary-amd64/Packages.xz"), 1);
+    assert_eq!(srv.hits("dists/stable/main/binary-amd64/Packages.gz"), 1);
+    assert_eq!(srv.hits("dists/stable/main/binary-amd64/Packages"), 0, "{:?}", srv.request_log());
+    // Contents is not fetched at all.
+    assert_eq!(srv.hits_matching("*Contents*"), 0, "{:?}", srv.request_log());
+    let idx = check_apt(&env.public("vendor/deb"), SUITE, &pubkey);
+    assert!(!arch(&idx, "amd64").is_empty());
 }
 
 #[tokio::test]

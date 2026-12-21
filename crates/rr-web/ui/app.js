@@ -236,6 +236,7 @@ const routes = [
   [/^\/jobs$/, (el, m, q) => pageJobs(el, q)],
   [/^\/jobs\/(\d+)$/, (el, m) => pageJob(el, Number(m[1]))],
   [/^\/keys$/, pageKeys],
+  [/^\/storage$/, pageStorage],
   [/^\/access$/, pageAccess],
   [/^\/account$/, pageAccount],
   [/^\/audit$/, (el, m, q) => pageAudit(el, q)],
@@ -303,7 +304,8 @@ function layout(path, content) {
     ['#/publications', 'Publications'],
     ['#/jobs', 'Jobs'],
     ['#/keys', 'Signing keys'],
-  ];
+    can('operator') ? ['#/storage', 'Storage'] : null,
+  ].filter(Boolean);
   const admin = [['#/access', 'Access'], ['#/audit', 'Audit log']];
   const navLink = ([href, label, match]) => {
     const p = href.slice(1);
@@ -433,7 +435,7 @@ async function pageDashboard(el) {
     const usedPct = disk && disk.total_bytes ? Math.round(100 * (1 - disk.free_bytes / disk.total_bytes)) : null;
     fill(body, 
       st.warnings && st.warnings.length ? panel('Needs attention', h('ul', { class: 'warnings' }, st.warnings.map((w) => h('li', null,
-        badge(w.kind.replace(/_/g, ' '), w.kind === 'root_login' || w.kind === 'job_failed' ? 'bad' : 'warn'), ' ', w.message, ' ',
+        badge(w.kind.replace(/_/g, ' '), ['root_login', 'job_failed', 'verify_failed'].includes(w.kind) ? 'bad' : 'warn'), ' ', w.message, ' ',
         w.job ? jobLink(w.job) : null, w.remote ? link(`#/remotes/${enc(w.remote)}`, 'skip report') : null,
         w.kind === 'root_login' && can('admin') ? link('#/audit?action=root.', 'audit log') : null)))) : null,
       h('div', { class: 'cards' },
@@ -447,6 +449,38 @@ async function pageDashboard(el) {
   };
   await refresh();
   every(5000, refresh);
+}
+
+// ---------------------------------------------------------------- storage
+
+async function pageStorage(el) {
+  if (!can('operator')) { add(el, msg('error', 'This page needs the operator role.')); return; }
+  const body = h('div');
+  const load = async (button) => {
+    const u = await busy(button, () => api('GET', '/maintenance/usage'));
+    if (!u) return;
+    const rows = u.repositories.map((r) => h('tr', null,
+      td(null, link(`#/repositories/${enc(r.name)}`, r.name)), td('num', String(r.snapshots)), td('num', String(r.blobs)),
+      td('num', fmt.bytes(r.bytes)), td('num', fmt.bytes(r.exclusive_bytes))));
+    fill(body,
+      h('div', { class: 'cards' },
+        card('Pool', fmt.bytes(u.pool.bytes), plural(u.pool.blobs, 'file')),
+        card('Referenced', fmt.bytes(u.referenced.bytes), plural(u.referenced.blobs, 'file')),
+        card('Unreferenced', fmt.bytes(u.unreferenced.bytes), `${plural(u.unreferenced.blobs, 'file')}, freed by garbage collection`),
+        u.disk ? card('Disk free', fmt.bytes(u.disk.free_bytes), `of ${fmt.bytes(u.disk.total_bytes)}`) : null),
+      panel('Repositories', h('p', { class: 'muted small' },
+        'Files referenced by all snapshots and uploads of a repository. "Only here" is what no other repository shares: roughly what deleting it would free.'),
+      table(['Repository', ['Snapshots', 'num'], ['Files', 'num'], ['Size', 'num'], ['Only here', 'num']], rows, 'No repositories yet.')));
+  };
+  const reload = h('button', { type: 'button', onclick: (ev) => load(ev.target) }, 'Refresh');
+  add(el, h('div', { class: 'head' }, h('h1', null, 'Storage'), spacer(),
+    reload,
+    h('button', { type: 'button', onclick: (ev) => startJob(ev.target, '/maintenance/verify', {}, 'Verify pool') }, 'Verify pool'),
+    h('button', { type: 'button', onclick: (ev) => startJob(ev.target, '/maintenance/gc', { dry_run: true }, 'Garbage collection dry run') }, 'Dry run'),
+    h('button', { type: 'button', onclick: (ev) => startJob(ev.target, '/maintenance/gc', {}, 'Garbage collection') }, 'Collect garbage')),
+  h('p', { class: 'muted small' }, 'Garbage collection removes files no snapshot or upload refers to (after one hour), unused publication trees, stale temporary files and old jobs. The dry run only reports; its job shows the numbers.'),
+  body);
+  await load(reload);
 }
 
 function card(label, value, sub, extra) {
@@ -473,7 +507,7 @@ async function pageRepository(el, name, q) {
   const spec = detail.spec;
   const uploads = (spec.sources || []).includes('upload');
   const tab = q.get('tab') || 'overview';
-  const tabs = [['overview', 'Overview'], ['snapshots', 'Snapshots'], uploads ? ['uploads', 'Uploads'] : null, ['jobs', 'Jobs']].filter(Boolean);
+  const tabs = [['overview', 'Overview'], ['snapshots', 'Snapshots'], uploads ? ['uploads', 'Uploads'] : null, ['deps', 'Dependencies'], ['jobs', 'Jobs']].filter(Boolean);
   const actions = [];
   if (can('operator')) {
     actions.push(h('button', { type: 'button', class: 'primary', onclick: (ev) => startJob(ev.target, `/repositories/${enc(name)}/sync`, {}, `Sync ${name}`) }, 'Sync now'));
@@ -500,11 +534,37 @@ async function pageRepository(el, name, q) {
     body);
   if (tab === 'snapshots') await repoSnapshots(body, name, detail);
   else if (tab === 'uploads' && uploads) await repoUploads(body, name);
+  else if (tab === 'deps') repoDeps(body, name, row, all);
   else if (tab === 'jobs') {
     const refresh = async () => fill(body, panel(null, table(jobHeaders, jobRows(await api('GET', `/jobs?repository=${enc(name)}&limit=50`)), 'No jobs yet.')));
     await refresh();
     every(5000, refresh);
   } else repoOverview(body, name, spec, detail);
+}
+
+// Dependency closure with lookaside repositories (like dnf repoclosure).
+function repoDeps(body, name, row, all) {
+  const others = all.map((r) => r.repository).filter((r) => r.name !== name && (!row.format || !r.format || r.format === row.format));
+  const boxes = others.map((r) => [r.name, h('input', { type: 'checkbox', value: r.name })]);
+  const newest = h('input', { type: 'checkbox', checked: true });
+  const result = h('div');
+  const run = async (button) => {
+    const look = boxes.filter(([, b]) => b.checked).map(([n]) => n).join(',');
+    const r = await busy(button, () => api('GET', `/repositories/${enc(name)}/closure?newest=${newest.checked}&lookaside=${enc(look)}`));
+    if (!r) return;
+    const with_ = r.lookaside.length ? ` with ${r.lookaside.map((l) => `${l.repository} (#${l.snapshot})`).join(', ')}` : '';
+    const rows = r.unresolved.map((u) => h('tr', null, td('mono', u.package), td('mono small', u.missing.map((m) => h('div', null, m)))));
+    fill(result,
+      msg(r.unresolved.length ? 'warn' : 'ok', `Snapshot #${r.snapshot}${with_}: checked ${plural(r.checked, 'package')}, `,
+        r.unresolved.length ? `${plural(r.unresolved.length, 'package')} with unresolved dependencies.` : 'every dependency is satisfied.'),
+      r.unresolved.length ? table(['Package', 'Requires, but nothing provides'], rows) : null);
+  };
+  const button = h('button', { type: 'button', class: 'primary', onclick: (ev) => run(ev.target) }, 'Check dependencies');
+  add(body, panel(null,
+    h('p', { class: 'muted small' }, 'Finds requirements of the packages in the latest snapshot that neither this repository nor the selected lookaside repositories satisfy, e.g. the distribution a vendor repository builds on. Conflicts are not checked.'),
+    boxes.length ? h('fieldset', null, h('legend', null, 'Lookaside repositories'), h('div', { class: 'inline' }, boxes.map(([n, b]) => check(n, b)))) : null,
+    h('div', { class: 'inline' }, check('Only the newest version of each package', newest), spacer(), button)),
+  result);
 }
 
 function filtersText(f) {
@@ -1152,7 +1212,7 @@ async function pageKeys(el) {
   if (can('admin')) {
     const name = input({ required: true, autocomplete: 'off' });
     const uid = input({ required: true, placeholder: 'Example Repo Signing <repo@example.com>' });
-    const algo = select([['ed25519', 'Ed25519 (modern)'], ['rsa4096', 'RSA 4096 (EL 8 and older clients)']], 'ed25519');
+    const algo = select([['ed25519', 'Ed25519 (modern)'], ['rsa4096', 'RSA 4096 (works with every client)']], 'rsa4096');
     const go_ = h('button', { type: 'submit', class: 'primary' }, 'Generate');
     add(el, panel('Generate a key', h('form', {
       onsubmit: async (ev) => {

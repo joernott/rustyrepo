@@ -18,8 +18,46 @@ use tracing::{debug, error, info, warn};
 use crate::cron::Cron;
 use crate::runner::{JobRunner, JobSpec};
 
-/// Pseudo repository id for the maintenance schedule state.
-const MAINTENANCE: i64 = 0;
+/// What a schedule starts.
+enum Target {
+    Repository {
+        id: i64,
+        name: String,
+    },
+    /// Garbage collection and job log retention.
+    Maintenance,
+    /// Pool verification.
+    Verify,
+}
+
+impl Target {
+    fn describe(&self) -> String {
+        match self {
+            Self::Repository { name, .. } => format!("repository {name}"),
+            Self::Maintenance => "maintenance".into(),
+            Self::Verify => "pool verification".into(),
+        }
+    }
+
+    async fn last_fired(&self, db: &rr_db::Db) -> rr_db::Result<Option<i64>> {
+        match self {
+            Self::Repository { id, .. } => db.schedule_last_fired(*id).await,
+            Self::Maintenance => db.system_schedule_last_fired("maintenance").await,
+            Self::Verify => db.system_schedule_last_fired("verify").await,
+        }
+    }
+
+    async fn set_last_fired(&self, db: &rr_db::Db, at: i64) {
+        let r = match self {
+            Self::Repository { id, .. } => db.set_schedule_last_fired(*id, at).await,
+            Self::Maintenance => db.set_system_schedule_last_fired("maintenance", at).await,
+            Self::Verify => db.set_system_schedule_last_fired("verify", at).await,
+        };
+        if let Err(e) = r {
+            error!("{}: cannot store schedule state: {e}", self.describe());
+        }
+    }
+}
 /// A due run older than this counts as missed.
 const MISSED_AFTER: i64 = 5 * 60;
 
@@ -82,19 +120,22 @@ impl Scheduler {
                 return now + 60;
             }
         };
-        let mut schedules: Vec<(i64, String, String)> = Vec::new();
+        let mut schedules: Vec<(Target, String)> = Vec::new();
         for r in repos {
             if let Ok(spec) = rr_sync::context::repo_spec(&r)
                 && let Some(s) = spec.schedule
             {
-                schedules.push((r.id, r.name, s));
+                schedules.push((Target::Repository { id: r.id, name: r.name }, s));
             }
         }
         if !cfg.maintenance.trim().is_empty() {
-            schedules.push((MAINTENANCE, String::new(), cfg.maintenance.clone()));
+            schedules.push((Target::Maintenance, cfg.maintenance.clone()));
         }
-        for (id, name, expr) in schedules {
-            let what = if id == MAINTENANCE { "maintenance".to_string() } else { format!("repository {name}") };
+        if !cfg.verify.trim().is_empty() {
+            schedules.push((Target::Verify, cfg.verify.clone()));
+        }
+        for (target, expr) in schedules {
+            let what = target.describe();
             let cron = match Cron::parse(&expr) {
                 Ok(c) => c,
                 Err(e) => {
@@ -102,10 +143,10 @@ impl Scheduler {
                     continue;
                 }
             };
-            let last = match ctx.db.schedule_last_fired(id).await {
+            let last = match target.last_fired(&ctx.db).await {
                 Ok(Some(t)) => t,
                 Ok(None) => {
-                    let _ = ctx.db.set_schedule_last_fired(id, now).await;
+                    target.set_last_fired(&ctx.db, now).await;
                     now
                 }
                 Err(e) => {
@@ -113,24 +154,31 @@ impl Scheduler {
                     continue;
                 }
             };
-            let offset = if id == MAINTENANCE { 0 } else { jitter_offset(&name, jitter) };
+            let offset = match &target {
+                Target::Repository { name, .. } => jitter_offset(name, jitter),
+                _ => 0,
+            };
             match decide(&cron, &self.tz, last, offset, now, cfg.missed_runs) {
                 Due::Wait(at) => next_check = next_check.min(at),
                 Due::Skip => {
                     info!("{what}: scheduled run was missed; waiting for the next one");
-                    let _ = ctx.db.set_schedule_last_fired(id, now).await;
+                    target.set_last_fired(&ctx.db, now).await;
                 }
                 Due::Run => {
-                    let res = if id == MAINTENANCE {
-                        self.runner.submit(JobSpec::Gc, None, "scheduler").await
-                    } else {
-                        self.runner.submit(JobSpec::Sync { force: false }, Some(&name), "scheduler").await
+                    let res = match &target {
+                        Target::Maintenance => {
+                            self.runner.submit(JobSpec::Gc { dry_run: false }, None, "scheduler").await
+                        }
+                        Target::Verify => self.runner.submit(JobSpec::Verify, None, "scheduler").await,
+                        Target::Repository { name, .. } => {
+                            self.runner.submit(JobSpec::Sync { force: false }, Some(name), "scheduler").await
+                        }
                     };
                     match res {
                         Ok(job) => debug!(job_id = job, "{what}: scheduled run queued"),
                         Err(e) => error!("{what}: cannot queue scheduled run: {e}"),
                     }
-                    let _ = ctx.db.set_schedule_last_fired(id, now).await;
+                    target.set_last_fired(&ctx.db, now).await;
                 }
             }
         }

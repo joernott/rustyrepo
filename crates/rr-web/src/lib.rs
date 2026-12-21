@@ -48,8 +48,9 @@ pub struct Inner {
     pub access: content::SharedAccess,
     pub started: Instant,
     pub listing: bool,
-    /// Canonical data directory; served files must resolve below it.
-    pub data_root: PathBuf,
+    /// Canonical `public/` and `trees/` directories; served files must
+    /// resolve below one of them (not the database, pool or staging).
+    pub serve_roots: Vec<PathBuf>,
     pub auth: auth::AuthState,
 }
 
@@ -65,14 +66,17 @@ impl AppState {
         let ctx = runner.context().clone();
         let auth = auth::AuthState::new(&ctx.config.auth, &ctx.config.sync.user_agent).map_err(WebError::Auth)?;
         let access = content::AccessTable::load(&ctx).await.unwrap_or_default();
-        let data_root = std::fs::canonicalize(&ctx.paths.root).unwrap_or_else(|_| ctx.paths.root.clone());
+        let serve_roots = [&ctx.paths.public, &ctx.paths.trees]
+            .into_iter()
+            .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
+            .collect();
         Ok(Self(Arc::new(Inner {
             listing: ctx.config.content.directory_listing,
             runner,
             metrics: metrics::Metrics::default(),
             access: Arc::new(tokio::sync::RwLock::new(access)),
             started: Instant::now(),
-            data_root,
+            serve_roots,
             auth,
         })))
     }
@@ -130,8 +134,7 @@ fn tls_acceptor(cfg: &rr_core::config::TlsConfig) -> Result<tokio_rustls::TlsAcc
         .map_err(|e| WebError::Tls(format!("{}: {e}", cfg.cert.display())))?;
     let key =
         PrivateKeyDer::from_pem_file(&cfg.key).map_err(|e| WebError::Tls(format!("{}: {e}", cfg.key.display())))?;
-    #[allow(deprecated)] // the ring provider has no post-quantum key exchange; fine for us
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut sc = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| WebError::Tls(e.to_string()))?

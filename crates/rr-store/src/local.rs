@@ -129,11 +129,15 @@ struct LocalSink {
     path: PathBuf,
     file: fs::File,
     hasher: MultiHasher,
+    limit: u64,
 }
 
 #[async_trait]
 impl BlobSink for LocalSink {
     async fn write(&mut self, buf: &[u8]) -> Result<()> {
+        if self.hasher.size().saturating_add(buf.len() as u64) > self.limit {
+            return Err(StoreError::TooLarge { limit: self.limit });
+        }
         self.file.write_all(buf).await.map_err(StoreError::io(&self.path))?;
         self.hasher.update(buf);
         Ok(())
@@ -200,12 +204,19 @@ impl BlobStore for LocalStore {
                 (path, file)
             }
         };
-        Ok(Box::new(LocalSink { store: self.clone(), path, file, hasher }))
+        Ok(Box::new(LocalSink { store: self.clone(), path, file, hasher, limit: expect.limit() }))
     }
 
     async fn ingest_file(&self, path: &Path, expect: &Expect, mode: IngestMode) -> Result<BlobInfo> {
         let mut hasher = MultiHasher::new(expect.algos());
         let mut f = fs::File::open(path).await.map_err(StoreError::io(path))?;
+        let len = f.metadata().await.map_err(StoreError::io(path))?.len();
+        if len > expect.limit() {
+            return Err(match expect.size {
+                Some(expected) => StoreError::SizeMismatch { expected, actual: len },
+                None => StoreError::TooLarge { limit: expect.limit() },
+            });
+        }
         let mut buf = vec![0u8; 256 * 1024];
         loop {
             let n = f.read(&mut buf).await.map_err(StoreError::io(path))?;
@@ -281,11 +292,7 @@ impl BlobStore for LocalStore {
                         continue;
                     }
                     let m = e.metadata().map_err(StoreError::io(e.path()))?;
-                    out.push(BlobListing {
-                        sha256: name,
-                        size: m.len(),
-                        modified: m.modified().unwrap_or(std::time::UNIX_EPOCH),
-                    });
+                    out.push(BlobListing { sha256: name, size: m.len(), modified: last_change(&m) });
                 }
             }
             Ok(out)
@@ -298,6 +305,17 @@ impl BlobStore for LocalStore {
         validate_id(sha256).ok()?;
         Some(self.blob_path(sha256))
     }
+}
+
+/// The later of modification and status change time. A blob hardlinked into
+/// the pool (`import --link`, rsync staging) keeps the mtime of its source,
+/// which may be years old; linking it updates the ctime. Without this, gc
+/// would delete such blobs before the first snapshot refers to them.
+fn last_change(m: &std::fs::Metadata) -> std::time::SystemTime {
+    use std::os::unix::fs::MetadataExt;
+    let ctime = u64::try_from(m.ctime()).ok().map(|s| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s));
+    let mtime = m.modified().unwrap_or(std::time::UNIX_EPOCH);
+    ctime.map_or(mtime, |c| c.max(mtime))
 }
 
 #[cfg(test)]

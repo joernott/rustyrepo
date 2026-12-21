@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Rustyrepo API",
-    "version": "0.1.0",
+    "version": "1.0.0",
     "license": {
       "name": "BSD-3-Clause",
       "identifier": "BSD-3-Clause"
@@ -422,6 +422,112 @@
         "x-required-role": "viewer"
       }
     },
+    "/api/v1/repositories/{name}/closure": {
+      "parameters": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Dependency closure: requirements nothing in the repository or its lookaside repositories satisfies (like dnf repoclosure)",
+        "parameters": [
+          {
+            "name": "lookaside",
+            "in": "query",
+            "description": "Comma-separated repositories whose latest snapshots may satisfy requirements",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "snapshot",
+            "in": "query",
+            "description": "Snapshot to check (default: the latest)",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "newest",
+            "in": "query",
+            "description": "Check only the newest version of each package",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "repository": {
+                      "type": "string"
+                    },
+                    "snapshot": {
+                      "type": "integer"
+                    },
+                    "format": {
+                      "type": "string",
+                      "enum": [
+                        "rpm",
+                        "deb"
+                      ]
+                    },
+                    "lookaside": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "repository": {
+                            "type": "string"
+                          },
+                          "snapshot": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    },
+                    "checked": {
+                      "type": "integer"
+                    },
+                    "unresolved": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "package": {
+                            "type": "string"
+                          },
+                          "missing": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "viewer"
+      }
+    },
     "/api/v1/repositories/{name}/uploads": {
       "parameters": [
         {
@@ -713,7 +819,7 @@
                 "properties": {
                   "source": {
                     "type": "string",
-                    "description": "`#id` or another publication path"
+                    "description": "Snapshot id (`42` or `#42`) or another publication path"
                   }
                 }
               }
@@ -925,7 +1031,25 @@
     },
     "/api/v1/maintenance/gc": {
       "post": {
-        "summary": "Queue garbage collection and job log retention",
+        "summary": "Queue garbage collection and job log retention (or a dry run that only reports)",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "dry_run": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Only report what would be removed; the job's stats hold the report"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "202": {
             "description": "Job queued",
@@ -946,7 +1070,7 @@
     },
     "/api/v1/maintenance/verify": {
       "post": {
-        "summary": "Queue a pool verification",
+        "summary": "Queue a pool verification: re-hash every blob and check that every referenced blob exists",
         "responses": {
           "202": {
             "description": "Job queued",
@@ -954,6 +1078,102 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/JobRef"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "operator"
+      }
+    },
+    "/api/v1/maintenance/usage": {
+      "get": {
+        "summary": "Disk usage per repository and of the package pool (lists the whole pool)",
+        "responses": {
+          "200": {
+            "description": "Usage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "repositories": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "snapshots": {
+                            "type": "integer"
+                          },
+                          "blobs": {
+                            "type": "integer",
+                            "description": "Distinct files referenced by its snapshots and uploads"
+                          },
+                          "bytes": {
+                            "type": "integer"
+                          },
+                          "exclusive_bytes": {
+                            "type": "integer",
+                            "description": "Bytes no other repository references"
+                          }
+                        }
+                      }
+                    },
+                    "referenced": {
+                      "type": "object",
+                      "properties": {
+                        "blobs": {
+                          "type": "integer"
+                        },
+                        "bytes": {
+                          "type": "integer"
+                        }
+                      }
+                    },
+                    "pool": {
+                      "type": "object",
+                      "properties": {
+                        "blobs": {
+                          "type": "integer"
+                        },
+                        "bytes": {
+                          "type": "integer"
+                        }
+                      }
+                    },
+                    "unreferenced": {
+                      "type": "object",
+                      "properties": {
+                        "blobs": {
+                          "type": "integer"
+                        },
+                        "bytes": {
+                          "type": "integer"
+                        }
+                      },
+                      "description": "What garbage collection would free"
+                    },
+                    "disk": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "properties": {
+                        "total_bytes": {
+                          "type": "integer"
+                        },
+                        "free_bytes": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -1027,7 +1247,8 @@
                     "enum": [
                       "ed25519",
                       "rsa4096"
-                    ]
+                    ],
+                    "default": "rsa4096"
                   }
                 }
               }
@@ -1904,7 +2125,8 @@
             "type": "string"
           },
           "principal": {
-            "type": "string"
+            "type": "string",
+            "description": "Personal tokens only"
           },
           "role": {
             "type": "string",
@@ -1916,6 +2138,13 @@
           },
           "expires_at": {
             "type": "integer"
+          },
+          "repositories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Repository scope of a service token (empty: all)"
           }
         }
       }

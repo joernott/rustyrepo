@@ -86,7 +86,7 @@ const FILE_GHOST: u32 = 1 << 6;
 const S_IFMT: u32 = 0o170000;
 const S_IFDIR: u32 = 0o040000;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dep {
     pub name: String,
     /// `EQ`, `LT`, `GT`, `LE`, `GE`.
@@ -230,10 +230,18 @@ impl Header {
         if n * 16 + dsize > MAX_HEADER {
             return Err(RpmError::Invalid("RPM header too large".into()));
         }
-        let mut index = vec![0u8; (n * 16) as usize];
-        r.read_exact(&mut index).map_err(io)?;
-        let mut data = vec![0u8; dsize as usize];
-        r.read_exact(&mut data).map_err(io)?;
+        // Read instead of allocating the declared sizes up front: a few bytes
+        // claiming a 256 MiB header must not cost 256 MiB.
+        let read_n = |r: &mut dyn Read, len: u64| -> Result<Vec<u8>> {
+            let mut buf = Vec::new();
+            r.take(len).read_to_end(&mut buf).map_err(io)?;
+            if buf.len() as u64 != len {
+                return Err(RpmError::Invalid("truncated RPM header".into()));
+            }
+            Ok(buf)
+        };
+        let index = read_n(r, n * 16)?;
+        let data = read_n(r, dsize)?;
         let entries = index
             .as_chunks::<16>()
             .0
@@ -261,7 +269,8 @@ impl Header {
             5 => Value::Ints(d.get(..count * 8)?.as_chunks::<8>().0.iter().map(|c| u64::from_be_bytes(*c)).collect()),
             6 | 8 | 9 => {
                 let count = if ty == 6 { 1 } else { count };
-                let mut out = Vec::with_capacity(count);
+                // `count` is untrusted; every string takes at least one byte.
+                let mut out = Vec::with_capacity(count.min(d.len()));
                 let mut rest = d;
                 for _ in 0..count {
                     let end = rest.iter().position(|&b| b == 0)?;
@@ -326,7 +335,7 @@ impl Header {
                 x if x == SENSE_GREATER | SENSE_EQUAL => Some("GE"),
                 _ => None,
             };
-            let (epoch, ver, rel) = if ver.is_empty() { (None, None, None) } else { split_evr(ver) };
+            let (epoch, ver, rel) = if ver.is_empty() { (None, None, None) } else { split_evr_metadata(ver) };
             let pre = requires
                 && fl & (SENSE_PREREQ | SENSE_SCRIPT_PRE | SENSE_SCRIPT_POST | SENSE_PRETRANS | SENSE_POSTTRANS) != 0;
             let d = Dep { name, flags: flags.map(str::to_string), epoch, ver, rel, pre };
@@ -346,6 +355,22 @@ pub fn split_evr(s: &str) -> (Option<String>, Option<String>, Option<String>) {
         _ => ("0", s),
     };
     let (ver, rel) = match rest.rsplit_once('-') {
+        Some((v, r)) => (v, Some(r.to_string())),
+        None => (rest, None),
+    };
+    (Some(epoch.to_string()), Some(ver.to_string()), rel)
+}
+
+/// Like [`split_evr`], but splits the release at the first `-` as createrepo_c
+/// does in primary.xml (`2023-07-R1-x` is ver `2023`, rel `07-R1-x`). rpm
+/// itself splits at the last one; solvers rejoin `ver-rel`, so both resolve
+/// the same.
+fn split_evr_metadata(s: &str) -> (Option<String>, Option<String>, Option<String>) {
+    let (epoch, rest) = match s.split_once(':') {
+        Some((e, r)) if e.bytes().all(|b| b.is_ascii_digit()) && !e.is_empty() => (e, r),
+        _ => ("0", s),
+    };
+    let (ver, rel) = match rest.split_once('-') {
         Some((v, r)) => (v, Some(r.to_string())),
         None => (rest, None),
     };
@@ -564,9 +589,44 @@ mod tests {
         assert!(read_package(&data[..]).is_err());
     }
 
+    /// Lead, empty signature header and a main header with the given
+    /// (tag, type, offset, count) entries and data.
+    fn crafted(entries: &[(u32, u32, u32, u32)], data: &[u8], declared_data: u32) -> Vec<u8> {
+        let mut v = vec![0u8; LEAD_SIZE];
+        v[..4].copy_from_slice(&[0xed, 0xab, 0xee, 0xdb]);
+        v.extend(HEADER_MAGIC);
+        v.extend([0u8; 8]);
+        v.extend(HEADER_MAGIC);
+        v.extend((entries.len() as u32).to_be_bytes());
+        v.extend(declared_data.to_be_bytes());
+        for &(t, ty, off, n) in entries {
+            for x in [t, ty, off, n] {
+                v.extend(x.to_be_bytes());
+            }
+        }
+        v.extend(data);
+        v
+    }
+
+    /// Found by fuzzing: counts and sizes in a header are untrusted and
+    /// must not decide how much memory is allocated.
+    #[test]
+    fn hostile_counts_and_sizes() {
+        let name = (tag::NAME, 6, 0, 1);
+        let ok = crafted(&[name, (tag::BASENAMES, 8, 0, u32::MAX)], b"x\0", 2);
+        let p = read_package(&ok[..]).unwrap();
+        assert_eq!(p.name, "x");
+        assert!(p.files.is_empty());
+        // Declares 200 MiB of data but has two bytes.
+        let short = crafted(&[name], b"x\0", 200 << 20);
+        assert!(read_package(&short[..]).unwrap_err().to_string().contains("truncated"));
+    }
+
     #[test]
     fn evr() {
         assert_eq!(split_evr("1:2.0-3.el9"), (Some("1".into()), Some("2.0".into()), Some("3.el9".into())));
         assert_eq!(split_evr("2.0"), (Some("0".into()), Some("2.0".into()), None));
+        assert_eq!(split_evr("1-2-3"), (Some("0".into()), Some("1-2".into()), Some("3".into())));
+        assert_eq!(split_evr_metadata("2023-07-R1-x"), (Some("0".into()), Some("2023".into()), Some("07-R1-x".into())));
     }
 }

@@ -32,6 +32,11 @@ pub enum Fault {
     Corrupt,
     /// Ignore Range requests (always answer 200 with the full body).
     IgnoreRange,
+    /// Answer 200 with an endless body (hostile upstream), whether the file
+    /// exists or not; no Content-Length.
+    Endless,
+    /// Append this many bytes to the body (more than the metadata says).
+    Pad(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -186,6 +191,7 @@ async fn handle(State(inner): State<Arc<Mutex<Inner>>>, method: Method, uri: Uri
     let mut ignore_range = false;
     let mut truncate = None;
     let mut corrupt = false;
+    let mut pad = 0;
     for f in &faults {
         match f {
             Fault::Status(c) => return status(StatusCode::from_u16(*c).unwrap()),
@@ -193,6 +199,12 @@ async fn handle(State(inner): State<Arc<Mutex<Inner>>>, method: Method, uri: Uri
             Fault::Truncate(n) => truncate = Some(*n),
             Fault::Corrupt => corrupt = true,
             Fault::IgnoreRange => ignore_range = true,
+            Fault::Pad(n) => pad = *n,
+            Fault::Endless => {
+                let chunk = Bytes::from(vec![b'x'; 64 * 1024]);
+                let stream = futures_util::stream::repeat_with(move || Ok::<Bytes, std::io::Error>(chunk.clone()));
+                return Response::builder().status(StatusCode::OK).body(Body::from_stream(stream)).unwrap();
+            }
         }
     }
 
@@ -224,6 +236,7 @@ async fn handle(State(inner): State<Arc<Mutex<Inner>>>, method: Method, uri: Uri
         let mid = data.len() / 2;
         data[mid] ^= 0xff;
     }
+    data.resize(data.len() + pad, b'x');
     let total = data.len();
     let mut code = StatusCode::OK;
     let mut builder = Response::builder().header(header::ETAG, &etag).header(header::ACCEPT_RANGES, "bytes");
@@ -293,10 +306,9 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(deprecated)]
     async fn serves_with_faults() {
         // reqwest may be built with `rustls-no-provider` (feature unification).
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let srv = TestServer::start(crate::fixture("rpm/v1")).await;
         let c = reqwest::Client::new();
         let u = |p: &str| format!("{}{p}", srv.url());

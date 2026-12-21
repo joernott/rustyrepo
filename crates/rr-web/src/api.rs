@@ -41,6 +41,7 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ("delete", "/api/v1/repositories/{name}", ADMIN),
     ("post", "/api/v1/repositories/{name}/sync", OPERATOR),
     ("get", "/api/v1/repositories/{name}/snapshots", VIEWER),
+    ("get", "/api/v1/repositories/{name}/closure", VIEWER),
     ("get", "/api/v1/repositories/{name}/uploads", VIEWER),
     ("post", "/api/v1/repositories/{name}/uploads", OPERATOR),
     ("post", "/api/v1/repositories/{name}/uploads/remove", OPERATOR),
@@ -57,6 +58,7 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ("get", "/api/v1/jobs/{id}/events", VIEWER),
     ("post", "/api/v1/maintenance/gc", OPERATOR),
     ("post", "/api/v1/maintenance/verify", OPERATOR),
+    ("get", "/api/v1/maintenance/usage", OPERATOR),
     ("get", "/api/v1/keys", VIEWER),
     ("post", "/api/v1/keys", ADMIN),
     ("get", "/api/v1/keys/{name}", VIEWER),
@@ -104,6 +106,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/api/v1/repositories/{name}", get(repository).delete(delete_repository))
         .route("/api/v1/repositories/{name}/sync", post(sync))
         .route("/api/v1/repositories/{name}/snapshots", get(snapshots))
+        .route("/api/v1/repositories/{name}/closure", get(closure))
         .route("/api/v1/repositories/{name}/uploads", get(uploads).post(upload).layer(DefaultBodyLimit::disable()))
         .route("/api/v1/repositories/{name}/uploads/remove", post(remove_uploads))
         .route("/api/v1/snapshots/{id}", get(snapshot).delete(delete_snapshot))
@@ -117,6 +120,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/api/v1/jobs/{id}/events", get(job_events))
         .route("/api/v1/maintenance/gc", post(gc))
         .route("/api/v1/maintenance/verify", post(verify))
+        .route("/api/v1/maintenance/usage", get(usage))
         .route("/api/v1/keys", get(keys).post(create_key))
         .route("/api/v1/keys/{name}", get(key).delete(delete_key))
         .route("/api/v1/audit", get(audit))
@@ -211,17 +215,11 @@ async fn status(State(s): State<AppState>, Extension(p): Extension<Option<Princi
     });
     // Tokens limited to some repositories see only the counters.
     if p.as_ref().is_some_and(|p| p.repositories.is_none()) {
-        let disk = disk_usage(&ctx.paths.root);
+        let disk = rr_sync::maint::disk_space(&ctx.paths.root).map(|d| (d.total_bytes, d.free_bytes));
         v["disk"] = disk.map_or(Value::Null, |(total, free)| json!({"total_bytes": total, "free_bytes": free}));
         v["warnings"] = Value::Array(warnings(&s, disk).await?);
     }
     Ok(Json(v))
-}
-
-/// Size and free space of the file system holding the data directory.
-fn disk_usage(path: &std::path::Path) -> Option<(u64, u64)> {
-    let st = rustix::fs::statvfs(path).ok()?;
-    Some((st.f_blocks.saturating_mul(st.f_frsize), st.f_bavail.saturating_mul(st.f_frsize)))
 }
 
 /// Things an operator should look at: failed syncs, newly inaccessible
@@ -242,6 +240,15 @@ async fn warnings(s: &AppState, disk: Option<(u64, u64)>) -> Result<Vec<Value>, 
             out.push(json!({"kind": "job_failed", "repository": r.name, "job": j.id,
                 "message": format!("{} {} failed: {}", r.name, j.kind, j.error.as_deref().unwrap_or("unknown error"))}));
         }
+    }
+    let last_verify = JobFilter { kind: Some("verify".into()), limit: Some(1), ..Default::default() };
+    if let Some(j) = db.jobs(&last_verify).await?.into_iter().next()
+        && j.state == JobState::Failed
+    {
+        let n = |k: &str| j.stats[k].as_array().map_or(0, Vec::len);
+        out.push(json!({"kind": "verify_failed", "job": j.id,
+            "message": format!("pool verification found {} corrupt and {} missing file(s)",
+                n("corrupt"), n("missing"))}));
     }
     for (remote, n) in db.new_skips_since(now - 7 * 86_400).await? {
         out.push(json!({"kind": "newly_inaccessible", "remote": remote, "count": n,
@@ -432,6 +439,34 @@ struct DiffQuery {
     base: Option<i64>,
 }
 
+#[derive(Deserialize)]
+struct ClosureQuery {
+    /// Comma-separated repository names.
+    #[serde(default)]
+    lookaside: String,
+    snapshot: Option<i64>,
+    #[serde(default)]
+    newest: bool,
+}
+
+async fn closure(
+    State(s): State<AppState>,
+    Extension(p): Extension<Option<Principal>>,
+    Path(name): Path<String>,
+    Query(q): Query<ClosureQuery>,
+) -> ApiResult {
+    let lookaside: Vec<String> =
+        q.lookaside.split(',').map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
+    // A token limited to some repositories may only look at those.
+    if let Some(scope) = p.as_ref().and_then(|p| p.repositories.as_ref())
+        && let Some(other) = lookaside.iter().find(|l| !scope.contains(l))
+    {
+        return Err(ApiError(StatusCode::FORBIDDEN, format!("no access to repository {other}")));
+    }
+    let r = rr_sync::closure::closure(s.runner.context(), &name, q.snapshot, &lookaside, q.newest).await?;
+    Ok(to_json(&r))
+}
+
 async fn snapshot_diff(State(s): State<AppState>, Path(id): Path<i64>, Query(q): Query<DiffQuery>) -> ApiResult {
     Ok(to_json(&rr_sync::diff::diff_snapshots(s.runner.context(), id, q.base).await?))
 }
@@ -578,7 +613,9 @@ async fn jobs(State(s): State<AppState>, Query(q): Query<JobQuery>) -> ApiResult
         Some(st) => Some(st.parse::<JobState>().map_err(|_| ApiError::bad(format!("unknown state {st:?}")))?),
         None => None,
     };
-    let jobs = db.jobs(&JobFilter { repository_id, state, limit: Some(q.limit.unwrap_or(100).clamp(1, 1000)) }).await?;
+    let jobs = db
+        .jobs(&JobFilter { repository_id, state, limit: Some(q.limit.unwrap_or(100).clamp(1, 1000)), kind: None })
+        .await?;
     let names = repository_names(db).await?;
     Ok(Json(Value::Array(jobs.iter().map(|j| job_value(j, &names)).collect())))
 }
@@ -677,8 +714,24 @@ async fn job_events(
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
-async fn gc(State(s): State<AppState>, Extension(a): Extension<Actor>) -> ApiResult<(StatusCode, Json<Value>)> {
-    Ok(accepted(s.runner.submit(JobSpec::Gc, None, &a.0).await?))
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct GcRequest {
+    #[serde(default)]
+    dry_run: bool,
+}
+
+async fn gc(
+    State(s): State<AppState>,
+    Extension(a): Extension<Actor>,
+    body: Option<Json<GcRequest>>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let dry_run = body.map(|b| b.0).unwrap_or_default().dry_run;
+    Ok(accepted(s.runner.submit(JobSpec::Gc { dry_run }, None, &a.0).await?))
+}
+
+async fn usage(State(s): State<AppState>) -> ApiResult {
+    Ok(to_json(&rr_sync::maint::usage(s.runner.context()).await?))
 }
 
 async fn verify(State(s): State<AppState>, Extension(a): Extension<Actor>) -> ApiResult<(StatusCode, Json<Value>)> {
@@ -704,7 +757,7 @@ async fn create_key(
     Extension(a): Extension<Actor>,
     Json(k): Json<NewKey>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    let algo = match k.algo.as_deref().unwrap_or("ed25519") {
+    let algo = match k.algo.as_deref().unwrap_or("rsa4096") {
         "ed25519" => rr_pgp::KeyAlgo::Ed25519,
         "rsa4096" | "rsa" => rr_pgp::KeyAlgo::Rsa4096,
         other => return Err(ApiError::bad(format!("unknown algorithm {other:?} (ed25519, rsa4096)"))),

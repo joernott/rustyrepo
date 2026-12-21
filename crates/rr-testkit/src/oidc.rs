@@ -44,7 +44,7 @@ pub struct MockIdp {
 type S = Arc<Mutex<IdpState>>;
 
 fn sha256_b64url(data: &[u8]) -> String {
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(ring::digest::digest(&ring::digest::SHA256, data))
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, data))
 }
 
 async fn discovery(State(s): State<S>) -> Json<Value> {

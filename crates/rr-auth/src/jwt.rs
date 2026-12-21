@@ -1,10 +1,10 @@
 //! JSON Web Token signature verification (JWS compact form) against a JSON
-//! Web Key Set, using `ring`. Supports RS256/384/512, PS256/384/512,
+//! Web Key Set, using `aws-lc-rs`. Supports RS256/384/512, PS256/384/512,
 //! ES256/384 and EdDSA (Ed25519). Claims are checked by the caller.
 
+use aws_lc_rs::signature::{self, RsaPublicKeyComponents, UnparsedPublicKey, VerificationAlgorithm};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ring::signature::{self, RsaPublicKeyComponents, UnparsedPublicKey, VerificationAlgorithm};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -150,8 +150,8 @@ pub fn verify(token: &str, keys: &JwkSet) -> Result<Value, JwtError> {
 /// Signing, for tests (mock identity providers).
 #[doc(hidden)]
 pub mod testing {
-    use ring::rand::SystemRandom;
-    use ring::signature::{EcdsaKeyPair, Ed25519KeyPair, KeyPair, RsaKeyPair};
+    use aws_lc_rs::rand::SystemRandom;
+    use aws_lc_rs::signature::{EcdsaKeyPair, Ed25519KeyPair, KeyPair, RsaKeyPair};
 
     use super::*;
 
@@ -174,7 +174,7 @@ pub mod testing {
             let alg = &signature::ECDSA_P256_SHA256_FIXED_SIGNING;
             let rng = SystemRandom::new();
             let doc = EcdsaKeyPair::generate_pkcs8(alg, &rng).unwrap();
-            Self::Ec(kid.into(), EcdsaKeyPair::from_pkcs8(alg, doc.as_ref(), &rng).unwrap())
+            Self::Ec(kid.into(), EcdsaKeyPair::from_pkcs8(alg, doc.as_ref()).unwrap())
         }
         pub fn ed25519(kid: &str) -> Self {
             let doc = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
@@ -192,7 +192,7 @@ pub mod testing {
         pub fn jwk(&self) -> Jwk {
             match self {
                 Self::Rsa(kid, k) => {
-                    let c: RsaPublicKeyComponents<Vec<u8>> = k.public().into();
+                    let c: RsaPublicKeyComponents<Vec<u8>> = k.public_key().into();
                     Jwk {
                         kty: "RSA".into(),
                         kid: Some(kid.clone()),
@@ -233,7 +233,7 @@ pub mod testing {
             let rng = SystemRandom::new();
             let sig = match self {
                 Self::Rsa(_, k) => {
-                    let mut sig = vec![0; k.public().modulus_len()];
+                    let mut sig = vec![0; k.public_modulus_len()];
                     k.sign(&signature::RSA_PKCS1_SHA256, &rng, input.as_bytes(), &mut sig).unwrap();
                     sig
                 }

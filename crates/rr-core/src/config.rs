@@ -35,7 +35,7 @@ impl Default for Config {
             database: None,
             master_key: PathBuf::from("/etc/rustyrepo/master.key"),
             log: LogConfig::default(),
-            content: ListenerConfig { listen: "0.0.0.0:8080".parse().unwrap(), tls: None, directory_listing: true },
+            content: ListenerConfig { listen: "0.0.0.0:8080".parse().unwrap(), tls: None, directory_listing: false },
             admin: ListenerConfig { listen: "127.0.0.1:8081".parse().unwrap(), tls: None, directory_listing: false },
             sync: SyncConfig::default(),
             scheduler: SchedulerConfig::default(),
@@ -130,11 +130,20 @@ pub struct SchedulerConfig {
     /// Cron expression for garbage collection and job log retention
     /// (empty: disabled).
     pub maintenance: String,
+    /// Cron expression for re-hashing the whole pool and checking that every
+    /// referenced blob exists (empty: disabled). Reads every byte, so keep
+    /// it infrequent.
+    pub verify: String,
 }
 
 impl Default for SchedulerConfig {
     fn default() -> Self {
-        Self { missed_runs: MissedRuns::RunOnce, jitter: "0s".into(), maintenance: "30 3 * * *".into() }
+        Self {
+            missed_runs: MissedRuns::RunOnce,
+            jitter: "0s".into(),
+            maintenance: "30 3 * * *".into(),
+            verify: "0 4 * * 0".into(),
+        }
     }
 }
 

@@ -167,3 +167,42 @@ fn records(xml: &str) -> std::collections::BTreeMap<String, String> {
     .unwrap();
     out
 }
+
+#[tokio::test]
+async fn rebuild_from_several_remotes_merges_metadata() {
+    let (env, pubkey) = env_with_key().await;
+    let base = TestServer::start(fixture("rpm/v1")).await;
+    let up = common::vendor_upstream();
+    let vendor = TestServer::start(up.path()).await;
+    env.apply(&common::combined_config(&base.url(), &vendor.url())).await;
+    let r = sync_repository(&env.ctx, "combined", &SyncOptions::default()).await.unwrap();
+    // v1's five packages plus hello-1.2 and secret-tool-3.1; world-2.0 only once.
+    assert_eq!(r.packages, 7, "{r:?}");
+    let dir = env.public("combined");
+    let (names, texts) = check_repo(&dir, &pubkey);
+    assert_eq!(
+        names,
+        ["foo-1.0", "hello-1.0", "hello-1.1", "hello-1.2", "secret-tool-3.0", "secret-tool-3.1", "world-2.0"]
+    );
+    // The vendor package whose path v1 already uses moves below the remote's name.
+    assert!(texts["primary"].contains(r#"href="vendor/Packages/hello-1.1-1.noarch.rpm""#), "{}", texts["primary"]);
+    assert!(dir.join("vendor/Packages/hello-1.1-1.noarch.rpm").exists());
+
+    // updateinfo: both remotes' advisories, the first remote's on equal ids.
+    let ui = &texts["updateinfo"];
+    assert!(ui.contains("VENDOR-1") && ui.contains("TEST-2026:0002"), "{ui}");
+    assert_eq!(ui.matches("TEST-2026:0001").count(), 1, "{ui}");
+    assert!(ui.contains("hello bug fix") && !ui.contains("vendor copy"), "{ui}");
+
+    // comps: groups combined, the first remote's texts win.
+    let comps = &texts["group_gz"];
+    assert!(comps.contains("<name>Greetings</name>") && !comps.contains("Vendor greetings"), "{comps}");
+    assert!(comps.contains("vendor-extra") && comps.contains("<id>vendor</id>"), "{comps}");
+    assert_eq!(comps.matches(">hello</packagereq>").count(), 1, "hello is in greetings once: {comps}");
+    let md = rr_rpm::RepoMd::parse_bytes(&std::fs::read(dir.join("repodata/repomd.xml")).unwrap()).unwrap();
+    assert!(md.get("group").is_some() && md.get("group_gz").is_some());
+
+    // Unchanged upstreams: nothing to do.
+    let r = sync_repository(&env.ctx, "combined", &SyncOptions::default()).await.unwrap();
+    assert!(!r.changed);
+}

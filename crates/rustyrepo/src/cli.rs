@@ -101,8 +101,15 @@ pub enum Command {
     Gc(GcArgs),
     /// Add the files of an existing tree (reposync/rsync mirror) to the pool.
     Import(ImportArgs),
-    /// Re-hash every blob in the pool.
+    /// Re-hash every blob in the pool and check that every file a snapshot
+    /// or upload refers to is there.
     Verify,
+    /// Disk usage per repository and of the pool, and what `gc` would free.
+    Usage,
+    /// Requirements of a repository's packages that nothing in it or in the
+    /// lookaside repositories satisfies (like `dnf repoclosure`). Exits
+    /// with 1 if there are any.
+    Closure(ClosureArgs),
     /// Show jobs and their logs.
     Job {
         #[command(subcommand)]
@@ -372,6 +379,21 @@ pub enum SnapshotCommand {
 #[derive(Subcommand, Debug)]
 pub enum PublicationCommand {
     List,
+}
+
+#[derive(Args, Debug)]
+pub struct ClosureArgs {
+    pub repo: String,
+    /// Repository whose latest snapshot may satisfy requirements (repeat
+    /// for several), e.g. the distribution a vendor repository builds on.
+    #[arg(long, short = 'l')]
+    pub lookaside: Vec<String>,
+    /// Snapshot to check (default: the latest).
+    #[arg(long)]
+    pub snapshot: Option<i64>,
+    /// Check only the newest version of each package.
+    #[arg(long)]
+    pub newest: bool,
 }
 
 #[derive(Args, Debug)]

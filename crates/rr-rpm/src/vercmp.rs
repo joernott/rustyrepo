@@ -90,39 +90,68 @@ pub fn evr_cmp(a: (&str, &str, &str), b: (&str, &str, &str)) -> Ordering {
 }
 
 /// Shell-style glob with `*`, `?` and `[...]` classes.
+///
+/// Backtracks only to the last `*` (O(pattern × text)); recursion over
+/// every `*` was exponential (found by fuzzing).
 pub fn glob_match(pattern: &str, s: &str) -> bool {
-    fn m(p: &[u8], s: &[u8]) -> bool {
-        match p.first() {
-            None => s.is_empty(),
-            Some(b'*') => (0..=s.len()).any(|i| m(&p[1..], &s[i..])),
-            Some(b'?') => !s.is_empty() && m(&p[1..], &s[1..]),
-            Some(b'[') => {
-                let Some(end) = p.iter().skip(1).position(|&c| c == b']').map(|i| i + 1) else {
-                    return s.first() == Some(&b'[') && m(&p[1..], &s[1..]);
-                };
-                let Some(&c) = s.first() else { return false };
-                let mut class = &p[1..end];
-                let negate = matches!(class.first(), Some(b'!' | b'^'));
-                if negate {
-                    class = &class[1..];
-                }
-                let mut hit = false;
-                let mut i = 0;
-                while i < class.len() {
-                    if i + 2 < class.len() && class[i + 1] == b'-' {
-                        hit |= class[i] <= c && c <= class[i + 2];
-                        i += 3;
-                    } else {
-                        hit |= class[i] == c;
-                        i += 1;
-                    }
-                }
-                hit != negate && m(&p[end + 1..], &s[1..])
+    let (p, s) = (pattern.as_bytes(), s.as_bytes());
+    let (mut pi, mut si) = (0, 0);
+    // Pattern position after the last `*` and the text position it matched up to.
+    let mut star: Option<(usize, usize)> = None;
+    while si < s.len() {
+        if pi < p.len() {
+            if p[pi] == b'*' {
+                star = Some((pi + 1, si));
+                pi += 1;
+                continue;
             }
-            Some(&c) => s.first() == Some(&c) && m(&p[1..], &s[1..]),
+            if let Some(len) = single(&p[pi..], s[si]) {
+                pi += len;
+                si += 1;
+                continue;
+            }
+        }
+        match star {
+            Some((sp, ss)) => {
+                pi = sp;
+                si = ss + 1;
+                star = Some((sp, ss + 1));
+            }
+            None => return false,
         }
     }
-    m(pattern.as_bytes(), s.as_bytes())
+    p[pi..].iter().all(|&c| c == b'*')
+}
+
+/// Does the first pattern token (`?`, `[...]` or a literal) match `c`?
+/// Returns the token's length.
+fn single(p: &[u8], c: u8) -> Option<usize> {
+    match p[0] {
+        b'?' => Some(1),
+        b'[' => {
+            let Some(end) = p.iter().skip(1).position(|&c| c == b']').map(|i| i + 1) else {
+                return (c == b'[').then_some(1);
+            };
+            let mut class = &p[1..end];
+            let negate = matches!(class.first(), Some(b'!' | b'^'));
+            if negate {
+                class = &class[1..];
+            }
+            let mut hit = false;
+            let mut i = 0;
+            while i < class.len() {
+                if i + 2 < class.len() && class[i + 1] == b'-' {
+                    hit |= class[i] <= c && c <= class[i + 2];
+                    i += 3;
+                } else {
+                    hit |= class[i] == c;
+                    i += 1;
+                }
+            }
+            (hit != negate).then_some(end + 1)
+        }
+        l => (l == c).then_some(1),
+    }
 }
 
 #[cfg(test)]
@@ -206,5 +235,16 @@ mod tests {
         assert!(glob_match("lib[a-c]x", "libbx"));
         assert!(!glob_match("lib[!a-c]x", "libbx"));
         assert!(glob_match("*", ""));
+        assert!(glob_match("a*b*c", "aXbYbZc"));
+        assert!(!glob_match("a*b*c", "aXbYbZ"));
+        assert!(glob_match("*[0-9]", "foo7"));
+        assert!(glob_match("[x", "[x"));
+        assert!(glob_match("**a**", "bab"));
+        assert!(!glob_match("?", ""));
+        // Many stars against a near miss: linear, not exponential (fuzzing).
+        let t = std::time::Instant::now();
+        assert!(!glob_match(&"*a".repeat(40), &"a".repeat(39)));
+        assert!(!glob_match(&format!("{}b", "*".repeat(30)), &"a".repeat(5000)));
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "{:?}", t.elapsed());
     }
 }

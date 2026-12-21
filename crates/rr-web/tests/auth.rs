@@ -30,11 +30,10 @@ impl Drop for Daemon {
     }
 }
 
-#[allow(deprecated)] // ring provider, see rr_fetch::http::init_crypto
 fn client() -> reqwest::Client {
     static C: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     C.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap()
     })
     .clone()
@@ -168,6 +167,11 @@ async fn route_role_matrix() {
     assert_eq!(r.status(), StatusCode::OK);
     let r = d.req(Method::POST, "/api/v1/repositories/el8/sync").bearer_auth(&scoped).send().await.unwrap();
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    // A lookaside repository outside the scope is refused as well.
+    let r =
+        d.req(Method::GET, "/api/v1/repositories/el9/closure?lookaside=el8").bearer_auth(&scoped).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert!(r.text().await.unwrap().contains("el8"));
     let me: Value =
         d.req(Method::GET, "/api/v1/auth/me").bearer_auth(&scoped).send().await.unwrap().json().await.unwrap();
     assert_eq!((me["principal"].as_str(), me["role"].as_str()), (Some("token:scoped"), Some("operator")));
