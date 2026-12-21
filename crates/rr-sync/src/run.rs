@@ -28,11 +28,26 @@ pub async fn sync_repository(ctx: &Context, name: &str, opts: &SyncOptions) -> R
         if spec.remotes.is_empty() {
             return match (format, spec.strategy) {
                 (Format::Rpm, Strategy::Rebuild) => {
-                    crate::rpm_rebuild::sync_rebuild(ctx, &row, &spec, None, opts.force, opts.job_id).await
+                    crate::rpm_rebuild::sync_rebuild(ctx, &row, &spec, Vec::new(), opts.force, opts.job_id).await
                 }
                 (Format::Deb, Strategy::Rebuild) => crate::deb::sync_rebuild(ctx, &row, &spec, opts.job_id).await,
                 _ => Err(SyncError::Config(format!("repository {name} has no remote to sync from"))),
             };
+        }
+        if (format, spec.strategy) == (Format::Rpm, Strategy::Rebuild) {
+            // Rebuild may combine several remotes (in priority order).
+            let mut specs = Vec::new();
+            for name in &spec.remotes {
+                specs.push(ctx.remote_spec(name).await?);
+            }
+            let mut srcs = Vec::new();
+            for (row, remote) in &specs {
+                let transport =
+                    rr_fetch::build_transport(remote, &ctx.config.sync, &ctx.paths.staging, ctx.master_key.as_ref())
+                        .await?;
+                srcs.push(crate::rpm_prune::RemoteSource { id: row.id, spec: remote, transport });
+            }
+            return crate::rpm_rebuild::sync_rebuild(ctx, &row, &spec, srcs, opts.force, opts.job_id).await;
         }
         let (remote_row, remote) = ctx.remote_spec(&spec.remotes[0]).await?;
         let transport =
@@ -44,9 +59,6 @@ pub async fn sync_repository(ctx: &Context, name: &str, opts: &SyncOptions) -> R
             }
             (Format::Rpm, Strategy::Prune) => {
                 crate::rpm_prune::sync_prune(ctx, &row, &spec, src, opts.force, opts.job_id).await
-            }
-            (Format::Rpm, Strategy::Rebuild) => {
-                crate::rpm_rebuild::sync_rebuild(ctx, &row, &spec, Some(src), opts.force, opts.job_id).await
             }
             (Format::Deb, Strategy::Mirror) => {
                 crate::deb::sync_mirror(ctx, &row, &spec, &remote, src.transport, opts.force, opts.job_id).await

@@ -6,6 +6,7 @@ pub mod createrepo;
 pub mod dom;
 pub mod generate;
 pub mod header;
+pub mod merge;
 pub mod modules;
 pub mod primary;
 pub mod prune;

@@ -167,6 +167,88 @@ pub fn rewrite_records<R: BufRead, W: Write>(
     Ok((kept, writer.into_inner()))
 }
 
+/// Like [`rewrite_records`] over several documents: the prolog and root start
+/// tag come from the first document, the records from all of them in order.
+pub fn merge_records<'a, W: Write>(
+    inputs: Vec<Box<dyn BufRead + 'a>>,
+    w: W,
+    mut record: impl FnMut(&mut Elem) -> Result<bool>,
+) -> Result<(u64, W)> {
+    let mut writer = Writer::new(w);
+    let mut root: Option<BytesStart<'static>> = None;
+    let mut kept = 0u64;
+    for (i, r) in inputs.into_iter().enumerate() {
+        let first = i == 0;
+        let mut reader = Reader::from_reader(r);
+        let mut buf = Vec::new();
+        let mut depth = 0usize;
+        loop {
+            buf.clear();
+            let ev = reader.read_event_into(&mut buf)?.into_owned();
+            match ev {
+                Event::Start(s) if depth == 0 => {
+                    if first {
+                        writer.write_event(Event::Start(s.borrow()))?;
+                        writer.write_event(Event::Text(BytesText::from_escaped("\n")))?;
+                        root = Some(s);
+                    }
+                    depth = 1;
+                }
+                // An empty root (`<updates/>`): no records.
+                Event::Empty(s) if depth == 0 => {
+                    if first {
+                        writer.write_event(Event::Start(s.borrow()))?;
+                        writer.write_event(Event::Text(BytesText::from_escaped("\n")))?;
+                        root = Some(s);
+                    }
+                }
+                Event::Start(s) => {
+                    let mut e = read_elem(&mut reader, &mut buf, s)?;
+                    if record(&mut e)? {
+                        e.write(&mut writer)?;
+                        writer.write_event(Event::Text(BytesText::from_escaped("\n")))?;
+                        kept += 1;
+                    }
+                }
+                Event::Empty(s) => {
+                    let mut e = Elem { start: s, children: Vec::new(), empty: true };
+                    if record(&mut e)? {
+                        e.write(&mut writer)?;
+                        writer.write_event(Event::Text(BytesText::from_escaped("\n")))?;
+                        kept += 1;
+                    }
+                }
+                Event::End(_) => depth = 0,
+                Event::Eof => break,
+                Event::Text(t) if t.as_ref().trim_ascii().is_empty() => {}
+                // Declaration, doctype and comments outside the root: first document only.
+                other if depth == 0 => {
+                    if first {
+                        writer.write_event(other)?;
+                        writer.write_event(Event::Text(BytesText::from_escaped("\n")))?;
+                    }
+                }
+                other => writer.write_event(other)?,
+            }
+        }
+    }
+    let root = root.ok_or_else(|| RpmError::Invalid("no XML document to merge".into()))?;
+    writer.write_event(Event::End(BytesEnd::new(root.name().as_ref().to_string())))?;
+    writer.write_event(Event::Text(BytesText::from_escaped("\n")))?;
+    Ok((kept, writer.into_inner()))
+}
+
+/// All records (children of the root) of a document, in memory; for small
+/// documents such as comps.
+pub fn read_records<R: BufRead>(r: R) -> Result<Vec<Elem>> {
+    let mut out = Vec::new();
+    merge_records(vec![Box::new(r)], std::io::sink(), |e| {
+        out.push(e.clone());
+        Ok(false)
+    })?;
+    Ok(out)
+}
+
 /// Returns a copy of `s` with attribute `name` set to `value`.
 pub fn set_attr(s: &BytesStart<'_>, name: &str, value: &str) -> BytesStart<'static> {
     let mut out = BytesStart::new(s.name().as_ref().to_string());

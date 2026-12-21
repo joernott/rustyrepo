@@ -89,3 +89,76 @@ pub fn check_repo(dir: &Path, public_key: &str) -> (Vec<String>, HashMap<String,
     names.sort();
     (names, texts)
 }
+
+/// A second upstream next to tests/fixtures/rpm/v1: one new package, one
+/// that v1 has too, and another package at a path v1 already uses; its own
+/// comps and updateinfo.
+pub fn vendor_upstream() -> tempfile::TempDir {
+    use rr_rpm::compress::Compression;
+    let up = tempfile::tempdir().unwrap();
+    let pk = up.path().join("Packages");
+    std::fs::create_dir_all(&pk).unwrap();
+    std::fs::copy(fixture("rpm/v2/Packages/hello-1.2-1.noarch.rpm"), pk.join("hello-1.2-1.noarch.rpm")).unwrap();
+    std::fs::copy(fixture("rpm/v1/Packages/world-2.0-1.noarch.rpm"), pk.join("world-2.0-1.noarch.rpm")).unwrap();
+    std::fs::copy(fixture("rpm/v2/Packages/secret-tool-3.1-1.x86_64.rpm"), pk.join("hello-1.1-1.noarch.rpm")).unwrap();
+    let comps = up.path().join("comps.xml");
+    std::fs::write(
+        &comps,
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<comps>
+  <group><id>greetings</id><name>Vendor greetings</name><packagelist>
+    <packagereq type="mandatory">hello</packagereq><packagereq type="optional">vendor-extra</packagereq>
+  </packagelist></group>
+  <group><id>vendor</id><name>Vendor tools</name><packagelist><packagereq>secret-tool</packagereq></packagelist></group>
+</comps>"#,
+    )
+    .unwrap();
+    let opts = rr_rpm::createrepo::Options { groupfile: Some(comps), ..Default::default() };
+    rr_rpm::createrepo::createrepo(up.path(), &opts).unwrap();
+    // updateinfo: one advisory for the new package, one id that v1 uses too.
+    let ui = r#"<?xml version="1.0" encoding="UTF-8"?>
+<updates>
+  <update type="enhancement"><id>VENDOR-1</id><title>hello 1.2</title><pkglist><collection short="v">
+    <package name="hello" version="1.2" release="1" epoch="0" arch="noarch"><filename>hello-1.2-1.noarch.rpm</filename></package>
+  </collection></pkglist></update>
+  <update type="bugfix"><id>TEST-2026:0001</id><title>vendor copy</title><pkglist><collection short="v">
+    <package name="hello" version="1.2" release="1" epoch="0" arch="noarch"><filename>hello-1.2-1.noarch.rpm</filename></package>
+  </collection></pkglist></update>
+</updates>"#;
+    let repodata = up.path().join("repodata");
+    let d = rr_rpm::createrepo::write_md_file(&repodata, "updateinfo", "updateinfo.xml", Compression::Gz, 1, |w| {
+        w.write_all(ui.as_bytes())
+    })
+    .unwrap();
+    let mut md = rr_rpm::RepoMd::parse_bytes(&std::fs::read(repodata.join("repomd.xml")).unwrap()).unwrap();
+    md.data.push(d);
+    std::fs::write(repodata.join("repomd.xml"), md.to_xml()).unwrap();
+    up
+}
+
+/// Repository `combined`: rebuild from remotes `base` (v1, signed) and
+/// `vendor`, published at `combined`.
+pub fn combined_config(base: &str, vendor: &str) -> String {
+    format!(
+        r#"
+[[remote]]
+name = "base"
+type = "rpm"
+url = "{base}"
+gpg_keys = ["{}"]
+
+[[remote]]
+name = "vendor"
+type = "rpm"
+url = "{vendor}"
+
+[[repository]]
+name = "combined"
+remotes = ["base", "vendor"]
+strategy = "rebuild"
+signing_key = "ours"
+publications = [{{ path = "combined", follow = "latest" }}]
+"#,
+        key()
+    )
+}

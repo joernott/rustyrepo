@@ -511,11 +511,7 @@ impl RepositorySpec {
                     return Err(format!("repository {n}: strategy prune needs signing_key"));
                 }
             }
-            Strategy::Rebuild => {
-                if self.remotes.len() > 1 {
-                    return Err(format!("repository {n}: strategy rebuild supports at most one remote for now"));
-                }
-            }
+            Strategy::Rebuild => {}
         }
         if self.resign && self.strategy != Strategy::Mirror {
             return Err(format!("repository {n}: resign only applies to strategy mirror"));
