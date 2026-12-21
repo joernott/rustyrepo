@@ -1,0 +1,290 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use reqwest::StatusCode;
+use rr_core::config::Config;
+use rr_core::logging::JobLogs;
+use rr_core::secrets::MasterKey;
+use rr_jobs::JobRunner;
+use rr_testkit::fixture;
+use rr_testkit::http::TestServer;
+use rr_web::{AppState, Listener};
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+struct Daemon {
+    _dir: tempfile::TempDir,
+    content: String,
+    admin: String,
+    token: String,
+    state: AppState,
+    stop: CancellationToken,
+    _upstream: TestServer,
+}
+
+#[allow(deprecated)] // ring provider, see rr_fetch::http::init_crypto
+fn client() -> reqwest::Client {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap()
+}
+
+async fn start() -> Daemon {
+    let upstream = TestServer::start(fixture("rpm/v1")).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config =
+        Config { data_dir: dir.path().join("data"), master_key: dir.path().join("master.key"), ..Default::default() };
+    config.content.listen = "127.0.0.1:0".parse().unwrap();
+    config.admin.listen = "127.0.0.1:0".parse().unwrap();
+    MasterKey::load_or_create(&config.master_key).unwrap();
+    let ctx = Arc::new(rr_sync::Context::open(config).await.unwrap());
+    let logs = JobLogs::new(&ctx.paths.job_logs);
+    rr_core::logging::init(rr_core::config::LogFormat::Text, "info", Some(&logs));
+    let toml = format!(
+        r#"
+[[remote]]
+name = "up"
+type = "rpm"
+url = "{}"
+
+[[repository]]
+name = "el9"
+remotes = ["up"]
+publications = [
+  {{ path = "el9/os", follow = "latest" }},
+  {{ path = "private/el9", follow = "latest", access = {{ users = ["alice"] }} }},
+  {{ path = "lan/el9", follow = "latest", access = {{ allow = ["10.0.0.0/8"] }} }},
+  {{ path = "el9/prod" }},
+]
+
+[[repository]]
+name = "local"
+type = "rpm"
+strategy = "rebuild"
+sources = ["upload"]
+signing_key = "ours"
+publications = [{{ path = "local", follow = "latest" }}]
+"#,
+        upstream.url()
+    );
+    rr_sync::keys::generate(&ctx, "ours", "T <t@example.invalid>", rr_pgp::KeyAlgo::Ed25519).await.unwrap();
+    rr_sync::apply::apply(&ctx, &rr_core::model::ApplyFile::parse(&toml).unwrap(), false).await.unwrap();
+    let (token, hash) = rr_web::auth::new_token();
+    ctx.db.create_api_token("ci", &hash, "test").await.unwrap();
+    ctx.db.set_content_user("alice", &rr_web::auth::hash_password("s3cret")).await.unwrap();
+    let runner = JobRunner::new(ctx.clone(), logs);
+    let state = AppState::new(runner.clone()).await;
+    let stop = CancellationToken::new();
+    let c = Listener::bind("content", &ctx.config.content).await.unwrap();
+    let a = Listener::bind("admin", &ctx.config.admin).await.unwrap();
+    let (content, admin) = (format!("http://{}", c.local_addr()), format!("http://{}", a.local_addr()));
+    tokio::spawn(c.serve(rr_web::content_router(state.clone()), stop.clone()));
+    tokio::spawn(a.serve(rr_web::admin_router(state.clone()), stop.clone()));
+    tokio::spawn({
+        let r = runner.clone();
+        async move { r.run().await }
+    });
+    Daemon { _dir: dir, content, admin, token, state, stop, _upstream: upstream }
+}
+
+impl Daemon {
+    fn api(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        client().request(method, format!("{}{path}", self.admin)).bearer_auth(&self.token)
+    }
+
+    async fn wait_job(&self, id: i64) -> Value {
+        for _ in 0..400 {
+            let j: Value = self
+                .api(reqwest::Method::GET, &format!("/api/v1/jobs/{id}"))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if !matches!(j["state"].as_str(), Some("queued" | "running")) {
+                return j;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("job {id} did not finish");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn api_and_content() {
+    let d = start().await;
+    let c = client();
+    use reqwest::Method as M;
+
+    // Unauthenticated: health yes, API no.
+    assert_eq!(c.get(format!("{}/healthz", d.admin)).send().await.unwrap().status(), StatusCode::OK);
+    assert_eq!(c.get(format!("{}/readyz", d.admin)).send().await.unwrap().status(), StatusCode::OK);
+    assert_eq!(c.get(format!("{}/api/v1/status", d.admin)).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    let r = c.get(format!("{}/api/v1/status", d.admin)).bearer_auth("rr_wrong").send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let st: Value = d.api(M::GET, "/api/v1/status").send().await.unwrap().json().await.unwrap();
+    assert_eq!(st["repositories"], 2);
+
+    // Sync via the API, follow the log via SSE.
+    let r = d.api(M::POST, "/api/v1/repositories/el9/sync").json(&json!({"force": false})).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    let job = r.json::<Value>().await.unwrap()["job"].as_i64().unwrap();
+    let sse = d.api(M::GET, &format!("/api/v1/jobs/{job}/events")).send().await.unwrap();
+    assert_eq!(sse.headers()["content-type"], "text/event-stream");
+    let text = tokio::time::timeout(Duration::from_secs(20), sse.text()).await.unwrap().unwrap();
+    assert!(text.contains("event: log") && text.contains("snapshot"), "{text}");
+    assert!(text.contains("event: end") && text.contains("\"succeeded\""), "{text}");
+    let j = d.wait_job(job).await;
+    assert_eq!(j["stats"]["packages"], 5);
+    let log = d.api(M::GET, &format!("/api/v1/jobs/{job}/log")).send().await.unwrap();
+    let next: u64 = log.headers()["x-log-offset"].to_str().unwrap().parse().unwrap();
+    assert!(next > 0 && log.text().await.unwrap().contains("published"));
+    assert_eq!(
+        d.api(M::GET, &format!("/api/v1/jobs/{job}/log?offset={next}")).send().await.unwrap().text().await.unwrap(),
+        ""
+    );
+    assert_eq!(d.api(M::GET, "/api/v1/jobs/999").send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        d.api(M::POST, &format!("/api/v1/jobs/{job}/cancel")).send().await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+
+    // Content: GET, HEAD, ETag/304, Range, listing, redirects.
+    let url = format!("{}/el9/os/repodata/repomd.xml", d.content);
+    let full = c.get(&url).send().await.unwrap();
+    assert_eq!(full.status(), StatusCode::OK);
+    assert_eq!(full.headers()["cache-control"], "no-cache");
+    let etag = full.headers()["etag"].to_str().unwrap().to_string();
+    let body = full.bytes().await.unwrap();
+    assert_eq!(&body[..], &std::fs::read(fixture("rpm/v1/repodata/repomd.xml")).unwrap()[..]);
+    let head = c.head(&url).send().await.unwrap();
+    assert_eq!(head.headers()["content-length"], body.len().to_string().as_str());
+    assert_eq!(c.get(&url).header("If-None-Match", &etag).send().await.unwrap().status(), StatusCode::NOT_MODIFIED);
+    let part = c.get(&url).header("Range", "bytes=10-19").send().await.unwrap();
+    assert_eq!(part.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(part.headers()["content-range"], format!("bytes 10-19/{}", body.len()).as_str());
+    assert_eq!(&part.bytes().await.unwrap()[..], &body[10..20]);
+    let stale = c.get(&url).header("Range", "bytes=0-9").header("If-Range", "\"old\"").send().await.unwrap();
+    assert_eq!(stale.status(), StatusCode::OK);
+    assert_eq!(
+        c.get(&url).header("Range", "bytes=99999-").send().await.unwrap().status(),
+        StatusCode::RANGE_NOT_SATISFIABLE
+    );
+    let pkg = c.get(format!("{}/el9/os/Packages/hello-1.0-1.noarch.rpm", d.content)).send().await.unwrap();
+    assert_eq!(pkg.headers()["content-type"], "application/x-rpm");
+    assert_eq!(pkg.headers()["cache-control"], "public, max-age=3600");
+    let dir = c.get(format!("{}/el9/os", d.content)).send().await.unwrap();
+    assert_eq!(dir.status(), StatusCode::MOVED_PERMANENTLY);
+    let listing = c.get(format!("{}/el9/os/", d.content)).send().await.unwrap().text().await.unwrap();
+    assert!(listing.contains("href=\"repodata/\"") && listing.contains("Packages/"), "{listing}");
+    for bad in ["/el9/os/../../master.key", "/el9/%2e%2e/%2e%2e/rustyrepo.db", "/el9/os/.hidden", "/nope"] {
+        assert_eq!(c.get(format!("{}{bad}", d.content)).send().await.unwrap().status(), StatusCode::NOT_FOUND, "{bad}");
+    }
+    assert_eq!(c.post(&url).send().await.unwrap().status(), StatusCode::METHOD_NOT_ALLOWED);
+
+    // Access rules.
+    let p = format!("{}/private/el9/repodata/repomd.xml", d.content);
+    assert_eq!(c.get(&p).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(c.get(&p).basic_auth("alice", Some("wrong")).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(c.get(&p).basic_auth("alice", Some("s3cret")).send().await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        c.get(format!("{}/lan/el9/repodata/repomd.xml", d.content)).send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // Promotion: pinned publication gets the snapshot of el9/os.
+    let r = d.api(M::PUT, "/api/v1/publications/el9/prod").json(&json!({"source": "el9/os"})).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
+    assert_eq!(
+        c.get(format!("{}/el9/prod/repodata/repomd.xml", d.content)).send().await.unwrap().status(),
+        StatusCode::OK
+    );
+    let pubs: Value = d.api(M::GET, "/api/v1/publications").send().await.unwrap().json().await.unwrap();
+    assert_eq!(pubs.as_array().unwrap().len(), 5);
+
+    // Upload via multipart, then remove.
+    let form = reqwest::multipart::Form::new()
+        .part(
+            "file",
+            reqwest::multipart::Part::bytes(std::fs::read(fixture("rpm/v1/Packages/hello-1.0-1.noarch.rpm")).unwrap())
+                .file_name("hello-1.0-1.noarch.rpm"),
+        )
+        .part(
+            "file",
+            reqwest::multipart::Part::bytes(std::fs::read(fixture("rpm/v1/Packages/world-2.0-1.noarch.rpm")).unwrap())
+                .file_name("world-2.0-1.noarch.rpm"),
+        );
+    let r = d.api(M::POST, "/api/v1/repositories/local/uploads").multipart(form).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    let j = d.wait_job(r.json::<Value>().await.unwrap()["job"].as_i64().unwrap()).await;
+    assert_eq!(j["state"], "succeeded", "{j}");
+    assert_eq!(j["stats"]["added"].as_array().unwrap().len(), 2);
+    let ups: Value = d.api(M::GET, "/api/v1/repositories/local/uploads").send().await.unwrap().json().await.unwrap();
+    assert_eq!(ups.as_array().unwrap().len(), 2);
+    assert_eq!(
+        c.get(format!("{}/local/repodata/repomd.xml.asc", d.content)).send().await.unwrap().status(),
+        StatusCode::OK
+    );
+    let bad = reqwest::multipart::Form::new()
+        .part("file", reqwest::multipart::Part::bytes(vec![1, 2]).file_name("../evil.sh"));
+    assert_eq!(
+        d.api(M::POST, "/api/v1/repositories/local/uploads").multipart(bad).send().await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    let r = d
+        .api(M::POST, "/api/v1/repositories/local/uploads/remove")
+        .json(&json!({"patterns": ["world"]}))
+        .send()
+        .await
+        .unwrap();
+    let j = d.wait_job(r.json::<Value>().await.unwrap()["job"].as_i64().unwrap()).await;
+    assert_eq!(j["stats"]["removed"].as_array().unwrap().len(), 1);
+
+    // Apply and export.
+    let r = d
+        .api(M::POST, "/api/v1/apply?dry_run=true")
+        .header("content-type", "application/toml")
+        .body("[[remote]]\nname = \"x\"\ntype = \"rpm\"\nurl = \"http://example.invalid/\"\n")
+        .send()
+        .await
+        .unwrap();
+    let rep: Value = r.json().await.unwrap();
+    assert_eq!(rep["changes"][0]["action"], "create");
+    let r = d
+        .api(M::POST, "/api/v1/apply")
+        .header("content-type", "application/toml")
+        .body("not toml [")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let exported = d.api(M::GET, "/api/v1/export").send().await.unwrap().text().await.unwrap();
+    assert!(exported.contains("name = \"el9\"") && !exported.contains("name = \"x\""));
+
+    // Keys, audit, gc, metrics, OpenAPI.
+    let keys: Value = d.api(M::GET, "/api/v1/keys").send().await.unwrap().json().await.unwrap();
+    assert_eq!(keys[0]["name"], "ours");
+    assert!(keys[0].get("secret_key").is_none());
+    let pk = d.api(M::GET, "/api/v1/keys/ours").send().await.unwrap().text().await.unwrap();
+    assert!(pk.starts_with("-----BEGIN PGP PUBLIC KEY BLOCK-----"));
+    let audit: Value = d.api(M::GET, "/api/v1/audit").send().await.unwrap().json().await.unwrap();
+    assert!(audit.as_array().unwrap().iter().any(|a| a["action"] == "publish" && a["actor"] == "token:ci"));
+    let r = d.api(M::POST, "/api/v1/maintenance/gc").send().await.unwrap();
+    let j = d.wait_job(r.json::<Value>().await.unwrap()["job"].as_i64().unwrap()).await;
+    assert_eq!(j["state"], "succeeded");
+    let m = c.get(format!("{}/metrics", d.admin)).send().await.unwrap().text().await.unwrap();
+    assert!(m.contains("rustyrepo_jobs{state=\"succeeded\"}"), "{m}");
+    assert!(m.contains("rustyrepo_repository_last_success_timestamp_seconds{repository=\"el9\"}"));
+    assert!(m.contains("rustyrepo_content_requests_total{code=\"2xx\"}"));
+    let doc: Value = d.api(M::GET, "/api/v1/openapi.json").send().await.unwrap().json().await.unwrap();
+    assert_eq!(doc["openapi"], "3.1.0");
+
+    // Deleting a repository unpublishes it.
+    assert_eq!(d.api(M::DELETE, "/api/v1/repositories/local").send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        c.get(format!("{}/local/repodata/repomd.xml", d.content)).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    let _ = &d.state;
+    d.stop.cancel();
+}

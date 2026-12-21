@@ -1,0 +1,648 @@
+//! REST API `/api/v1` (admin listener). Documented in `openapi.json`.
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::time::Duration;
+
+use axum::Json;
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Extension, Router};
+use rr_core::model::ApplyFile;
+use rr_db::{DbError, JobFilter, JobState};
+use rr_jobs::{JobError, JobSpec};
+use rr_sync::SyncError;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+
+use crate::AppState;
+use crate::auth::Actor;
+
+/// Every route of the API: (method, path). The OpenAPI document must list
+/// exactly these (checked by a test).
+pub const ROUTES: &[(&str, &str)] = &[
+    ("get", "/api/v1/status"),
+    ("post", "/api/v1/apply"),
+    ("get", "/api/v1/export"),
+    ("get", "/api/v1/remotes"),
+    ("get", "/api/v1/remotes/{name}"),
+    ("delete", "/api/v1/remotes/{name}"),
+    ("get", "/api/v1/remotes/{name}/skips"),
+    ("post", "/api/v1/remotes/{name}/recheck"),
+    ("get", "/api/v1/repositories"),
+    ("get", "/api/v1/repositories/{name}"),
+    ("delete", "/api/v1/repositories/{name}"),
+    ("post", "/api/v1/repositories/{name}/sync"),
+    ("get", "/api/v1/repositories/{name}/snapshots"),
+    ("get", "/api/v1/repositories/{name}/uploads"),
+    ("post", "/api/v1/repositories/{name}/uploads"),
+    ("post", "/api/v1/repositories/{name}/uploads/remove"),
+    ("get", "/api/v1/snapshots/{id}"),
+    ("delete", "/api/v1/snapshots/{id}"),
+    ("get", "/api/v1/publications"),
+    ("put", "/api/v1/publications/{path}"),
+    ("delete", "/api/v1/publications/{path}"),
+    ("get", "/api/v1/jobs"),
+    ("get", "/api/v1/jobs/{id}"),
+    ("post", "/api/v1/jobs/{id}/cancel"),
+    ("get", "/api/v1/jobs/{id}/log"),
+    ("get", "/api/v1/jobs/{id}/events"),
+    ("post", "/api/v1/maintenance/gc"),
+    ("post", "/api/v1/maintenance/verify"),
+    ("get", "/api/v1/keys"),
+    ("post", "/api/v1/keys"),
+    ("get", "/api/v1/keys/{name}"),
+    ("delete", "/api/v1/keys/{name}"),
+    ("get", "/api/v1/audit"),
+    ("get", "/api/v1/openapi.json"),
+];
+
+pub const OPENAPI: &str = include_str!("../openapi.json");
+
+pub fn router(state: AppState) -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/status", get(status))
+        .route("/api/v1/apply", post(apply))
+        .route("/api/v1/export", get(export))
+        .route("/api/v1/remotes", get(remotes))
+        .route("/api/v1/remotes/{name}", get(remote).delete(delete_remote))
+        .route("/api/v1/remotes/{name}/skips", get(skips))
+        .route("/api/v1/remotes/{name}/recheck", post(recheck))
+        .route("/api/v1/repositories", get(repositories))
+        .route("/api/v1/repositories/{name}", get(repository).delete(delete_repository))
+        .route("/api/v1/repositories/{name}/sync", post(sync))
+        .route("/api/v1/repositories/{name}/snapshots", get(snapshots))
+        .route("/api/v1/repositories/{name}/uploads", get(uploads).post(upload).layer(DefaultBodyLimit::disable()))
+        .route("/api/v1/repositories/{name}/uploads/remove", post(remove_uploads))
+        .route("/api/v1/snapshots/{id}", get(snapshot).delete(delete_snapshot))
+        .route("/api/v1/publications", get(publications))
+        .route("/api/v1/publications/{*path}", axum::routing::put(publish).delete(unpublish))
+        .route("/api/v1/jobs", get(jobs))
+        .route("/api/v1/jobs/{id}", get(job))
+        .route("/api/v1/jobs/{id}/cancel", post(cancel_job))
+        .route("/api/v1/jobs/{id}/log", get(job_log))
+        .route("/api/v1/jobs/{id}/events", get(job_events))
+        .route("/api/v1/maintenance/gc", post(gc))
+        .route("/api/v1/maintenance/verify", post(verify))
+        .route("/api/v1/keys", get(keys).post(create_key))
+        .route("/api/v1/keys/{name}", get(key).delete(delete_key))
+        .route("/api/v1/audit", get(audit))
+        .route("/api/v1/openapi.json", get(openapi))
+        .route_layer(axum::middleware::from_fn_with_state(state.clone(), crate::auth::require_token))
+        .route_layer(axum::middleware::from_fn_with_state(state, count_request))
+}
+
+async fn count_request(
+    State(state): State<AppState>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    state.metrics.api_request();
+    next.run(req).await
+}
+
+// ------------------------------------------------------------------ errors
+
+#[derive(Debug)]
+pub struct ApiError(StatusCode, String);
+
+impl ApiError {
+    fn bad(msg: impl Into<String>) -> Self {
+        Self(StatusCode::BAD_REQUEST, msg.into())
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"error": self.1}))).into_response()
+    }
+}
+
+impl From<DbError> for ApiError {
+    fn from(e: DbError) -> Self {
+        let code = match &e {
+            DbError::NotFound(_) => StatusCode::NOT_FOUND,
+            DbError::Conflict(_) => StatusCode::CONFLICT,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        Self(code, e.to_string())
+    }
+}
+
+impl From<SyncError> for ApiError {
+    fn from(e: SyncError) -> Self {
+        match e {
+            SyncError::Db(d) => d.into(),
+            SyncError::Config(_) | SyncError::Pgp(_) => Self(StatusCode::BAD_REQUEST, e.to_string()),
+            SyncError::Locked(_) => Self(StatusCode::CONFLICT, e.to_string()),
+            _ => Self(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        }
+    }
+}
+
+impl From<JobError> for ApiError {
+    fn from(e: JobError) -> Self {
+        match e {
+            JobError::Db(d) => d.into(),
+            JobError::Invalid(m) => Self::bad(m),
+        }
+    }
+}
+
+type ApiResult<T = Json<Value>> = Result<T, ApiError>;
+
+fn to_json<T: serde::Serialize>(v: &T) -> Json<Value> {
+    Json(serde_json::to_value(v).unwrap_or_default())
+}
+
+fn accepted(job: i64) -> (StatusCode, Json<Value>) {
+    (StatusCode::ACCEPTED, Json(json!({"job": job})))
+}
+
+async fn audit_log(state: &AppState, actor: &Actor, action: &str, target: Option<&str>, details: Value) {
+    let _ = state.runner.context().db.audit(&actor.0, action, target, Some("api"), &details).await;
+}
+
+// ------------------------------------------------------------------ status
+
+async fn status(State(s): State<AppState>) -> ApiResult {
+    let ctx = s.runner.context();
+    let queued = ctx.db.queued_jobs().await?.len();
+    Ok(Json(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "uptime_seconds": s.started.elapsed().as_secs(),
+        "jobs_running": s.runner.running_jobs(),
+        "jobs_queued": queued,
+        "repositories": ctx.db.repositories().await?.len(),
+    })))
+}
+
+async fn openapi() -> Response {
+    ([(header::CONTENT_TYPE, "application/json")], OPENAPI).into_response()
+}
+
+// ------------------------------------------------------- configuration
+
+#[derive(Deserialize)]
+struct DryRun {
+    #[serde(default)]
+    dry_run: bool,
+}
+
+/// Body: TOML (as for `rustyrepo apply`) or the same structure as JSON.
+async fn apply(
+    State(s): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    body: String,
+) -> ApiResult {
+    let json_body = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("application/json"));
+    let file: ApplyFile = if json_body {
+        let f: ApplyFile = serde_json::from_str(&body).map_err(|e| ApiError::bad(e.to_string()))?;
+        f.validate().map_err(ApiError::bad)?;
+        f
+    } else {
+        ApplyFile::parse(&body).map_err(ApiError::bad)?
+    };
+    let ctx = s.runner.context();
+    let report = rr_sync::apply::apply(ctx, &file, q.dry_run).await?;
+    if !q.dry_run {
+        audit_log(&s, &actor, "apply", None, json!({"changes": report.changed()})).await;
+        s.reload_access().await;
+    }
+    Ok(to_json(&report))
+}
+
+async fn export(State(s): State<AppState>) -> ApiResult<Response> {
+    let f = rr_sync::apply::export(s.runner.context()).await?;
+    let text = toml::to_string_pretty(&f).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(([(header::CONTENT_TYPE, "application/toml")], text).into_response())
+}
+
+// ------------------------------------------------------------ remotes
+
+async fn remotes(State(s): State<AppState>) -> ApiResult {
+    let ctx = s.runner.context();
+    let mut out = Vec::new();
+    for r in ctx.db.remotes().await? {
+        let (_, spec) = ctx.remote_spec(&r.name).await?;
+        out.push(spec.redacted());
+    }
+    Ok(to_json(&out))
+}
+
+async fn remote(State(s): State<AppState>, Path(name): Path<String>) -> ApiResult {
+    let ctx = s.runner.context();
+    let (row, spec) = ctx.remote_spec(&name).await?;
+    let skips = ctx.db.skip_entries(row.id).await?.len();
+    Ok(Json(json!({"spec": spec.redacted(), "skipped_packages": skips})))
+}
+
+async fn delete_remote(
+    State(s): State<AppState>,
+    Extension(a): Extension<Actor>,
+    Path(name): Path<String>,
+) -> ApiResult<StatusCode> {
+    s.runner.context().db.delete_remote(&name).await?;
+    audit_log(&s, &a, "remote.delete", Some(&name), json!({})).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn skips(State(s): State<AppState>, Path(name): Path<String>) -> ApiResult {
+    let db = &s.runner.context().db;
+    Ok(to_json(&db.skip_entries(db.remote(&name).await?.id).await?))
+}
+
+async fn recheck(State(s): State<AppState>, Extension(a): Extension<Actor>, Path(name): Path<String>) -> ApiResult {
+    let db = &s.runner.context().db;
+    let n = db.expire_skips(db.remote(&name).await?.id).await?;
+    audit_log(&s, &a, "remote.recheck", Some(&name), json!({"expired": n})).await;
+    Ok(Json(json!({"expired": n})))
+}
+
+// ------------------------------------------------------- repositories
+
+async fn repositories(State(s): State<AppState>) -> ApiResult {
+    let db = &s.runner.context().db;
+    let mut out = Vec::new();
+    for r in db.repositories().await? {
+        let latest = db.latest_snapshot(r.id).await?;
+        let last_job = db
+            .jobs(&JobFilter { repository_id: Some(r.id), limit: Some(1), ..Default::default() })
+            .await?
+            .into_iter()
+            .next();
+        out.push(json!({"repository": r, "latest_snapshot": latest, "last_job": last_job}));
+    }
+    Ok(Json(Value::Array(out)))
+}
+
+async fn repository(State(s): State<AppState>, Path(name): Path<String>) -> ApiResult {
+    let ctx = s.runner.context();
+    let (row, spec) = ctx.repository_spec(&name).await?;
+    let pubs = ctx.db.publications(Some(row.id)).await?;
+    let latest = ctx.db.latest_snapshot(row.id).await?;
+    Ok(Json(json!({"spec": spec, "publications": pubs, "latest_snapshot": latest})))
+}
+
+async fn delete_repository(
+    State(s): State<AppState>,
+    Extension(a): Extension<Actor>,
+    Path(name): Path<String>,
+) -> ApiResult<StatusCode> {
+    rr_sync::publish::delete_repository(s.runner.context(), &name).await?;
+    audit_log(&s, &a, "repository.delete", Some(&name), json!({})).await;
+    s.reload_access().await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize, Default)]
+struct SyncBody {
+    #[serde(default)]
+    force: bool,
+}
+
+async fn sync(
+    State(s): State<AppState>,
+    Extension(a): Extension<Actor>,
+    Path(name): Path<String>,
+    body: Option<Json<SyncBody>>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let force = body.map(|b| b.0.force).unwrap_or(false);
+    let job = s.runner.submit(JobSpec::Sync { force }, Some(&name), &a.0).await?;
+    Ok(accepted(job))
+}
+
+async fn snapshots(State(s): State<AppState>, Path(name): Path<String>) -> ApiResult {
+    let db = &s.runner.context().db;
+    Ok(to_json(&db.snapshots(db.repository(&name).await?.id).await?))
+}
+
+#[derive(Deserialize)]
+struct Files {
+    #[serde(default)]
+    files: bool,
+}
+
+async fn snapshot(State(s): State<AppState>, Path(id): Path<i64>, Query(q): Query<Files>) -> ApiResult {
+    let db = &s.runner.context().db;
+    let snap = db.snapshot(id).await?;
+    let files = if q.files { db.snapshot_entries(id).await? } else { Vec::new() };
+    Ok(Json(json!({"snapshot": snap, "files": files})))
+}
+
+async fn delete_snapshot(
+    State(s): State<AppState>,
+    Extension(a): Extension<Actor>,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    let db = &s.runner.context().db;
+    if db.publications(None).await?.iter().any(|p| p.snapshot_id == Some(id)) {
+        return Err(ApiError(StatusCode::CONFLICT, format!("snapshot #{id} is published")));
+    }
+    db.delete_snapshot(id).await?;
+    audit_log(&s, &a, "snapshot.delete", Some(&format!("#{id}")), json!({})).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ------------------------------------------------------------ uploads
+
+async fn uploads(State(s): State<AppState>, Path(name): Path<String>) -> ApiResult {
+    let db = &s.runner.context().db;
+    Ok(to_json(&db.uploads(db.repository(&name).await?.id).await?))
+}
+
+#[derive(Deserialize)]
+struct UploadQuery {
+    #[serde(default)]
+    replace: bool,
+}
+
+/// Multipart form; every file part is a package. Starts an upload job.
+async fn upload(
+    State(s): State<AppState>,
+    Extension(a): Extension<Actor>,
+    Path(name): Path<String>,
+    Query(q): Query<UploadQuery>,
+    mut form: Multipart,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let ctx = s.runner.context();
+    ctx.db.repository(&name).await?;
+    let mut rnd = [0u8; 8];
+    getrandom::fill(&mut rnd).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let dir = ctx.paths.tmp.join(format!("upload-{}", rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+    let io = |e: std::io::Error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    tokio::fs::create_dir_all(&dir).await.map_err(io)?;
+    let mut files = Vec::new();
+    let result: ApiResult<()> = async {
+        while let Some(mut field) = form.next_field().await.map_err(|e| ApiError::bad(e.to_string()))? {
+            let Some(fname) = field.file_name().map(str::to_string) else { continue };
+            let base = fname.rsplit(['/', '\\']).next().unwrap_or_default().to_string();
+            if base.is_empty() || base.starts_with('.') || !(base.ends_with(".rpm") || base.ends_with(".deb")) {
+                return Err(ApiError::bad(format!("{fname:?}: expected a .rpm or .deb file")));
+            }
+            let path = dir.join(format!("{}-{base}", files.len()));
+            let mut f = tokio::fs::File::create(&path).await.map_err(io)?;
+            while let Some(chunk) = field.chunk().await.map_err(|e| ApiError::bad(e.to_string()))? {
+                f.write_all(&chunk).await.map_err(io)?;
+            }
+            f.flush().await.map_err(io)?;
+            files.push(path);
+        }
+        if files.is_empty() {
+            return Err(ApiError::bad("no files in the request"));
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(e) = result {
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        return Err(e);
+    }
+    let job = s.runner.submit(JobSpec::Upload { files, replace: q.replace }, Some(&name), &a.0).await?;
+    Ok(accepted(job))
+}
+
+#[derive(Deserialize)]
+struct Patterns {
+    patterns: Vec<String>,
+}
+
+async fn remove_uploads(
+    State(s): State<AppState>,
+    Extension(a): Extension<Actor>,
+    Path(name): Path<String>,
+    Json(p): Json<Patterns>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    if p.patterns.is_empty() {
+        return Err(ApiError::bad("patterns must not be empty"));
+    }
+    let job = s.runner.submit(JobSpec::Remove { patterns: p.patterns }, Some(&name), &a.0).await?;
+    Ok(accepted(job))
+}
+
+// ------------------------------------------------------- publications
+
+async fn publications(State(s): State<AppState>) -> ApiResult {
+    Ok(to_json(&s.runner.context().db.publications(None).await?))
+}
+
+#[derive(Deserialize)]
+struct PublishBody {
+    /// `#id`, `id` or another publication path.
+    source: String,
+}
+
+async fn publish(
+    State(s): State<AppState>,
+    Extension(a): Extension<Actor>,
+    Path(path): Path<String>,
+    Json(b): Json<PublishBody>,
+) -> ApiResult {
+    let snapshot = rr_sync::publish::promote(s.runner.context(), &path, &b.source).await?;
+    audit_log(&s, &a, "publish", Some(&path), json!({"snapshot": snapshot})).await;
+    Ok(Json(json!({"path": path, "snapshot": snapshot})))
+}
+
+async fn unpublish(
+    State(s): State<AppState>,
+    Extension(a): Extension<Actor>,
+    Path(path): Path<String>,
+) -> ApiResult<StatusCode> {
+    rr_sync::publish::unpublish(s.runner.context(), &path).await?;
+    audit_log(&s, &a, "unpublish", Some(&path), json!({})).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// --------------------------------------------------------------- jobs
+
+#[derive(Deserialize)]
+struct JobQuery {
+    repository: Option<String>,
+    state: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn jobs(State(s): State<AppState>, Query(q): Query<JobQuery>) -> ApiResult {
+    let db = &s.runner.context().db;
+    let repository_id = match &q.repository {
+        Some(r) => Some(db.repository(r).await?.id),
+        None => None,
+    };
+    let state = match &q.state {
+        Some(st) => Some(st.parse::<JobState>().map_err(|_| ApiError::bad(format!("unknown state {st:?}")))?),
+        None => None,
+    };
+    Ok(to_json(
+        &db.jobs(&JobFilter { repository_id, state, limit: Some(q.limit.unwrap_or(100).clamp(1, 1000)) }).await?,
+    ))
+}
+
+async fn job(State(s): State<AppState>, Path(id): Path<i64>) -> ApiResult {
+    Ok(to_json(&s.runner.context().db.job(id).await?))
+}
+
+async fn cancel_job(State(s): State<AppState>, Extension(a): Extension<Actor>, Path(id): Path<i64>) -> ApiResult {
+    s.runner.context().db.job(id).await?;
+    let cancelled = s.runner.cancel(id, &a.0).await?;
+    if !cancelled {
+        return Err(ApiError(StatusCode::CONFLICT, format!("job #{id} has already finished")));
+    }
+    audit_log(&s, &a, "job.cancel", Some(&format!("#{id}")), json!({})).await;
+    Ok(Json(json!({"cancelled": id})))
+}
+
+#[derive(Deserialize)]
+struct LogQuery {
+    #[serde(default)]
+    offset: u64,
+}
+
+/// Plain-text log from byte `offset`; `X-Log-Offset` is the offset to
+/// continue from.
+async fn job_log(State(s): State<AppState>, Path(id): Path<i64>, Query(q): Query<LogQuery>) -> ApiResult<Response> {
+    s.runner.context().db.job(id).await?;
+    let (text, next) = read_log(&s, id, q.offset).await;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8".to_string()),
+            (header::HeaderName::from_static("x-log-offset"), next.to_string()),
+        ],
+        text,
+    )
+        .into_response())
+}
+
+async fn read_log(s: &AppState, id: i64, offset: u64) -> (String, u64) {
+    let path = s.runner.logs().path(id);
+    let Ok(mut f) = tokio::fs::File::open(&path).await else { return (String::new(), offset) };
+    if f.seek(std::io::SeekFrom::Start(offset)).await.is_err() {
+        return (String::new(), offset);
+    }
+    let mut buf = Vec::new();
+    let _ = f.read_to_end(&mut buf).await;
+    // Only whole lines.
+    let end = buf.iter().rposition(|b| *b == b'\n').map(|i| i + 1).unwrap_or(0);
+    buf.truncate(end);
+    (String::from_utf8_lossy(&buf).into_owned(), offset + end as u64)
+}
+
+/// Server-sent events: `log` (one per line) until the job finishes, then
+/// `end` with the job record.
+async fn job_events(
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+) -> ApiResult<Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>>> {
+    s.runner.context().db.job(id).await?;
+    let (tx, rx) = tokio::sync::mpsc::channel::<Event>(256);
+    tokio::spawn(async move {
+        let mut offset = 0;
+        loop {
+            let job = s.runner.context().db.job(id).await.ok();
+            let finished = job.as_ref().is_none_or(|j| !matches!(j.state, JobState::Queued | JobState::Running));
+            let (text, next) = read_log(&s, id, offset).await;
+            offset = next;
+            for line in text.lines() {
+                if tx.send(Event::default().event("log").data(line)).await.is_err() {
+                    return;
+                }
+            }
+            if finished {
+                let data = job.map(|j| serde_json::to_string(&j).unwrap_or_default()).unwrap_or_default();
+                let _ = tx.send(Event::default().event("end").data(data)).await;
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    });
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|e| (Ok(e), rx)) });
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+async fn gc(State(s): State<AppState>, Extension(a): Extension<Actor>) -> ApiResult<(StatusCode, Json<Value>)> {
+    Ok(accepted(s.runner.submit(JobSpec::Gc, None, &a.0).await?))
+}
+
+async fn verify(State(s): State<AppState>, Extension(a): Extension<Actor>) -> ApiResult<(StatusCode, Json<Value>)> {
+    Ok(accepted(s.runner.submit(JobSpec::Verify, None, &a.0).await?))
+}
+
+// --------------------------------------------------------------- keys
+
+async fn keys(State(s): State<AppState>) -> ApiResult {
+    Ok(to_json(&s.runner.context().db.signing_keys().await?))
+}
+
+#[derive(Deserialize)]
+struct NewKey {
+    name: String,
+    uid: String,
+    #[serde(default)]
+    algo: Option<String>,
+}
+
+async fn create_key(
+    State(s): State<AppState>,
+    Extension(a): Extension<Actor>,
+    Json(k): Json<NewKey>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let algo = match k.algo.as_deref().unwrap_or("ed25519") {
+        "ed25519" => rr_pgp::KeyAlgo::Ed25519,
+        "rsa4096" | "rsa" => rr_pgp::KeyAlgo::Rsa4096,
+        other => return Err(ApiError::bad(format!("unknown algorithm {other:?} (ed25519, rsa4096)"))),
+    };
+    let row = rr_sync::keys::generate(s.runner.context(), &k.name, &k.uid, algo).await?;
+    audit_log(&s, &a, "key.generate", Some(&k.name), json!({"fingerprint": row.fingerprint})).await;
+    Ok((StatusCode::CREATED, to_json(&row)))
+}
+
+/// The armored public key.
+async fn key(State(s): State<AppState>, Path(name): Path<String>) -> ApiResult<Response> {
+    let k = s.runner.context().db.signing_key(&name).await?;
+    Ok(([(header::CONTENT_TYPE, "application/pgp-keys")], k.public_key).into_response())
+}
+
+async fn delete_key(
+    State(s): State<AppState>,
+    Extension(a): Extension<Actor>,
+    Path(name): Path<String>,
+) -> ApiResult<StatusCode> {
+    rr_sync::keys::delete(s.runner.context(), &name).await?;
+    audit_log(&s, &a, "key.delete", Some(&name), json!({})).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn audit(State(s): State<AppState>, Query(q): Query<HashMap<String, String>>) -> ApiResult {
+    let limit = q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(100i64).clamp(1, 10_000);
+    Ok(to_json(&s.runner.context().db.audit_entries(limit).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The OpenAPI document lists exactly the routes of the router.
+    #[test]
+    fn openapi_matches_routes() {
+        let doc: Value = serde_json::from_str(OPENAPI).unwrap();
+        let mut documented = Vec::new();
+        for (path, ops) in doc["paths"].as_object().unwrap() {
+            for method in ops.as_object().unwrap().keys().filter(|k| *k != "parameters") {
+                documented.push((method.clone(), path.clone()));
+            }
+        }
+        let mut routes: Vec<(String, String)> = ROUTES.iter().map(|(m, p)| (m.to_string(), p.to_string())).collect();
+        documented.sort();
+        routes.sort();
+        assert_eq!(documented, routes);
+        assert_eq!(doc["info"]["version"], env!("CARGO_PKG_VERSION"));
+    }
+}

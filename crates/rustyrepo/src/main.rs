@@ -1,7 +1,9 @@
 //! Rustyrepo command line interface and daemon entry point.
 
 mod cli;
+mod client;
 mod commands;
+mod serve;
 
 use clap::Parser;
 

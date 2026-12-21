@@ -75,7 +75,13 @@ pub async fn dispatch(ctx: &Context, cmd: Command, out: &Output, logs: &JobLogs)
         Command::Sync(a) => return sync(ctx, a, out, logs).await,
         Command::Snapshot { command } => snapshot(ctx, command, out).await?,
         Command::Publication { command: PublicationCommand::List } => publications(ctx, out).await?,
-        Command::Publish { path, source } => publish(ctx, &path, &source).await?,
+        Command::Publish { path, source } => {
+            let snapshot = rr_sync::publish::promote(ctx, &path, &source).await?;
+            ctx.db
+                .audit("cli", "publish", Some(&path), Some("cli"), &serde_json::json!({"snapshot": snapshot}))
+                .await?;
+            println!("published snapshot #{snapshot} at {path}");
+        }
         Command::Unpublish { path } => {
             rr_sync::publish::unpublish(ctx, &path).await?;
             ctx.db.audit("cli", "unpublish", Some(&path), Some("cli"), &serde_json::json!({})).await?;
@@ -117,7 +123,19 @@ pub async fn dispatch(ctx: &Context, cmd: Command, out: &Output, logs: &JobLogs)
             }
         }
         Command::Job { command } => job(ctx, command, out, logs).await?,
-        Command::Init | Command::Config { .. } | Command::Version | Command::Createrepo(_) => {
+        Command::Status => {
+            let running = ctx.db.jobs(&JobFilter { state: Some(JobState::Running), ..Default::default() }).await?;
+            let queued = ctx.db.queued_jobs().await?;
+            out.print(&serde_json::json!({"running": running, "queued": queued}), || {
+                println!("{} jobs running, {} queued", running.len(), queued.len());
+                for j in running.iter().chain(queued.iter()) {
+                    println!("  #{} {} {} (by {})", j.id, j.kind, j.state.as_str(), j.requested_by);
+                }
+            });
+        }
+        Command::Token { command } => token(ctx, command, out).await?,
+        Command::ContentUser { command } => content_user(ctx, command, out).await?,
+        Command::Init | Command::Config { .. } | Command::Version | Command::Createrepo(_) | Command::Serve => {
             unreachable!("handled earlier")
         }
     }
@@ -420,11 +438,7 @@ async fn repo(ctx: &Context, cmd: RepoCommand, out: &Output) -> Result<()> {
             });
         }
         RepoCommand::Delete { name } => {
-            let row = ctx.db.repository(&name).await?;
-            for p in ctx.db.publications(Some(row.id)).await? {
-                rr_sync::publish::unpublish(ctx, &p.path).await?;
-            }
-            ctx.db.delete_repository(&name).await?;
+            rr_sync::publish::delete_repository(ctx, &name).await?;
             ctx.db.audit("cli", "repository.delete", Some(&name), Some("cli"), &serde_json::json!({})).await?;
             println!("deleted repository {name} (run `rustyrepo gc` to free space)");
         }
@@ -562,24 +576,6 @@ async fn publications(ctx: &Context, out: &Output) -> Result<()> {
     Ok(())
 }
 
-async fn publish(ctx: &Context, path: &str, source: &str) -> Result<()> {
-    let target = ctx.db.publication(path).await?;
-    let snapshot = match source.trim_start_matches('#').parse::<i64>() {
-        Ok(id) => id,
-        Err(_) => ctx
-            .db
-            .publication(source)
-            .await?
-            .snapshot_id
-            .ok_or_else(|| anyhow!("publication {source} has no snapshot yet"))?,
-    };
-    let _lock = rr_sync::lock::data_shared(&ctx.paths.root)?;
-    rr_sync::publish::publish(ctx, &target, snapshot).await?;
-    ctx.db.audit("cli", "publish", Some(path), Some("cli"), &serde_json::json!({"snapshot": snapshot})).await?;
-    println!("published snapshot #{snapshot} at {path}");
-    Ok(())
-}
-
 async fn job(ctx: &Context, cmd: JobCommand, out: &Output, logs: &JobLogs) -> Result<()> {
     match cmd {
         JobCommand::List { repo, limit } => {
@@ -616,7 +612,14 @@ async fn job(ctx: &Context, cmd: JobCommand, out: &Output, logs: &JobLogs) -> Re
             let j = ctx.db.job(id).await?;
             out.print(&j, || println!("{}", serde_json::to_string_pretty(&j).unwrap_or_default()));
         }
-        JobCommand::Log { id } => {
+        JobCommand::Cancel { id } => {
+            if ctx.db.cancel_queued_job(id, "cancelled by cli").await? {
+                println!("cancelled job #{id}");
+            } else {
+                bail!("job #{id} is not queued; to cancel a running job use --server with the daemon");
+            }
+        }
+        JobCommand::Log { id, follow: _ } => {
             ctx.db.job(id).await?;
             let p = logs.path(id);
             match std::fs::read_to_string(&p) {
@@ -665,4 +668,92 @@ pub async fn createrepo(a: CreaterepoArgs, out: &Output) -> Result<ExitCode> {
         }
     });
     Ok(if s.errors.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+async fn token(ctx: &Context, cmd: TokenCommand, out: &Output) -> Result<()> {
+    match cmd {
+        TokenCommand::Create { name } => {
+            rr_core::model::validate_name(&name).map_err(|e| anyhow!(e))?;
+            let (token, hash) = rr_web::auth::new_token();
+            ctx.db.create_api_token(&name, &hash, "cli").await?;
+            ctx.db.audit("cli", "token.create", Some(&name), Some("cli"), &serde_json::json!({})).await?;
+            out.print(&serde_json::json!({"name": name, "token": token}), || {
+                println!("{token}");
+                eprintln!("Store this token now; it cannot be shown again.");
+            });
+        }
+        TokenCommand::List => {
+            let t = ctx.db.api_tokens().await?;
+            out.print(&t, || {
+                table(
+                    &["NAME", "CREATED", "BY", "LAST USED"],
+                    t.iter()
+                        .map(|t| {
+                            vec![
+                                t.name.clone(),
+                                to_rfc3339(t.created_at),
+                                t.created_by.clone(),
+                                t.last_used.map(to_rfc3339).unwrap_or("-".into()),
+                            ]
+                        })
+                        .collect(),
+                )
+            });
+        }
+        TokenCommand::Delete { name } => {
+            ctx.db.delete_api_token(&name).await?;
+            ctx.db.audit("cli", "token.delete", Some(&name), Some("cli"), &serde_json::json!({})).await?;
+            println!("deleted token {name}");
+        }
+    }
+    Ok(())
+}
+
+/// Reads a password from stdin; on a terminal without echo.
+fn read_password() -> Result<String> {
+    use std::io::{BufRead, IsTerminal};
+    let tty = std::io::stdin().is_terminal();
+    if tty {
+        eprint!("Password: ");
+        let _ = std::process::Command::new("stty").arg("-echo").status();
+    }
+    let mut line = String::new();
+    let res = std::io::stdin().lock().read_line(&mut line);
+    if tty {
+        let _ = std::process::Command::new("stty").arg("echo").status();
+        eprintln!();
+    }
+    res?;
+    let pw = line.trim_end_matches(['\r', '\n']).to_string();
+    if pw.len() < 8 {
+        bail!("the password must have at least 8 characters");
+    }
+    Ok(pw)
+}
+
+async fn content_user(ctx: &Context, cmd: ContentUserCommand, out: &Output) -> Result<()> {
+    match cmd {
+        ContentUserCommand::Set { name } => {
+            rr_core::model::validate_name(&name).map_err(|e| anyhow!(e))?;
+            let pw = read_password()?;
+            let hash = tokio::task::spawn_blocking(move || rr_web::auth::hash_password(&pw)).await?;
+            ctx.db.set_content_user(&name, &hash).await?;
+            ctx.db.audit("cli", "content_user.set", Some(&name), Some("cli"), &serde_json::json!({})).await?;
+            println!("content user {name} saved (the daemon picks it up within 30 s)");
+        }
+        ContentUserCommand::List => {
+            let users: Vec<String> = ctx.db.content_users().await?.into_iter().map(|(n, _)| n).collect();
+            out.print(&users, || {
+                for u in &users {
+                    println!("{u}");
+                }
+            });
+        }
+        ContentUserCommand::Delete { name } => {
+            ctx.db.delete_content_user(&name).await?;
+            ctx.db.audit("cli", "content_user.delete", Some(&name), Some("cli"), &serde_json::json!({})).await?;
+            println!("deleted content user {name}");
+        }
+    }
+    Ok(())
 }
