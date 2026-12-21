@@ -132,14 +132,29 @@ for img in almalinux:8 almalinux:9 almalinux:10; do run "docker.io/library/$img"
 IMAGE=${IMAGE:-rustyrepo:$VERSION}
 printf '%-34s ' "$IMAGE"
 C=rr-pkgtest-$$
+# Whether the output of a command contains a text. Not `command | grep -q`:
+# grep stops reading at the first match, the command may then die of SIGPIPE,
+# and with pipefail that is a failure although the text is there.
+has() { # text command...
+    local text=$1 out
+    shift
+    out=$("$@" 2>/dev/null) && [[ $out == *"$text"* ]]
+}
+ready() {
+    for _ in $(seq 60); do
+        $ENGINE exec $C rustyrepo health >/dev/null 2>&1 && return 0
+        sleep 0.5
+    done
+    return 1
+}
 exec 9>"$WORK/trace"; BASH_XTRACEFD=9; set -x
 if $ENGINE run -d --name $C -v $C:/var/lib/rustyrepo "$IMAGE" >/dev/null \
-    && sleep 3 && $ENGINE exec $C rustyrepo health >/dev/null \
+    && ready \
     && $ENGINE exec $C rustyrepo token create pkgtest --role viewer >/dev/null 2>&1 \
-    && $ENGINE restart $C >/dev/null && sleep 3 \
-    && $ENGINE exec $C rustyrepo token list | grep -q pkgtest \
-    && $ENGINE exec $C rustyrepo reload | grep -q "configuration reloaded" \
-    && $ENGINE logs $C 2>/dev/null | grep -q '"message":"configuration reloaded"' \
+    && $ENGINE restart $C >/dev/null && ready \
+    && has pkgtest $ENGINE exec $C rustyrepo token list \
+    && has "configuration reloaded" $ENGINE exec $C rustyrepo reload \
+    && has '"message":"configuration reloaded"' $ENGINE logs $C \
     && $ENGINE exec $C sh -c 'printf "repositories:\n  own:\n    type: deb\n    strategy: hosted\n" >/tmp/own.yaml \
         && RUSTYREPO_TOKEN=$(rustyrepo token create pkgadmin --role admin 2>/dev/null) rustyrepo --server http://127.0.0.1:8081 apply -f /tmp/own.yaml >/dev/null \
         && grep -q own /var/lib/rustyrepo/config/zz-rustyrepo-managed.yaml && rustyrepo reload >/dev/null' \
