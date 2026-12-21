@@ -757,7 +757,7 @@ async fn create_key(
     Extension(a): Extension<Actor>,
     Json(k): Json<NewKey>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    let algo = match k.algo.as_deref().unwrap_or("ed25519") {
+    let algo = match k.algo.as_deref().unwrap_or("rsa4096") {
         "ed25519" => rr_pgp::KeyAlgo::Ed25519,
         "rsa4096" | "rsa" => rr_pgp::KeyAlgo::Rsa4096,
         other => return Err(ApiError::bad(format!("unknown algorithm {other:?} (ed25519, rsa4096)"))),

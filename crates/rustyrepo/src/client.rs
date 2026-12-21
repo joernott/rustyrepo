@@ -82,6 +82,21 @@ fn server_key(server: &str) -> String {
     server.trim_end_matches('/').to_string()
 }
 
+/// Warns when credentials would go over plain HTTP to another host.
+fn warn_cleartext(server: &str) {
+    if cleartext_remote(server) {
+        eprintln!("warning: {server} is plain HTTP; tokens and passwords cross the network unencrypted");
+    }
+}
+
+fn cleartext_remote(server: &str) -> bool {
+    let Ok(u) = reqwest::Url::parse(server) else { return false };
+    let host = u.host_str().unwrap_or("").trim_start_matches('[').trim_end_matches(']');
+    let local =
+        host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    u.scheme() == "http" && !local
+}
+
 fn http() -> Result<reqwest::Client> {
     rr_fetch::http::init_crypto();
     Ok(reqwest::Client::builder().user_agent(concat!("rustyrepo-cli/", env!("CARGO_PKG_VERSION"))).build()?)
@@ -111,6 +126,7 @@ fn store_login(server: &str, v: &Value) -> Result<()> {
 pub async fn login(server: &str, a: LoginArgs) -> Result<ExitCode> {
     let http = http()?;
     let base = server_key(server);
+    warn_cleartext(&base);
     if a.oidc {
         let r = http
             .post(format!("{base}/api/v1/auth/oidc/device"))
@@ -212,6 +228,7 @@ impl Api {
         })?;
         let http =
             reqwest::Client::builder().user_agent(concat!("rustyrepo-cli/", env!("CARGO_PKG_VERSION"))).build()?;
+        warn_cleartext(server);
         Ok(Self { base: server.trim_end_matches('/').to_string(), token, http })
     }
 
@@ -733,4 +750,18 @@ fn url_escape(s: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleartext_detection() {
+        assert!(cleartext_remote("http://rustyrepo.example.com:8081"));
+        assert!(!cleartext_remote("https://rustyrepo.example.com"));
+        assert!(!cleartext_remote("http://127.0.0.1:8081"));
+        assert!(!cleartext_remote("http://localhost:8081/"));
+        assert!(!cleartext_remote("http://[::1]:8081"));
+    }
 }

@@ -110,6 +110,10 @@ pub struct LdapConfig {
     /// Upgrade `ldap://` connections with StartTLS.
     #[serde(default)]
     pub starttls: bool,
+    /// Allow `ldap://` without StartTLS to other hosts than loopback:
+    /// passwords then cross the network in clear text.
+    #[serde(default)]
+    pub allow_plaintext: bool,
     /// CA certificates (PEM) for the directory's TLS certificate; default:
     /// the system store.
     pub ca_file: Option<PathBuf>,
@@ -243,6 +247,12 @@ impl AuthConfig {
                 if l.starttls && u.starts_with("ldaps://") {
                     return Err("auth.ldap: starttls needs ldap:// URLs".into());
                 }
+                if u.starts_with("ldap://") && !l.starttls && !l.allow_plaintext && !is_loopback_url(u) {
+                    return Err(format!(
+                        "auth.ldap: {u} sends passwords in clear text; use ldaps://, starttls = true \
+                         or allow_plaintext = true"
+                    ));
+                }
             }
             if l.bind_dn.is_some() != l.bind_password_file.is_some() {
                 return Err("auth.ldap: bind_dn and bind_password_file go together".into());
@@ -302,6 +312,17 @@ fn check_roles(what: &str, r: &RoleMap) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether an `ldap://` URL names localhost or a loopback address.
+fn is_loopback_url(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let hostport = rest.split('/').next().unwrap_or("");
+    let host = match hostport.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => hostport.rsplit_once(':').map_or(hostport, |(h, _)| h),
+    };
+    host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,14 +374,27 @@ mod tests {
             "session_idle = \"1 hour\"",
             "root = { allow = [\"10.0.0.0/33\"] }",
             "[ldap]\nkind = \"openldap\"\nurls = [\"http://x\"]\nuser_base = \"dc=x\"\nroles = { viewer = [\"g\"] }",
-            "[ldap]\nkind = \"openldap\"\nurls = [\"ldap://x\"]\nuser_base = \"dc=x\"\nroles = {}",
-            "[ldap]\nkind = \"openldap\"\nurls = [\"ldap://x\"]\nuser_base = \"dc=x\"\ngroup_lookup = \"nested\"\nroles = { viewer = [\"g\"] }",
+            "[ldap]\nkind = \"openldap\"\nurls = [\"ldap://127.0.0.1\"]\nuser_base = \"dc=x\"\nroles = {}",
+            "[ldap]\nkind = \"openldap\"\nurls = [\"ldap://127.0.0.1\"]\nuser_base = \"dc=x\"\ngroup_lookup = \"nested\"\nroles = { viewer = [\"g\"] }",
             "[ldap]\nkind = \"openldap\"\nurls = [\"ldaps://x\"]\nstarttls = true\nuser_base = \"dc=x\"\nroles = { viewer = [\"g\"] }",
-            "[ldap]\nkind = \"openldap\"\nurls = [\"ldap://x\"]\nuser_base = \"dc=x\"\nbind_dn = \"cn=a\"\nroles = { viewer = [\"g\"] }",
+            "[ldap]\nkind = \"openldap\"\nurls = [\"ldap://127.0.0.1\"]\nuser_base = \"dc=x\"\nbind_dn = \"cn=a\"\nroles = { viewer = [\"g\"] }",
             "[oidc]\nissuer = \"https://idp\"\nclient_id = \"rr\"\nroles = { admin = [\"a\"] }",
             "public_url = \"https://rr\"\n[oidc]\nissuer = \"https://idp\"\nclient_id = \"rr\"\nscopes = [\"profile\"]\nroles = { admin = [\"a\"] }",
         ] {
             assert!(parse(bad).is_err(), "accepted: {bad}");
+        }
+        // Clear-text LDAP only to loopback or when explicitly allowed.
+        let ldap = |url: &str, extra: &str| {
+            parse(&format!(
+                "[ldap]\nkind = \"openldap\"\nurls = [\"{url}\"]\nuser_base = \"dc=x\"\n{extra}\nroles = {{ viewer = [\"g\"] }}"
+            ))
+        };
+        assert!(ldap("ldap://ldap.example.com", "").unwrap_err().contains("clear text"));
+        assert!(ldap("ldap://ldap.example.com", "starttls = true").is_ok());
+        assert!(ldap("ldap://ldap.example.com", "allow_plaintext = true").is_ok());
+        assert!(ldap("ldaps://ldap.example.com", "").is_ok());
+        for local in ["ldap://127.0.0.1:389", "ldap://localhost", "ldap://[::1]:3389/"] {
+            assert!(ldap(local, "").is_ok(), "{local}");
         }
         assert!(
             parse("public_url = \"https://rr\"\n[oidc]\nissuer = \"https://idp\"\nclient_id = \"rr\"\nroles = { admin = [\"a\"] }")

@@ -1212,7 +1212,7 @@ async function pageKeys(el) {
   if (can('admin')) {
     const name = input({ required: true, autocomplete: 'off' });
     const uid = input({ required: true, placeholder: 'Example Repo Signing <repo@example.com>' });
-    const algo = select([['ed25519', 'Ed25519 (modern)'], ['rsa4096', 'RSA 4096 (EL 8 and older clients)']], 'ed25519');
+    const algo = select([['ed25519', 'Ed25519 (modern)'], ['rsa4096', 'RSA 4096 (works with every client)']], 'rsa4096');
     const go_ = h('button', { type: 'submit', class: 'primary' }, 'Generate');
     add(el, panel('Generate a key', h('form', {
       onsubmit: async (ev) => {

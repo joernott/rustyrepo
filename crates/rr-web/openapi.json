@@ -819,7 +819,7 @@
                 "properties": {
                   "source": {
                     "type": "string",
-                    "description": "`#id` or another publication path"
+                    "description": "Snapshot id (`42` or `#42`) or another publication path"
                   }
                 }
               }
@@ -1247,7 +1247,8 @@
                     "enum": [
                       "ed25519",
                       "rsa4096"
-                    ]
+                    ],
+                    "default": "rsa4096"
                   }
                 }
               }
@@ -2124,7 +2125,8 @@
             "type": "string"
           },
           "principal": {
-            "type": "string"
+            "type": "string",
+            "description": "Personal tokens only"
           },
           "role": {
             "type": "string",
@@ -2136,6 +2138,13 @@
           },
           "expires_at": {
             "type": "integer"
+          },
+          "repositories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Repository scope of a service token (empty: all)"
           }
         }
       }

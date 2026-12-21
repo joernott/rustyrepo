@@ -292,11 +292,7 @@ impl BlobStore for LocalStore {
                         continue;
                     }
                     let m = e.metadata().map_err(StoreError::io(e.path()))?;
-                    out.push(BlobListing {
-                        sha256: name,
-                        size: m.len(),
-                        modified: m.modified().unwrap_or(std::time::UNIX_EPOCH),
-                    });
+                    out.push(BlobListing { sha256: name, size: m.len(), modified: last_change(&m) });
                 }
             }
             Ok(out)
@@ -309,6 +305,17 @@ impl BlobStore for LocalStore {
         validate_id(sha256).ok()?;
         Some(self.blob_path(sha256))
     }
+}
+
+/// The later of modification and status change time. A blob hardlinked into
+/// the pool (`import --link`, rsync staging) keeps the mtime of its source,
+/// which may be years old; linking it updates the ctime. Without this, gc
+/// would delete such blobs before the first snapshot refers to them.
+fn last_change(m: &std::fs::Metadata) -> std::time::SystemTime {
+    use std::os::unix::fs::MetadataExt;
+    let ctime = u64::try_from(m.ctime()).ok().map(|s| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s));
+    let mtime = m.modified().unwrap_or(std::time::UNIX_EPOCH);
+    ctime.map_or(mtime, |c| c.max(mtime))
 }
 
 #[cfg(test)]

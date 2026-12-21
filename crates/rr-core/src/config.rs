@@ -35,7 +35,7 @@ impl Default for Config {
             database: None,
             master_key: PathBuf::from("/etc/rustyrepo/master.key"),
             log: LogConfig::default(),
-            content: ListenerConfig { listen: "0.0.0.0:8080".parse().unwrap(), tls: None, directory_listing: true },
+            content: ListenerConfig { listen: "0.0.0.0:8080".parse().unwrap(), tls: None, directory_listing: false },
             admin: ListenerConfig { listen: "127.0.0.1:8081".parse().unwrap(), tls: None, directory_listing: false },
             sync: SyncConfig::default(),
             scheduler: SchedulerConfig::default(),

@@ -34,6 +34,7 @@ async fn start() -> Daemon {
     let mut config =
         Config { data_dir: dir.path().join("data"), master_key: dir.path().join("master.key"), ..Default::default() };
     config.content.listen = "127.0.0.1:0".parse().unwrap();
+    config.content.directory_listing = true;
     config.admin.listen = "127.0.0.1:0".parse().unwrap();
     MasterKey::load_or_create(&config.master_key).unwrap();
     let ctx = Arc::new(rr_sync::Context::open(config).await.unwrap());
@@ -197,10 +198,27 @@ async fn api_and_content() {
     }
     assert_eq!(c.post(&url).send().await.unwrap().status(), StatusCode::METHOD_NOT_ALLOWED);
 
+    // A link in public/ to anything outside the publications and trees
+    // (database, pool, staging) is not served.
+    let data = d._dir.path().join("data");
+    std::os::unix::fs::symlink(data.join("rustyrepo.db"), data.join("public/leak.db")).unwrap();
+    assert!(data.join("public/leak.db").exists());
+    assert_eq!(c.get(format!("{}/leak.db", d.content)).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+
     // Access rules.
     let p = format!("{}/private/el9/repodata/repomd.xml", d.content);
     assert_eq!(c.get(&p).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
     assert_eq!(c.get(&p).basic_auth("alice", Some("wrong")).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(c.get(&p).basic_auth("alice", Some("s3cret")).send().await.unwrap().status(), StatusCode::OK);
+    // Guessing is rate limited per address: the 10th failure locks it for 1 s.
+    for _ in 0..10 {
+        let st = c.get(&p).basic_auth("alice", Some("guess")).send().await.unwrap().status();
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+    }
+    let r = c.get(&p).basic_auth("alice", Some("s3cret")).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(r.headers().contains_key("retry-after"));
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     assert_eq!(c.get(&p).basic_auth("alice", Some("s3cret")).send().await.unwrap().status(), StatusCode::OK);
     assert_eq!(
         c.get(format!("{}/lan/el9/repodata/repomd.xml", d.content)).send().await.unwrap().status(),

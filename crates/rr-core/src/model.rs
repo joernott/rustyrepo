@@ -34,8 +34,8 @@ impl std::str::FromStr for Format {
     }
 }
 
-/// A secret given inline or as a file. Inline values are sealed with the
-/// master key before they are stored.
+/// A secret given inline (files are given with `password_file`/`token_file`).
+/// It is sealed with the master key before it is stored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Secret {

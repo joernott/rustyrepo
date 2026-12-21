@@ -25,7 +25,17 @@ pub struct AccessTable {
     rules: Vec<(String, Vec<Cidr>, Vec<String>)>,
     /// Content user name → argon2 hash.
     users: std::collections::HashMap<String, String>,
+    /// SHA-256 of `user:password` → valid until: argon2 runs once per
+    /// client and 10 minutes, not on every request. A new table (changed
+    /// users or rules) starts empty.
+    verified: std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
 }
+
+/// Failed basic-auth attempts per source address (doubling lockout, at most
+/// 15 minutes).
+static CONTENT_LIMITER: std::sync::LazyLock<rr_auth::LoginLimiter> =
+    std::sync::LazyLock::new(|| rr_auth::LoginLimiter::new(10, std::time::Duration::from_secs(900)));
+const VERIFIED_FOR: std::time::Duration = std::time::Duration::from_secs(600);
 
 pub type SharedAccess = Arc<RwLock<AccessTable>>;
 
@@ -43,7 +53,7 @@ impl AccessTable {
         }
         rules.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
         let users = ctx.db.content_users().await?.into_iter().collect();
-        Ok(Self { rules, users })
+        Ok(Self { rules, users, verified: Default::default() })
     }
 
     /// Checks access to `rel` (no leading slash).
@@ -57,9 +67,10 @@ impl AccessTable {
             return Err(StatusCode::FORBIDDEN.into_response());
         }
         if !users.is_empty() {
-            let ok = basic_auth(headers).is_some_and(|(u, p)| {
-                users.contains(&u) && self.users.get(&u).is_some_and(|h| crate::auth::verify_password(h, &p))
-            });
+            let ok = match basic_auth(headers) {
+                Some((u, p)) => users.contains(&u) && self.verify(&u, &p, ip)?,
+                None => false,
+            };
             if !ok {
                 return Err((
                     StatusCode::UNAUTHORIZED,
@@ -69,6 +80,37 @@ impl AccessTable {
             }
         }
         Ok(())
+    }
+}
+
+impl AccessTable {
+    /// Checks a content user's password, rate limited per source address.
+    fn verify(&self, user: &str, password: &str, ip: IpAddr) -> Result<bool, Response> {
+        let key = format!("content:{ip}");
+        if let Err(wait) = CONTENT_LIMITER.check(&[&key]) {
+            let secs = (wait.as_secs() + 1).to_string();
+            return Err((StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, secs)]).into_response());
+        }
+        let Some(hash) = self.users.get(user) else {
+            CONTENT_LIMITER.failed(&[&key]);
+            return Ok(false);
+        };
+        let id = rr_core::Checksum::of(rr_core::ChecksumAlgo::Sha256, format!("{user}:{password}").as_bytes()).value;
+        let now = std::time::Instant::now();
+        if self.verified.lock().unwrap().get(&id).is_some_and(|until| *until > now) {
+            return Ok(true);
+        }
+        if !crate::auth::verify_password(hash, password) {
+            CONTENT_LIMITER.failed(&[&key]);
+            return Ok(false);
+        }
+        CONTENT_LIMITER.succeeded(&[&key]);
+        let mut v = self.verified.lock().unwrap();
+        if v.len() > 4096 {
+            v.retain(|_, until| *until > now);
+        }
+        v.insert(id, now + VERIFIED_FOR);
+        Ok(true)
     }
 }
 
@@ -211,9 +253,9 @@ async fn serve(state: &AppState, addr: SocketAddr, method: &Method, uri: &Uri, h
     let Ok(meta) = tokio::fs::metadata(&full).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    // Symlinks must stay inside the data directory.
+    // Symlinks must stay inside the publications and their trees.
     match tokio::fs::canonicalize(&full).await {
-        Ok(real) if real.starts_with(&state.data_root) => {}
+        Ok(real) if state.serve_roots.iter().any(|r| real.starts_with(r)) => {}
         _ => return StatusCode::NOT_FOUND.into_response(),
     }
     if meta.is_dir() {

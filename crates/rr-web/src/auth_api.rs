@@ -284,7 +284,12 @@ async fn root_login(
     }
     if !ok {
         // A correct password with a forbidden token request is no guess.
-        if !verified || !allowed {
+        // Attempts from networks root may not use count only against the
+        // source address: otherwise anyone who reaches the admin listener
+        // could keep the break-glass account locked.
+        if !allowed {
+            s.auth.limiter.failed(&keys[1..]);
+        } else if !verified {
             s.auth.limiter.failed(keys);
         }
         return Err(match reason {
@@ -675,9 +680,7 @@ async fn set_content_user(
     Path(name): Path<String>,
     Json(b): Json<PasswordBody>,
 ) -> Result<StatusCode, ApiError> {
-    if name.is_empty() || name.contains(':') || name.chars().any(char::is_control) {
-        return Err(ApiError::bad("invalid user name"));
-    }
+    rr_core::model::validate_name(&name).map_err(ApiError::bad)?;
     if b.password.chars().count() < 8 {
         return Err(ApiError::bad("the password needs at least 8 characters"));
     }

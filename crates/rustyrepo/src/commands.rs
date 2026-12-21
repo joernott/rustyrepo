@@ -1020,7 +1020,7 @@ async fn content_user(ctx: &Context, cmd: ContentUserCommand, out: &Output) -> R
             let pw = read_secret("Password", 8)?;
             let hash = tokio::task::spawn_blocking(move || rr_auth::hash_password(&pw)).await?;
             ctx.db.set_content_user(&name, &hash).await?;
-            ctx.db.audit("cli", "content_user.set", Some(&name), Some("cli"), &serde_json::json!({})).await?;
+            ctx.db.audit("cli", "content-user.set", Some(&name), Some("cli"), &serde_json::json!({})).await?;
             println!("content user {name} saved (the daemon picks it up within 30 s)");
         }
         ContentUserCommand::List => {
@@ -1033,7 +1033,7 @@ async fn content_user(ctx: &Context, cmd: ContentUserCommand, out: &Output) -> R
         }
         ContentUserCommand::Delete { name } => {
             ctx.db.delete_content_user(&name).await?;
-            ctx.db.audit("cli", "content_user.delete", Some(&name), Some("cli"), &serde_json::json!({})).await?;
+            ctx.db.audit("cli", "content-user.delete", Some(&name), Some("cli"), &serde_json::json!({})).await?;
             println!("deleted content user {name}");
         }
     }

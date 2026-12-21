@@ -11,6 +11,9 @@ test('admin operations', async ({ page, request }) => {
     await page.getByRole('link', { name: 'Signing keys' }).click();
     await page.getByLabel('Name', { exact: true }).fill('repo');
     await page.getByLabel('User id').fill('UI Test <ui@example.invalid>');
+    // RSA 4096 is the default; Ed25519 is much faster to generate in a debug build.
+    await expect(page.getByLabel('Algorithm')).toHaveValue('rsa4096');
+    await page.getByLabel('Algorithm').selectOption('ed25519');
     await page.getByRole('button', { name: 'Generate' }).click();
     const row = page.getByRole('row').filter({ hasText: 'repo' });
     await expect(row).toBeVisible();

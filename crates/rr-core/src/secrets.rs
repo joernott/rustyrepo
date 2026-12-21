@@ -70,6 +70,12 @@ impl MasterKey {
         Ok(Self { key })
     }
 
+    /// Whether `text` is this key's file content. Credential files of
+    /// remotes must not be the master key: it would be sent upstream.
+    pub fn is_key_text(&self, text: &str) -> bool {
+        B64.decode(text.trim()).is_ok_and(|b| b.as_slice() == self.key.as_slice())
+    }
+
     fn cipher(&self) -> ChaCha20Poly1305 {
         ChaCha20Poly1305::new(&Key::from(self.key))
     }
