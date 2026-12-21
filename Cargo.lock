@@ -2745,7 +2745,7 @@ dependencies = [
 
 [[package]]
 name = "rr-auth"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "argon2",
  "aws-lc-rs",
@@ -2769,7 +2769,7 @@ dependencies = [
 
 [[package]]
 name = "rr-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -2790,7 +2790,7 @@ dependencies = [
 
 [[package]]
 name = "rr-db"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "rr-core",
  "serde",
@@ -2804,7 +2804,7 @@ dependencies = [
 
 [[package]]
 name = "rr-deb"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "jiff",
  "rr-core",
@@ -2818,7 +2818,7 @@ dependencies = [
 
 [[package]]
 name = "rr-fetch"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -2837,7 +2837,7 @@ dependencies = [
 
 [[package]]
 name = "rr-jobs"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "jiff",
  "rr-core",
@@ -2856,7 +2856,7 @@ dependencies = [
 
 [[package]]
 name = "rr-pgp"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "pgp",
  "rand",
@@ -2866,7 +2866,7 @@ dependencies = [
 
 [[package]]
 name = "rr-rpm"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "bzip2",
  "flate2",
@@ -2883,7 +2883,7 @@ dependencies = [
 
 [[package]]
 name = "rr-store"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "getrandom 0.4.4",
@@ -2897,7 +2897,7 @@ dependencies = [
 
 [[package]]
 name = "rr-sync"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "futures-util",
  "jiff",
@@ -2922,7 +2922,7 @@ dependencies = [
 
 [[package]]
 name = "rr-testkit"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -2938,7 +2938,7 @@ dependencies = [
 
 [[package]]
 name = "rr-web"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3103,7 +3103,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rustyrepo"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",
