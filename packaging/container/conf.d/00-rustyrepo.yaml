@@ -1,0 +1,27 @@
+# Container configuration. Everything persistent lives in the volume
+# /var/lib/rustyrepo (including the master key in secrets/; back it up).
+#
+# Mount further *.yaml files into /etc/rustyrepo/conf.d to change settings
+# or to declare remotes, repositories and signing keys; they are merged in
+# the order of the file names. Apply changes with
+# `docker exec <container> rustyrepo reload` (or `docker kill -s HUP`).
+data_dir: /var/lib/rustyrepo
+master_key: /var/lib/rustyrepo/secrets/master.key
+
+# JSON lines on standard output, for `docker logs` and log collectors.
+log:
+  format: json
+
+content:
+  listen: 0.0.0.0:8080
+  directory_listing: true
+
+admin:
+  listen: 0.0.0.0:8081
+
+# Break-glass root logs in only from these networks. Connections through a
+# published port come from the container network's gateway; add it (or the
+# address of your reverse proxy) to use root from outside the container.
+# auth:
+#   root:
+#     allow: [127.0.0.0/8, "::1/128", 172.17.0.1/32]

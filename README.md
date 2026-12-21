@@ -42,43 +42,66 @@ cargo build --release --target x86_64-unknown-linux-musl
 ## Quick start
 
 ```sh
-cp packaging/rustyrepo.toml /etc/rustyrepo/rustyrepo.toml   # adjust data_dir
+install -d /etc/rustyrepo/conf.d
+cp packaging/conf.d/00-rustyrepo.yaml /etc/rustyrepo/conf.d/
+$EDITOR /etc/rustyrepo/conf.d/50-site.yaml      # your settings, e.g. data_dir
+$EDITOR /etc/rustyrepo/conf.d/60-repos.yaml     # remotes and repositories, see below
+rustyrepo config check                           # validate, print the merged result
 rustyrepo init
 rustyrepo key generate repo --uid "Example Repo Signing <repo@example.com>"
-rustyrepo apply -f repos.toml
+rustyrepo apply
 rustyrepo sync --all
 ```
 
-`repos.toml` describes remotes and repositories:
+The configuration is a directory of YAML files, `/etc/rustyrepo/conf.d`,
+read in the order of the file names and merged; that suits Puppet and
+Ansible (one file per concern). The files hold the daemon settings and may
+declare remotes, repositories and signing keys. The daemon applies them at
+start and on `rustyrepo reload` (or `systemctl reload rustyrepo`), which
+fails without touching the daemon if the configuration is invalid.
 
-```toml
-# A vendor repository that lists packages we may not download.
-[[remote]]
-name = "vendor"
-type = "rpm"
-url = "https://repo.vendor.example/el9/x86_64/"
-gpg_keys = ["/etc/pki/rpm-gpg/RPM-GPG-KEY-vendor"]     # verify repomd.xml
-auth = { type = "basic", username = "acme", password_file = "/etc/rustyrepo/vendor.pw" }
-on_inaccessible = "skip"        # leave out packages that return 401/403/404
-max_inaccessible = "60%"        # but fail if more than that is missing
+```yaml
+# /etc/rustyrepo/conf.d/60-repos.yaml
+remotes:
+  # A vendor repository that lists packages we may not download.
+  vendor:
+    type: rpm
+    url: https://repo.vendor.example/el9/x86_64/
+    gpg_keys: [/etc/pki/rpm-gpg/RPM-GPG-KEY-vendor]     # verify repomd.xml
+    auth:
+      type: basic
+      username: acme
+      password_file: /etc/rustyrepo/vendor.pw
+    on_inaccessible: skip         # leave out packages that return 401/403/404
+    max_inaccessible: "60%"       # but fail if more than that is missing
 
-[[repository]]
-name = "vendor-el9"
-remotes = ["vendor"]
-strategy = "prune"              # keep what we can download, sign with our key
-signing_key = "repo"
-filters = { architectures = ["x86_64"], keep_newest = 3 }
-publications = [{ path = "vendor/el9", follow = "latest" }, { path = "vendor/el9-prod" }]
+repositories:
+  vendor-el9:
+    remotes: [vendor]
+    strategy: prune               # keep what we can download, sign with our key
+    signing_key: repo
+    filters:
+      architectures: [x86_64]
+      keep_newest: 3
+    publications:
+      - path: vendor/el9
+        follow: latest
+      - path: vendor/el9-prod
 
-# Our own packages.
-[[repository]]
-name = "internal"
-type = "rpm"
-strategy = "rebuild"
-sources = ["upload"]
-signing_key = "repo"
-publications = [{ path = "internal/el9", follow = "latest" }]
+  # Our own packages.
+  internal:
+    type: rpm
+    strategy: rebuild
+    sources: [upload]
+    signing_key: repo
+    publications:
+      - path: internal/el9
+        follow: latest
 ```
+
+An existing signing key that clients already trust can be used instead of a
+new one: `rustyrepo key import repo secret-key.asc`, or `signing_keys:` in
+the configuration.
 
 ```sh
 rustyrepo upload internal ./build/*.rpm
@@ -101,30 +124,37 @@ gpgkey=https://mirror.example.com/vendor/el9/repodata/repomd.xml.key
 
 ### APT repositories
 
-```toml
-[[remote]]
-name = "debian"
-type = "deb"
-url = "https://deb.debian.org/debian/"     # or rsync://ftp.de.debian.org/debian/
-suites = ["trixie", "trixie-updates"]
-components = ["main"]
-architectures = ["amd64"]
-gpg_keys = ["/usr/share/keyrings/debian-archive-keyring.gpg"]
+```yaml
+# /etc/rustyrepo/conf.d/61-debian.yaml
+remotes:
+  debian:
+    type: deb
+    url: https://deb.debian.org/debian/     # or rsync://ftp.de.debian.org/debian/
+    suites: [trixie, trixie-updates]
+    components: [main]
+    architectures: [amd64]
+    gpg_keys: [/usr/share/keyrings/debian-archive-keyring.gpg]
 
-[[repository]]
-name = "debian"
-remotes = ["debian"]                       # strategy "mirror": upstream files unchanged
-publications = [{ path = "debian", follow = "latest" }]
+repositories:
+  debian:
+    remotes: [debian]                       # strategy mirror: upstream files unchanged
+    publications:
+      - path: debian
+        follow: latest
 
-# Our own .deb packages; apt.suite/component/architectures describe the result.
-[[repository]]
-name = "internal-deb"
-type = "deb"
-strategy = "rebuild"
-sources = ["upload"]
-signing_key = "repo"
-apt = { suite = "stable", component = "main", architectures = ["amd64", "arm64"] }
-publications = [{ path = "internal/deb", follow = "latest" }]
+  # Our own .deb packages; apt.suite/component/architectures describe the result.
+  internal-deb:
+    type: deb
+    strategy: rebuild
+    sources: [upload]
+    signing_key: repo
+    apt:
+      suite: stable
+      component: main
+      architectures: [amd64, arm64]
+    publications:
+      - path: internal/deb
+        follow: latest
 ```
 
 `prune`, `resign` and filters work as for RPM. Re-signed and generated
@@ -143,17 +173,21 @@ Signed-By: /etc/apt/keyrings/rustyrepo.asc
 `rustyrepo serve` (the systemd unit `rustyrepo.service`) runs the scheduler,
 the job queue and two listeners:
 
-- **content** (`[content] listen`, default `0.0.0.0:8080`): the published
+- **content** (`content.listen`, default `0.0.0.0:8080`): the published
   repositories with Range, ETag and conditional requests and an optional
   directory listing. A publication can be limited to client networks and to
   content users (HTTP basic auth):
 
-  ```toml
-  publications = [{ path = "vendor/el9", follow = "latest",
-                    access = { allow = ["10.0.0.0/8"], users = ["build"] } }]
+  ```yaml
+  publications:
+    - path: vendor/el9
+      follow: latest
+      access:
+        allow: [10.0.0.0/8]
+        users: [build]
   ```
   `rustyrepo content-user set build` sets the password.
-- **admin** (`[admin] listen`, default `127.0.0.1:8081`): the [web UI](#web-ui)
+- **admin** (`admin.listen`, default `127.0.0.1:8081`): the [web UI](#web-ui)
   at `/ui/`, the REST API under `/api/v1` (OpenAPI document at
   `/api/v1/openapi.json`), job logs as server-sent events, `/metrics`
   (Prometheus), `/healthz` and `/readyz`. See [Login and roles](#login-and-roles).
@@ -166,11 +200,17 @@ the job queue and two listeners:
   rustyrepo job log --follow 42
   ```
 
-Repositories with a `schedule = "0 3 * * *"` (cron syntax, local time) are
-synced by the scheduler; `[scheduler]` sets the missed-run policy, jitter and
+Repositories with a `schedule: "0 3 * * *"` (cron syntax, local time) are
+synced by the scheduler; `scheduler` sets the missed-run policy, jitter and
 the maintenance window (garbage collection, log retention). Jobs run one per
-repository and at most `[sync] max_parallel_jobs` at once; a restart marks
+repository and at most `sync.max_parallel_jobs` at once; a restart marks
 interrupted jobs as failed and leaves published snapshots untouched.
+
+The daemon logs structured JSON, one object per line, to standard output
+(the journal, `docker logs`) or to `log.file`; a logrotate configuration is
+included. `rustyrepo reload` applies changed log, authentication, scheduler
+and sync settings and the declared remotes and repositories without a
+restart; listeners and paths need a restart.
 
 ## Web UI
 
@@ -190,9 +230,15 @@ as root. The UI covers the daily work:
   publication.
 - **Uploads** for `rebuild` repositories (drag and drop) and package removal.
 - **Jobs**: filter, live log, cancel. **Signing keys**: generate, download the
-  public key. **Access** (admins): service tokens, content users, sessions;
-  **audit log** with filters. Users of LDAP and OIDC create personal tokens
-  under *My account*.
+  public key, import an existing key. **Access** (admins): service tokens,
+  content users, sessions; **audit log** with filters. Users of LDAP and
+  OIDC create personal tokens under *My account*.
+
+The UI has three colour schemes, chosen in the header or on the login page
+and remembered by the browser: **Fancy** (the default: rusty metal plates),
+**Boring bright** and **Boring dark** (plain, in the same browns). Notices
+that concern the whole session, such as the break-glass login as root, are
+shown in a bar at the bottom of the window.
 
 The UI has three colour schemes, chosen in the header or on the login page
 and remembered by the browser: **Fancy** (the default: rusty metal plates),
@@ -211,8 +257,8 @@ operations exist in the CLI, for example `rustyrepo remote test vendor` and
 
 Every API route needs a role: **viewer** (read everything except tokens and
 the audit log), **operator** (also sync, upload, promote, cancel jobs, gc) or
-**admin** (everything). Identities (`[auth]` in `rustyrepo.toml`, see
-[packaging/rustyrepo.toml](packaging/rustyrepo.toml)):
+**admin** (everything). Identities (`auth` in the configuration, see
+[packaging/conf.d/00-rustyrepo.yaml](packaging/conf.d/00-rustyrepo.yaml)):
 
 - **LDAP**: Active Directory, Samba AD (nested groups) and OpenLDAP
   (`memberOf` or a group search), LDAPS or StartTLS. Roles come from group
@@ -223,11 +269,11 @@ the audit log), **operator** (also sync, upload, promote, cancel jobs, gc) or
   (`roles_claim`, default `groups`). A user who lost all mapped groups loses
   sessions and tokens at the next login attempt.
 - **root**: the break-glass account. It works when LDAP and the identity
-  provider are down, only from `auth.root.allow` (default: loopback), with
-  15-minute sessions and no tokens; every attempt is logged at WARN level and
-  can trigger a webhook. Set the password on the server:
-  `rustyrepo root reset-password` (as root is fine: local commands switch to
-  the owner of the data directory).
+  provider are down, only from `auth.root.allow` (default: loopback) and
+  without tokens; `auth.root.session_lifetime` can shorten its sessions.
+  Every attempt is logged at WARN level and can trigger a webhook. Set the
+  password on the server: `rustyrepo root reset-password` (as root is fine:
+  local commands switch to the owner of the data directory).
 - **Service accounts**: `rustyrepo token create ci --role operator --repo
   vendor-el9 [--expires 90d]` – tokens can be limited to repositories.
 
@@ -239,26 +285,29 @@ rustyrepo auth test-ldap alice --password  # check the LDAP settings
 ```
 
 Browser sessions use `HttpOnly`, `SameSite=Lax`, `Secure` cookies; changing
-requests also need the `X-CSRF-Token` header. Failed password logins lock the
-user and the source address with a doubling delay. Behind a reverse proxy set
-`trusted_proxies`, so that root's network check sees the client address.
+requests also need the `X-CSRF-Token` header. A login ends after
+`auth.session_idle` without a request (default 8 hours) and at the latest
+after `auth.session_lifetime` (default 12 hours). Failed password logins
+lock the user and the source address with a doubling delay. Behind a reverse
+proxy set `trusted_proxies`, so that root's network check sees the client
+address.
 
 ## Packages
 
 Releases on GitHub provide a static binary (x86_64, aarch64), `.deb`
 (Debian 12/13, Ubuntu 22.04/24.04), `.rpm` (EL 8–10) and a multi-arch image
-`ghcr.io/OWNER/rustyrepo`. All artefacts are signed with Sigstore and carry
-build provenance (`gh attestation verify <file> --repo OWNER/rustyrepo`).
+`ghcr.io/joernott/rustyrepo`. All artefacts are signed with Sigstore and carry
+build provenance (`gh attestation verify <file> --repo joernott/rustyrepo`).
 
 The packages create the `rustyrepo` user, `/var/lib/rustyrepo`, the
-configuration in `/etc/rustyrepo/` and the master key (readable by root and
-the `rustyrepo` group only); start with `systemctl enable --now rustyrepo`.
+configuration in `/etc/rustyrepo/conf.d/` and the master key (readable by
+root and the `rustyrepo` group only); start with `systemctl enable --now rustyrepo`.
 Purging the `.deb` removes `/etc/rustyrepo` including the master key but keeps
 `/var/lib/rustyrepo`.
 
 ```sh
 docker run -d --name rustyrepo -p 8080:8080 -p 127.0.0.1:8081:8081 \
-    -v rustyrepo-data:/var/lib/rustyrepo ghcr.io/OWNER/rustyrepo
+    -v rustyrepo-data:/var/lib/rustyrepo ghcr.io/joernott/rustyrepo
 docker exec -i rustyrepo rustyrepo root reset-password    # or RUSTYREPO_ROOT_PASSWORD_FILE
 docker exec rustyrepo rustyrepo token create ci --role operator
 ```

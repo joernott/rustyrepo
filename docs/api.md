@@ -1,6 +1,6 @@
 # REST API
 
-The admin listener (`admin.listen` in `rustyrepo.toml`, default
+The admin listener (`admin.listen` in the configuration, default
 `127.0.0.1:8081`) serves the REST API under `/api/v1`, the web UI under
 `/ui/`, and `/healthz`, `/readyz` and `/metrics`. The web UI and
 `rustyrepo --server URL …` use the same API.
@@ -79,9 +79,11 @@ the audit log. How users get a role is described in [auth.md](auth.md).
 ## Requests and responses
 
 - Request and response bodies are JSON unless stated otherwise. Exceptions:
-  `POST /api/v1/apply` takes TOML (any content type other than
-  `application/json`) or the same structure as JSON; `GET /api/v1/export`
-  returns `application/toml`; `GET /api/v1/keys/{name}` returns
+  `POST /api/v1/apply` takes YAML (`application/yaml`), JSON
+  (`application/json`) or TOML (any other content type), see
+  [below](#apply-declarations-and-export-them);
+  `GET /api/v1/export` returns `application/yaml`, or `application/toml`
+  with `?format=toml`; `GET /api/v1/keys/{name}` returns
   `application/pgp-keys`; the job log is `text/plain`; uploads are
   `multipart/form-data`.
 - Timestamps (`created_at`, `finished_at`, `expires_at`, …) are Unix
@@ -187,7 +189,7 @@ calls in `crates/rr-web/src` and exits with 1 on any difference.
 | GET | `/api/v1/content-users` | admin | Users of the content listener |
 | PUT | `/api/v1/content-users/{name}` | admin | Create a content user or set the password |
 | DELETE | `/api/v1/content-users/{name}` | admin | Delete a content user |
-| GET | `/api/v1/export` | admin | Export the configuration as TOML |
+| GET | `/api/v1/export` | admin | Export remotes and repositories as a document for `apply` |
 | GET | `/api/v1/jobs` | viewer | List jobs, newest first |
 | GET | `/api/v1/jobs/{id}` | viewer | Show a job |
 | POST | `/api/v1/jobs/{id}/cancel` | operator | Cancel a queued or running job |
@@ -195,6 +197,7 @@ calls in `crates/rr-web/src` and exits with 1 on any difference.
 | GET | `/api/v1/jobs/{id}/log` | viewer | Job log (whole lines from a byte offset; X-Log-Offset gives the next offset) |
 | GET | `/api/v1/keys` | viewer | List signing keys (public parts) |
 | POST | `/api/v1/keys` | admin | Generate a signing key |
+| POST | `/api/v1/keys/import` | admin | Import an existing OpenPGP secret key |
 | GET | `/api/v1/keys/{name}` | viewer | Armored public key |
 | DELETE | `/api/v1/keys/{name}` | admin | Delete a signing key |
 | POST | `/api/v1/maintenance/gc` | operator | Queue garbage collection and job log retention (or a dry run that only reports) |
@@ -317,9 +320,54 @@ publication must be declared in the repository's configuration, and the
 snapshot must belong to that repository. `DELETE /api/v1/publications/{path}`
 unpublishes (admin).
 
+### Apply declarations and export them
+
+`POST /api/v1/apply` creates or updates remotes and repositories, like
+`rustyrepo apply -f` (admin). The body has the keys `remotes` and
+`repositories` of the configuration files (see
+[admin-guide.md](admin-guide.md#6-remotes-repositories-and-signing-keys)):
+YAML with `Content-Type: application/yaml`; JSON with
+`Content-Type: application/json` (in both, `remotes` and `repositories` are
+mappings by name or lists of objects that carry their `name`); or TOML
+(`[[remote]]`, `[[repository]]`) with any other content type. `?dry_run=true` only
+reports.
+
+```sh
+curl -fsS "${auth[@]}" -H 'Content-Type: application/yaml' \
+    --data-binary @60-vendor-x.yaml "$RR/api/v1/apply?dry_run=true"
+
+curl -fsS "${auth[@]}" "$RR/api/v1/export"                 # YAML
+curl -fsS "${auth[@]}" "$RR/api/v1/export?format=toml"     # TOML
+```
+
+The response lists a change per object (`action` is `create`, `update` or
+`unchanged`, with `kind` and `name`). `signing_keys` are refused with `400`:
+their files are paths on the server, so they belong in the server's
+configuration. Remotes and repositories that are declared in the server's
+configuration directory are applied again at every reload of the daemon,
+which overwrites changes made through this endpoint.
+
+### Import a signing key
+
+Needs an admin token. The body carries an ASCII-armored OpenPGP secret key
+and, if the key is protected, its passphrase. The passphrase is used once
+to unlock the key and is not stored.
+
+```sh
+jq -n --arg name repo-2027 --rawfile key repo-2027.secret.asc --arg pass "$PASSPHRASE" \
+    '{name: $name, secret_key: $key, passphrase: $pass}' |
+curl -fsS "${auth[@]}" -H 'Content-Type: application/json' -d @- "$RR/api/v1/keys/import"
+```
+
+The answer is `201 Created` with the key (name and fingerprint, as in
+`GET /api/v1/keys`, including the armored public key). A name that is
+already in use, a wrong passphrase or a
+key that cannot sign gives `400`. The import is recorded in the audit log
+as `key.import`.
+
 ### Upload packages
 
-The repository needs `sources = ["upload"]` and strategy `rebuild` (see
+The repository needs `sources: [upload]` and strategy `rebuild` (see
 [vendor-repositories.md](vendor-repositories.md#strategy-rebuild)). Every
 multipart part with a file name ending in `.rpm` or `.deb` is a package; the
 field name does not matter. There is no request size limit.

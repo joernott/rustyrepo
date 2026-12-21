@@ -479,3 +479,6 @@ details summary { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }
+
+/* The native file button: at least the page font. */
+input[type="file"]::file-selector-button { font: inherit; margin-right: .6em; }

@@ -30,11 +30,67 @@ pub async fn generate(ctx: &Context, name: &str, user_id: &str, algo: KeyAlgo) -
     store(ctx, name, &m).await
 }
 
-/// Imports an armored secret key (without passphrase).
-pub async fn import(ctx: &Context, name: &str, armored_secret: &str) -> Result<SigningKeyRow> {
+/// Imports an existing secret key (armored or binary). The passphrase is
+/// needed for a protected key and is not stored.
+pub async fn import(ctx: &Context, name: &str, secret: &[u8], passphrase: Option<&str>) -> Result<SigningKeyRow> {
     check_new(ctx, name).await?;
-    let m = sign::import_secret(armored_secret)?;
+    let m = sign::import_secret(secret, passphrase).map_err(|e| match e {
+        rr_pgp::PgpError::Key(_) | rr_pgp::PgpError::Passphrase(_) => SyncError::Config(e.to_string()),
+        e => e.into(),
+    })?;
     store(ctx, name, &m).await
+}
+
+fn read(path: &std::path::Path, what: &str) -> Result<Vec<u8>> {
+    std::fs::read(path).map_err(|e| SyncError::Config(format!("{what} {}: {e}", path.display())))
+}
+
+/// Makes a declared signing key exist: imports it if there is no key of
+/// that name; an existing key must have the same fingerprint (keys are
+/// never replaced silently, clients trust the old one). Returns whether
+/// something was (or, with `dry_run`, would be) created.
+pub async fn ensure(ctx: &Context, spec: &rr_core::model::SigningKeySpec, dry_run: bool) -> Result<bool> {
+    let name = &spec.name;
+    let existing = ctx.db.signing_key(name).await.ok();
+    let wanted = match (&spec.secret_key_file, &spec.public_key_file) {
+        (Some(f), _) => sign::secret_fingerprint(&read(f, "secret key file")?),
+        (None, Some(f)) => {
+            sign::public_info(&String::from_utf8_lossy(&read(f, "public key file")?)).map(|(fpr, _)| fpr)
+        }
+        (None, None) => return Err(SyncError::Config(format!("signing key {name}: no key file"))),
+    }
+    .map_err(|e| SyncError::Config(format!("signing key {name}: {e}")))?;
+    if let Some(old) = existing {
+        if old.fingerprint != wanted {
+            return Err(SyncError::Config(format!(
+                "signing key {name} exists with fingerprint {}, the file has {wanted}; \
+                 delete the key first if it is to be replaced (clients must then trust the new one)",
+                old.fingerprint
+            )));
+        }
+        return Ok(false);
+    }
+    if dry_run {
+        return Ok(true);
+    }
+    match (&spec.secret_key_file, &spec.public_key_file, &spec.command) {
+        (Some(f), _, _) => {
+            let pass = match &spec.passphrase_file {
+                Some(p) => {
+                    let text = String::from_utf8(read(p, "passphrase file")?)
+                        .map_err(|_| SyncError::Config(format!("passphrase file {}: not UTF-8", p.display())))?;
+                    Some(text.trim_end_matches(['\n', '\r']).to_string())
+                }
+                None => None,
+            };
+            import(ctx, name, &read(f, "secret key file")?, pass.as_deref()).await?;
+        }
+        (None, Some(f), Some(cmd)) => {
+            add_external(ctx, name, &String::from_utf8_lossy(&read(f, "public key file")?), cmd).await?;
+        }
+        _ => unreachable!("validated"),
+    }
+    Ok(true)
 }
 
 /// Registers an external signer (e.g. gpg with a smartcard or HSM-backed

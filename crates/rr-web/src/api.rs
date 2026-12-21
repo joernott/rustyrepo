@@ -61,6 +61,7 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ("get", "/api/v1/maintenance/usage", OPERATOR),
     ("get", "/api/v1/keys", VIEWER),
     ("post", "/api/v1/keys", ADMIN),
+    ("post", "/api/v1/keys/import", ADMIN),
     ("get", "/api/v1/keys/{name}", VIEWER),
     ("delete", "/api/v1/keys/{name}", ADMIN),
     ("get", "/api/v1/audit", ADMIN),
@@ -122,6 +123,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/api/v1/maintenance/verify", post(verify))
         .route("/api/v1/maintenance/usage", get(usage))
         .route("/api/v1/keys", get(keys).post(create_key))
+        .route("/api/v1/keys/import", post(import_key))
         .route("/api/v1/keys/{name}", get(key).delete(delete_key))
         .route("/api/v1/audit", get(audit))
         .route("/api/v1/openapi.json", get(openapi))
@@ -276,7 +278,8 @@ struct DryRun {
     dry_run: bool,
 }
 
-/// Body: TOML (as for `rustyrepo apply`) or the same structure as JSON.
+/// Body: YAML (`application/yaml`), JSON (`application/json`) or TOML (any
+/// other content type), as for `rustyrepo apply`.
 async fn apply(
     State(s): State<AppState>,
     Extension(actor): Extension<Actor>,
@@ -284,17 +287,20 @@ async fn apply(
     headers: HeaderMap,
     body: String,
 ) -> ApiResult {
-    let json_body = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.starts_with("application/json"));
-    let file: ApplyFile = if json_body {
-        let f: ApplyFile = serde_json::from_str(&body).map_err(|e| ApiError::bad(e.to_string()))?;
-        f.validate().map_err(ApiError::bad)?;
-        f
+    let ctype = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    // JSON is YAML: both take mappings by name or lists of named items.
+    let file: ApplyFile = if ctype.starts_with("application/json") || ctype.contains("yaml") {
+        rr_core::config_load::load_texts(&[("request.yaml", &body)]).map_err(|e| ApiError::bad(e.to_string()))?.declared
     } else {
         ApplyFile::parse(&body).map_err(ApiError::bad)?
     };
+    // Key files are paths on the server: only its own configuration and
+    // the local command line may name them.
+    if !file.signing_keys.is_empty() {
+        return Err(ApiError::bad(
+            "signing_keys cannot be applied through the API; use POST /api/v1/keys/import or the server's configuration",
+        ));
+    }
     let ctx = s.runner.context();
     let report = rr_sync::apply::apply(ctx, &file, q.dry_run).await?;
     if !q.dry_run {
@@ -304,10 +310,28 @@ async fn apply(
     Ok(to_json(&report))
 }
 
-async fn export(State(s): State<AppState>) -> ApiResult<Response> {
+#[derive(Deserialize)]
+struct ExportQuery {
+    #[serde(default)]
+    format: Option<String>,
+}
+
+/// Remotes and repositories as a document for `apply`: YAML, or TOML with
+/// `?format=toml`.
+async fn export(State(s): State<AppState>, Query(q): Query<ExportQuery>) -> ApiResult<Response> {
     let f = rr_sync::apply::export(s.runner.context()).await?;
-    let text = toml::to_string_pretty(&f).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(([(header::CONTENT_TYPE, "application/toml")], text).into_response())
+    let internal = |e: String| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e);
+    match q.format.as_deref().unwrap_or("yaml") {
+        "yaml" => {
+            let text = rr_core::config_load::to_yaml(None, &f).map_err(internal)?;
+            Ok(([(header::CONTENT_TYPE, "application/yaml")], text).into_response())
+        }
+        "toml" => {
+            let text = toml::to_string_pretty(&f).map_err(|e| internal(e.to_string()))?;
+            Ok(([(header::CONTENT_TYPE, "application/toml")], text).into_response())
+        }
+        other => Err(ApiError::bad(format!("unknown format {other:?} (yaml, toml)"))),
+    }
 }
 
 // ------------------------------------------------------------ remotes
@@ -764,6 +788,28 @@ async fn create_key(
     };
     let row = rr_sync::keys::generate(s.runner.context(), &k.name, &k.uid, algo).await?;
     audit_log(&s, &a, "key.generate", Some(&k.name), json!({"fingerprint": row.fingerprint})).await;
+    Ok((StatusCode::CREATED, to_json(&row)))
+}
+
+#[derive(Deserialize)]
+struct ImportKey {
+    name: String,
+    /// The secret key, ASCII-armored.
+    secret_key: String,
+    #[serde(default)]
+    passphrase: Option<String>,
+}
+
+/// Imports an existing secret key. The passphrase is used once to unlock
+/// the key and is not stored or logged.
+async fn import_key(
+    State(s): State<AppState>,
+    Extension(a): Extension<Actor>,
+    Json(k): Json<ImportKey>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let ctx = s.runner.context().clone();
+    let row = rr_sync::keys::import(&ctx, &k.name, k.secret_key.as_bytes(), k.passphrase.as_deref()).await?;
+    audit_log(&s, &a, "key.import", Some(&k.name), json!({"fingerprint": row.fingerprint})).await;
     Ok((StatusCode::CREATED, to_json(&row)))
 }
 

@@ -47,11 +47,11 @@ pub struct Inner {
     pub metrics: metrics::Metrics,
     pub access: content::SharedAccess,
     pub started: Instant,
-    pub listing: bool,
+    listing: std::sync::atomic::AtomicBool,
     /// Canonical `public/` and `trees/` directories; served files must
     /// resolve below one of them (not the database, pool or staging).
     pub serve_roots: Vec<PathBuf>,
-    pub auth: auth::AuthState,
+    auth: std::sync::RwLock<Arc<auth::AuthState>>,
 }
 
 impl std::ops::Deref for AppState {
@@ -64,30 +64,53 @@ impl std::ops::Deref for AppState {
 impl AppState {
     pub async fn new(runner: JobRunner) -> Result<Self, WebError> {
         let ctx = runner.context().clone();
-        let auth = auth::AuthState::new(&ctx.config.auth, &ctx.config.sync.user_agent).map_err(WebError::Auth)?;
+        let auth = auth::AuthState::new(&ctx.config().auth, &ctx.config().sync.user_agent).map_err(WebError::Auth)?;
         let access = content::AccessTable::load(&ctx).await.unwrap_or_default();
         let serve_roots = [&ctx.paths.public, &ctx.paths.trees]
             .into_iter()
             .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
             .collect();
         Ok(Self(Arc::new(Inner {
-            listing: ctx.config.content.directory_listing,
+            listing: ctx.config().content.directory_listing.into(),
             runner,
             metrics: metrics::Metrics::default(),
             access: Arc::new(tokio::sync::RwLock::new(access)),
             started: Instant::now(),
             serve_roots,
-            auth,
+            auth: std::sync::RwLock::new(Arc::new(auth)),
         })))
+    }
+
+    /// The authentication state of the current configuration.
+    pub fn auth(&self) -> Arc<auth::AuthState> {
+        self.auth.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Whether the content listener renders directory listings.
+    pub fn listing(&self) -> bool {
+        self.listing.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Takes over the reloadable settings of the context's current
+    /// configuration: authentication (sessions, root, LDAP, OIDC) and
+    /// directory listings. Failed-login counters and logins in progress
+    /// carry over.
+    pub fn reload_config(&self) -> Result<(), WebError> {
+        let config = self.runner.context().config();
+        let auth = auth::AuthState::new(&config.auth, &config.sync.user_agent).map_err(WebError::Auth)?;
+        auth.adopt(&self.auth());
+        *self.auth.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(auth);
+        self.listing.store(config.content.directory_listing, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
     }
 
     /// Removes expired sessions, tokens and pending logins.
     pub async fn purge_auth(&self) {
         let db = &self.runner.context().db;
-        let idle = self.auth.cfg.session_idle().as_secs() as i64;
+        let idle = self.auth().cfg.session_idle().as_secs() as i64;
         let _ = db.purge_sessions(idle).await;
         let _ = db.purge_expired_tokens(7 * 86_400).await;
-        self.auth.purge_pending();
+        self.auth().purge_pending();
     }
 
     /// Re-reads publication access rules and content users.

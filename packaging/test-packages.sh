@@ -41,7 +41,12 @@ install_pkg /pkg/old.$KIND
 id rustyrepo >/dev/null || fail "no user"
 [ "$(stat -c %U:%a /var/lib/rustyrepo)" = "rustyrepo:750" ] || fail "data dir $(stat -c %U:%a /var/lib/rustyrepo)"
 [ "$(stat -c %U:%G:%a /etc/rustyrepo/master.key)" = "root:rustyrepo:640" ] || fail "master key $(stat -c %U:%G:%a /etc/rustyrepo/master.key)"
-[ "$(stat -c %G:%a /etc/rustyrepo/rustyrepo.toml)" = "rustyrepo:640" ] || fail "config $(stat -c %G:%a /etc/rustyrepo/rustyrepo.toml)"
+CONF=/etc/rustyrepo/conf.d/00-rustyrepo.yaml
+[ "$(stat -c %G:%a $CONF)" = "rustyrepo:640" ] || fail "config $(stat -c %G:%a $CONF)"
+[ "$(stat -c %G:%a /etc/rustyrepo/conf.d)" = "rustyrepo:750" ] || fail "config dir $(stat -c %G:%a /etc/rustyrepo/conf.d)"
+[ -f /etc/logrotate.d/rustyrepo ] || fail "logrotate"
+rustyrepo config check >/dev/null 2>/tmp/check.log || { cat /tmp/check.log; fail "config check"; }
+grep -q "00-rustyrepo.yaml" /tmp/check.log || fail "config check did not read conf.d"
 [ -f /usr/lib/systemd/system/rustyrepo.service ] || fail "unit"
 rustyrepo version
 
@@ -56,14 +61,25 @@ echo "correct horse battery" | rustyrepo root reset-password >/dev/null
 TOKEN=$(rustyrepo token create pkgtest --role viewer)
 [ -z "$(find /var/lib/rustyrepo -user root)" ] || fail "root-owned files: $(find /var/lib/rustyrepo -user root)"
 RUSTYREPO_TOKEN=$TOKEN rustyrepo --server http://127.0.0.1:8081 status | grep -q "0 repositories" || fail "API"
+# A second file as configuration management would add it, then reload.
+printf 'log:\n  level: debug\nremotes:\n  pkgtest:\n    type: rpm\n    url: https://example.invalid/el9/\n' > /etc/rustyrepo/conf.d/50-site.yaml
+chgrp rustyrepo /etc/rustyrepo/conf.d/50-site.yaml
+rustyrepo reload >/tmp/reload.log 2>&1 || { cat /tmp/reload.log /tmp/serve.log; fail "reload"; }
+grep -q "create.*pkgtest" /tmp/reload.log || { cat /tmp/reload.log; fail "reload did not apply the declared remote"; }
+rustyrepo remote list | grep -q pkgtest || fail "declared remote missing"
+grep -q '"level":"DEBUG"' /tmp/serve.log || fail "log level not reloaded, or not JSON"
+printf 'log:\n  levell: x\n' > /etc/rustyrepo/conf.d/60-broken.yaml
+rustyrepo reload >/tmp/reload.log 2>&1 && fail "reload accepted a broken file"
+grep -q "60-broken.yaml" /tmp/reload.log || { cat /tmp/reload.log; fail "error does not name the file"; }
+rm /etc/rustyrepo/conf.d/60-broken.yaml /etc/rustyrepo/conf.d/50-site.yaml
 kill $PID; wait $PID || true
 
 say upgrade
-echo "# local change" >> /etc/rustyrepo/rustyrepo.toml
+echo "# local change" >> $CONF
 KEYSUM=$(sha256sum /etc/rustyrepo/master.key)
 install_pkg /pkg/new.$KIND
 rustyrepo version
-grep -q "# local change" /etc/rustyrepo/rustyrepo.toml || fail "config was replaced"
+grep -q "# local change" $CONF || fail "config was replaced"
 [ "$(sha256sum /etc/rustyrepo/master.key)" = "$KEYSUM" ] || fail "master key changed"
 setpriv --reuid=rustyrepo --regid=rustyrepo --init-groups rustyrepo token list | grep -q pkgtest || fail "database lost"
 
@@ -71,13 +87,13 @@ say remove
 if [ "$KIND" = deb ]; then
     apt-get remove -y -q rustyrepo >/dev/null
     [ ! -e /usr/bin/rustyrepo ] || fail "binary still there"
-    [ -f /etc/rustyrepo/rustyrepo.toml ] || fail "remove deleted the config"
+    [ -f $CONF ] || fail "remove deleted the config"
     apt-get purge -y -q rustyrepo >/dev/null
     [ ! -e /etc/rustyrepo ] || fail "purge left /etc/rustyrepo: $(ls -la /etc/rustyrepo)"
 else
     dnf remove -y -q rustyrepo >/dev/null
     [ ! -e /usr/bin/rustyrepo ] || fail "binary still there"
-    [ -f /etc/rustyrepo/rustyrepo.toml.rpmsave ] || fail "modified config not saved as .rpmsave"
+    [ -f $CONF.rpmsave ] || fail "modified config not saved as .rpmsave"
 fi
 [ -f /var/lib/rustyrepo/rustyrepo.db ] || fail "data was deleted"
 say OK
@@ -105,6 +121,8 @@ if $ENGINE run -d --name $C -v $C:/var/lib/rustyrepo "$IMAGE" >/dev/null \
     && $ENGINE exec $C rustyrepo token create pkgtest --role viewer >/dev/null 2>&1 \
     && $ENGINE restart $C >/dev/null && sleep 3 \
     && $ENGINE exec $C rustyrepo token list | grep -q pkgtest \
+    && $ENGINE exec $C rustyrepo reload | grep -q "configuration reloaded" \
+    && $ENGINE logs $C 2>/dev/null | grep -q '"message":"configuration reloaded"' \
     && [ "$($ENGINE exec $C stat -c %a /var/lib/rustyrepo/secrets/master.key)" = 600 ]; then
     echo ok
 else

@@ -1,5 +1,6 @@
-//! Configuration model for remotes and repositories (the `repos.toml`
-//! "apply" format, also stored as JSON specs in the database).
+//! Configuration model for remotes and repositories (as declared in the
+//! configuration files and for `apply`, also stored as JSON specs in the
+//! database).
 
 use std::path::PathBuf;
 
@@ -570,25 +571,75 @@ pub fn publication_paths_overlap(a: &str, b: &str) -> bool {
     a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"))
 }
 
-/// The `repos.toml` document.
+/// A signing key declared in the configuration: an existing secret key in
+/// a file, or an external signing command with its public key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SigningKeySpec {
+    pub name: String,
+    /// OpenPGP secret key (armored or binary).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_key_file: Option<PathBuf>,
+    /// File with the passphrase of `secret_key_file`, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passphrase_file: Option<PathBuf>,
+    /// For an external signer: the public key ...
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_key_file: Option<PathBuf>,
+    /// ... and the command (see `rustyrepo key add-external`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+}
+
+impl SigningKeySpec {
+    pub fn validate(&self) -> Result<(), String> {
+        validate_name(&self.name)?;
+        let n = &self.name;
+        match (&self.secret_key_file, &self.public_key_file, &self.command) {
+            (Some(_), None, None) => Ok(()),
+            (None, Some(_), Some(_)) if self.passphrase_file.is_none() => Ok(()),
+            _ => Err(format!(
+                "signing key {n}: give secret_key_file (with an optional passphrase_file), \
+                 or public_key_file and command"
+            )),
+        }
+    }
+}
+
+/// Declared remotes, repositories and signing keys: the document of
+/// `rustyrepo apply -f` and the declarative part of the configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApplyFile {
-    #[serde(default, rename = "remote", skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, rename = "remote", alias = "remotes", skip_serializing_if = "Vec::is_empty")]
     pub remotes: Vec<RemoteSpec>,
-    #[serde(default, rename = "repository", skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, rename = "repository", alias = "repositories", skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<RepositorySpec>,
+    #[serde(default, rename = "signing_key", alias = "signing_keys", skip_serializing_if = "Vec::is_empty")]
+    pub signing_keys: Vec<SigningKeySpec>,
 }
 
 impl ApplyFile {
+    /// Parses a TOML document (`[[remote]]`, `[[repository]]`).
     pub fn parse(text: &str) -> Result<Self, String> {
         let f: Self = toml::from_str(text).map_err(|e| e.to_string())?;
         f.validate()?;
         Ok(f)
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.remotes.is_empty() && self.repositories.is_empty() && self.signing_keys.is_empty()
+    }
+
     /// Validation across documents: references, duplicates, publication overlaps.
     pub fn validate(&self) -> Result<(), String> {
+        let mut keys = std::collections::HashSet::new();
+        for k in &self.signing_keys {
+            k.validate()?;
+            if !keys.insert(&k.name) {
+                return Err(format!("duplicate signing key {}", k.name));
+            }
+        }
         let mut names = std::collections::HashSet::new();
         for r in &self.remotes {
             r.validate()?;

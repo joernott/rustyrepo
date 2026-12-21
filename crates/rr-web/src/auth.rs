@@ -99,7 +99,7 @@ pub(crate) struct PendingDevice {
 pub struct AuthState {
     pub cfg: AuthConfig,
     pub ldap: Option<Ldap>,
-    pub oidc: Option<Oidc>,
+    pub oidc: Option<std::sync::Arc<Oidc>>,
     pub limiter: LoginLimiter,
     pub(crate) pending: Mutex<HashMap<String, PendingLogin>>,
     pub(crate) devices: Mutex<HashMap<String, PendingDevice>>,
@@ -108,12 +108,23 @@ pub struct AuthState {
 }
 
 impl AuthState {
+    /// Takes over failed-login counters and logins in progress from the
+    /// state of the previous configuration.
+    pub(crate) fn adopt(&self, old: &AuthState) {
+        self.limiter.adopt(&old.limiter);
+        fn take<T: Default>(m: &Mutex<T>) -> T {
+            std::mem::take(&mut *m.lock().unwrap_or_else(|e| e.into_inner()))
+        }
+        *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = take(&old.pending);
+        *self.devices.lock().unwrap_or_else(|e| e.into_inner()) = take(&old.devices);
+    }
+
     pub fn new(cfg: &AuthConfig, user_agent: &str) -> Result<Self, String> {
         let ldap = cfg.ldap.as_ref().map(Ldap::new).transpose().map_err(|e| e.to_string())?;
         let oidc = match &cfg.oidc {
-            Some(o) => Some(
+            Some(o) => Some(std::sync::Arc::new(
                 Oidc::new(o, cfg.public_url.as_deref().unwrap_or_default(), user_agent).map_err(|e| e.to_string())?,
-            ),
+            )),
             None => None,
         };
         Ok(Self {
@@ -233,7 +244,7 @@ async fn authenticate(s: &AppState, headers: &HeaderMap, ip: IpAddr) -> Result<O
         }
         // Personal token: the owner must still be allowed.
         let role = if let Some(user) = t.owner.strip_prefix("ldap:") {
-            let Some(ldap) = &s.auth.ldap else {
+            let Some(ldap) = &s.auth().ldap else {
                 return Err(error(StatusCode::UNAUTHORIZED, "LDAP login is not configured"));
             };
             match ldap.lookup(user).await {
@@ -247,7 +258,7 @@ async fn authenticate(s: &AppState, headers: &HeaderMap, ip: IpAddr) -> Result<O
                 }
                 Err(e) => return Err(error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string())),
             }
-        } else if t.owner.starts_with("oidc:") && s.auth.oidc.is_some() {
+        } else if t.owner.starts_with("oidc:") && s.auth().oidc.is_some() {
             token_role
         } else {
             return Err(error(StatusCode::UNAUTHORIZED, "the token's login method is not configured"));
@@ -255,12 +266,12 @@ async fn authenticate(s: &AppState, headers: &HeaderMap, ip: IpAddr) -> Result<O
         return Ok(Some(Principal { kind: kind_of(&t.owner), name: t.owner, role, repositories: None, session: None }));
     }
     if let Some(sid) = cookie(headers, SESSION_COOKIE) {
-        let idle = s.auth.cfg.session_idle().as_secs() as i64;
+        let idle = s.auth().cfg.session_idle().as_secs() as i64;
         let Some(row) = db.touch_session(&token_hash(sid), idle).await.map_err(internal)? else {
             return Err(error(StatusCode::UNAUTHORIZED, "session expired"));
         };
         let kind = kind_of(&row.principal);
-        if kind == PrincipalKind::Root && !s.auth.root_allowed(ip) {
+        if kind == PrincipalKind::Root && !s.auth().root_allowed(ip) {
             return Err(error(StatusCode::FORBIDDEN, "root is not allowed from this address"));
         }
         return Ok(Some(Principal {
@@ -314,7 +325,7 @@ pub async fn authorize(
     mut req: Request,
     next: Next,
 ) -> Response {
-    let ip = s.auth.client_ip(peer.ip(), req.headers());
+    let ip = s.auth().client_ip(peer.ip(), req.headers());
     let route = matched.as_ref().map(MatchedPath::as_str).unwrap_or_default().to_string();
     // Routes missing from the table are refused (a test keeps the table complete).
     let access = route_access(req.method(), &route).unwrap_or(Access::Role(Role::Admin));

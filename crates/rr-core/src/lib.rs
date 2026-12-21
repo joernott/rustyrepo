@@ -4,6 +4,7 @@
 pub mod auth_config;
 pub mod checksum;
 pub mod config;
+pub mod config_load;
 pub mod logging;
 pub mod model;
 pub mod relpath;

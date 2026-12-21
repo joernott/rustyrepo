@@ -20,6 +20,7 @@ for (const scheme of ['fancy', 'bright', 'dark']) {
       ['remote-edit', '#/remotes/fixtures/edit'],
       ['repository-edit', '#/repositories/el9/edit'],
       ['publications', '#/publications'],
+      ['keys', '#/keys'],
       ['jobs', '#/jobs'],
       ['access', '#/access'],
       ['storage', '#/storage'],

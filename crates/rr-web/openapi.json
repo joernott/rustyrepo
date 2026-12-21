@@ -75,6 +75,11 @@
         "requestBody": {
           "required": true,
           "content": {
+            "application/yaml": {
+              "schema": {
+                "type": "string"
+              }
+            },
             "application/toml": {
               "schema": {
                 "type": "string"
@@ -87,16 +92,22 @@
             }
           }
         },
-        "x-required-role": "admin"
+        "x-required-role": "admin",
+        "description": "Signing keys cannot be declared through the API (key files are paths on the server); use `/api/v1/keys/import`."
       }
     },
     "/api/v1/export": {
       "get": {
-        "summary": "Export the configuration as TOML",
+        "summary": "Export remotes and repositories as a document for `apply`",
         "responses": {
           "200": {
-            "description": "TOML",
+            "description": "YAML, or TOML with `format=toml`",
             "content": {
+              "application/yaml": {
+                "schema": {
+                  "type": "string"
+                }
+              },
               "application/toml": {
                 "schema": {
                   "type": "string"
@@ -108,7 +119,21 @@
             "$ref": "#/components/responses/Error"
           }
         },
-        "x-required-role": "admin"
+        "x-required-role": "admin",
+        "parameters": [
+          {
+            "name": "format",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "yaml",
+                "toml"
+              ],
+              "default": "yaml"
+            }
+          }
+        ]
       }
     },
     "/api/v1/remotes": {
@@ -1256,6 +1281,55 @@
           }
         },
         "x-required-role": "admin"
+      }
+    },
+    "/api/v1/keys/import": {
+      "post": {
+        "summary": "Import an existing OpenPGP secret key",
+        "responses": {
+          "201": {
+            "description": "Key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "secret_key"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "secret_key": {
+                    "type": "string",
+                    "description": "ASCII-armored secret key, e.g. from `gpg --armor --export-secret-keys`"
+                  },
+                  "passphrase": {
+                    "type": "string",
+                    "description": "Only for a passphrase-protected key"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-required-role": "admin",
+        "description": "The key is stored sealed with the master key. The passphrase unlocks a protected key once; it is not stored."
       }
     },
     "/api/v1/keys/{name}": {

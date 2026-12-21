@@ -1,10 +1,11 @@
 # shellcheck shell=sh
 install -d -o rustyrepo -g rustyrepo -m 0750 /var/lib/rustyrepo
 install -d -o root -g rustyrepo -m 0750 /etc/rustyrepo
-chgrp rustyrepo /etc/rustyrepo/rustyrepo.toml 2>/dev/null || true
-chmod 0640 /etc/rustyrepo/rustyrepo.toml 2>/dev/null || true
+chgrp rustyrepo /etc/rustyrepo/conf.d /etc/rustyrepo/conf.d/00-rustyrepo.yaml 2>/dev/null || true
+chmod 0750 /etc/rustyrepo/conf.d 2>/dev/null || true
+chmod 0640 /etc/rustyrepo/conf.d/00-rustyrepo.yaml 2>/dev/null || true
 if [ ! -f /etc/rustyrepo/master.key ] || [ ! -f /var/lib/rustyrepo/rustyrepo.db ]; then
-    /usr/bin/rustyrepo -c /etc/rustyrepo/rustyrepo.toml init </dev/null >/dev/null
+    /usr/bin/rustyrepo -c /etc/rustyrepo/conf.d init </dev/null >/dev/null
     chown root:rustyrepo /etc/rustyrepo/master.key
     chmod 0640 /etc/rustyrepo/master.key
     chown -R rustyrepo:rustyrepo /var/lib/rustyrepo

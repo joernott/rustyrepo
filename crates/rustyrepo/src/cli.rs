@@ -3,7 +3,8 @@ use std::process::ExitCode;
 
 use anyhow::{Context as _, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use rr_core::config::{Config, DEFAULT_CONFIG_PATH};
+use rr_core::config::{Config, DEFAULT_CONFIG_PATH, LEGACY_CONFIG_PATH};
+use rr_core::config_load::Loaded;
 use rr_core::logging::JobLogs;
 use rr_core::secrets::MasterKey;
 
@@ -12,9 +13,11 @@ use crate::commands;
 #[derive(Parser, Debug)]
 #[command(name = "rustyrepo", version, about = "Mirror, filter, sign and serve RPM and APT repositories")]
 pub struct Cli {
-    /// Bootstrap configuration file.
-    #[arg(long, short, global = true, env = "RUSTYREPO_CONFIG", default_value = DEFAULT_CONFIG_PATH)]
-    pub config: PathBuf,
+    /// Configuration: a directory whose *.yaml files are merged in the
+    /// order of their names, or a single YAML or TOML file
+    /// [default: /etc/rustyrepo/conf.d].
+    #[arg(long, short, global = true, env = "RUSTYREPO_CONFIG")]
+    pub config: Option<PathBuf>,
 
     /// Print machine-readable JSON instead of tables.
     #[arg(long, global = true)]
@@ -42,10 +45,22 @@ pub enum Command {
         #[command(subcommand)]
         command: ConfigCommand,
     },
-    /// Create or update remotes and repositories from a TOML file.
+    /// Create or update signing keys, remotes and repositories as declared
+    /// in the configuration (or in the file given with -f).
     Apply(ApplyArgs),
-    /// Print the current remotes and repositories as TOML (secrets redacted).
-    Export,
+    /// Print the current remotes and repositories as YAML for the
+    /// configuration directory (secrets redacted).
+    Export {
+        /// Print TOML ([[remote]], [[repository]]) instead.
+        #[arg(long)]
+        toml: bool,
+    },
+    /// Make the running daemon re-read its configuration: log settings,
+    /// authentication, scheduler and sync limits take effect, declared
+    /// signing keys, remotes and repositories are applied, the log file is
+    /// reopened. Fails without touching the daemon if the configuration is
+    /// invalid.
+    Reload,
     /// Show or delete remotes.
     Remote {
         #[command(subcommand)]
@@ -245,15 +260,19 @@ pub enum ContentUserCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum ConfigCommand {
-    /// Validate the configuration file and print the effective settings.
+    /// Validate the configuration and print the merged, effective settings
+    /// as YAML.
     Check,
 }
 
 #[derive(Args, Debug)]
 pub struct ApplyArgs {
-    /// TOML file with [[remote]] and [[repository]] tables.
+    /// YAML file (or directory of YAML files) with `remotes`,
+    /// `repositories` and `signing_keys`, or a TOML file with [[remote]]
+    /// and [[repository]] tables. Default: the declarations in the
+    /// configuration.
     #[arg(short, long)]
-    pub file: PathBuf,
+    pub file: Option<PathBuf>,
     /// Only show what would change.
     #[arg(long)]
     pub dry_run: bool,
@@ -295,11 +314,15 @@ pub enum KeyCommand {
         #[arg(long, default_value = "rsa4096")]
         algo: rr_pgp::KeyAlgo,
     },
-    /// Import an ASCII-armored secret key without passphrase.
+    /// Import an existing OpenPGP secret key (armored or binary), e.g. from
+    /// `gpg --export-secret-keys`. It is stored sealed with the master key.
     Import {
         name: String,
         /// File with the secret key; `-` reads stdin.
         file: PathBuf,
+        /// File with the key's passphrase (asked for on a terminal otherwise).
+        #[arg(long)]
+        passphrase_file: Option<PathBuf>,
     },
     /// Use an external signing command (e.g. gpg with an HSM-backed agent).
     AddExternal {
@@ -461,13 +484,21 @@ pub enum JobCommand {
     },
 }
 
-pub fn load_config(path: &std::path::Path) -> Result<Config> {
-    if path.exists() {
-        Ok(Config::load(path)?)
-    } else if path == std::path::Path::new(DEFAULT_CONFIG_PATH) {
-        Ok(Config::default())
-    } else {
-        bail!("configuration file {} does not exist", path.display())
+/// The configuration path: the one given, else the configuration
+/// directory, else the single file of older installations.
+pub fn config_path(given: Option<&std::path::Path>) -> Option<PathBuf> {
+    if let Some(p) = given {
+        return Some(p.to_path_buf());
+    }
+    [DEFAULT_CONFIG_PATH, LEGACY_CONFIG_PATH].into_iter().map(PathBuf::from).find(|p| p.exists())
+}
+
+pub fn load_config(given: Option<&std::path::Path>) -> Result<Loaded> {
+    match config_path(given) {
+        Some(p) if p.exists() => Ok(rr_core::config_load::load(&p)?),
+        Some(p) => bail!("configuration {} does not exist", p.display()),
+        // Nothing installed: the defaults.
+        None => Ok(Loaded { config: Config::default(), declared: Default::default(), files: Vec::new() }),
     }
 }
 
@@ -511,10 +542,21 @@ fn run_as_data_owner(config: &Config) -> Result<()> {
 
 pub async fn run(cli: Cli) -> Result<ExitCode> {
     // Offline commands do not need a configuration file.
-    let config = if matches!(cli.command, Command::Createrepo(_) | Command::Version | Command::Health) {
-        load_config(&cli.config).unwrap_or_default()
+    let loaded = if matches!(cli.command, Command::Createrepo(_) | Command::Version | Command::Health) {
+        load_config(cli.config.as_deref()).unwrap_or_else(|_| Loaded {
+            config: Config::default(),
+            declared: Default::default(),
+            files: Vec::new(),
+        })
     } else {
-        load_config(&cli.config)?
+        load_config(cli.config.as_deref())?
+    };
+    let config = loaded.config.clone();
+    // Commands write their messages as text to standard error; only the
+    // daemon uses the configured log format and target.
+    let init_log = |level: &str, logs: Option<&JobLogs>| {
+        rr_core::logging::init(rr_core::config::LogFormat::Text, level, &rr_core::logging::LogTarget::Stderr, logs)
+            .map_err(|e| anyhow::anyhow!(e))
     };
     let out = commands::Output { json: cli.json };
     if matches!(cli.command, Command::Login(_) | Command::Logout) && cli.server.is_none() {
@@ -523,10 +565,15 @@ pub async fn run(cli: Cli) -> Result<ExitCode> {
     if let Some(server) = &cli.server
         && !matches!(
             cli.command,
-            Command::Version | Command::Createrepo(_) | Command::Health | Command::Root { .. } | Command::Auth { .. }
+            Command::Version
+                | Command::Createrepo(_)
+                | Command::Health
+                | Command::Reload
+                | Command::Root { .. }
+                | Command::Auth { .. }
         )
     {
-        rr_core::logging::init(config.log.format, "warn", None);
+        init_log("warn", None)?;
         match cli.command {
             Command::Login(a) => return crate::client::login(server, a).await,
             Command::Logout => return crate::client::logout(server, cli.token.clone()).await,
@@ -551,9 +598,20 @@ pub async fn run(cli: Cli) -> Result<ExitCode> {
     let job_logs = JobLogs::new(&config.paths().job_logs);
     let uses_jobs =
         matches!(cli.command, Command::Sync(_) | Command::Upload { .. } | Command::Remove { .. } | Command::Serve);
-    rr_core::logging::init(config.log.format, &config.log.level, uses_jobs.then_some(&job_logs));
+    let log = if matches!(cli.command, Command::Serve) {
+        rr_core::logging::init(
+            config.log.format,
+            &config.log.level,
+            &rr_core::logging::daemon_target(&config.log),
+            Some(&job_logs),
+        )
+        .map_err(|e| anyhow::anyhow!(e))?
+    } else {
+        init_log(&config.log.level, uses_jobs.then_some(&job_logs))?
+    };
     match cli.command {
-        Command::Serve => crate::serve::serve(config, job_logs).await,
+        Command::Serve => crate::serve::serve(loaded, cli.config.clone(), job_logs, log).await,
+        Command::Reload => crate::serve::request_reload(loaded).await,
         Command::Health => {
             let mut addr = config.admin.listen;
             if addr.ip().is_unspecified() {
@@ -586,8 +644,19 @@ pub async fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Config { command: ConfigCommand::Check } => {
-            print!("{}", toml::to_string_pretty(&config)?);
-            eprintln!("configuration OK");
+            print!(
+                "{}",
+                rr_core::config_load::to_yaml(Some(&config), &loaded.declared).map_err(|e| anyhow::anyhow!(e))?
+            );
+            match loaded.files.as_slice() {
+                [] => eprintln!("no configuration found; these are the defaults"),
+                files => {
+                    eprintln!("configuration OK, read from:");
+                    for f in files {
+                        eprintln!("  {}", f.display());
+                    }
+                }
+            }
             Ok(ExitCode::SUCCESS)
         }
         Command::Init => {
@@ -601,7 +670,7 @@ pub async fn run(cli: Cli) -> Result<ExitCode> {
                 bail!("{} does not exist; run `rustyrepo init` first", config.database_path().display());
             }
             let ctx = rr_sync::Context::open(config).await?;
-            commands::dispatch(&ctx, cmd, &out, &job_logs).await
+            commands::dispatch(&ctx, cmd, &loaded.declared, &out, &job_logs).await
         }
     }
 }

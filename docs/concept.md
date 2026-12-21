@@ -59,7 +59,7 @@ Remote ──feeds──► Repository ──sync/upload──► Snapshot (immu
 
   | Strategy | Metadata | Signature | Filters | Missing packages | Typical use |
   |---|---|---|---|---|---|
-  | `mirror` | upstream, byte-identical | upstream (or re-signed with `resign = true`) | no | sync fails | distribution mirrors |
+  | `mirror` | upstream, byte-identical | upstream (or re-signed with `resign: true`) | no | sync fails | distribution mirrors |
   | `prune` | upstream, with entries for removed packages cut out | ours | yes | may be skipped (§4.5) | filtered mirrors, **partial-access vendor repos** |
   | `rebuild` | generated from package headers | ours | yes | n/a | uploads, merging several sources |
 
@@ -133,7 +133,7 @@ This covers vendor repositories whose index lists packages the account may not d
 
 | Response | Meaning | Handling |
 |---|---|---|
-| 401, 403, 404, 410 (HTTP) / "No such file" or permission denied (rsync) | not accessible to us | **skip** if the remote has `on_inaccessible = "skip"`, otherwise fail |
+| 401, 403, 404, 410 (HTTP) / "No such file" or permission denied (rsync) | not accessible to us | **skip** if the remote has `on_inaccessible: skip`, otherwise fail |
 | 5xx, timeout, connection reset, checksum mismatch | transient or broken | retry with backoff; if it still fails, the job fails (never skipped silently) |
 
 **Skip list.** Inaccessible packages are recorded per remote (package, HTTP status, first seen, last checked). On later syncs they are not requested again until `recheck_inaccessible` has passed (default 7 days). This avoids thousands of failing requests per run and keeps logs readable. The UI and the job summary show skipped packages, and a forced recheck is possible.
@@ -148,7 +148,7 @@ This covers vendor repositories whose index lists packages the account may not d
 - **APT**: drop stanzas from `Packages` (and `Sources` if mirrored); leave out `Contents`, `dep11` and `cnf`, which describe every upstream package. Recompress, write a new `Release` with new hashes and `Acquire-By-Hash`, and sign it as `InRelease` and `Release.gpg`.
 - Package files and their own signatures stay untouched. Clients keep `gpgcheck=1` against the vendor's package key and trust **our** key for the repository metadata (`repo_gpgcheck`, or `signed-by=` for APT).
 
-**Re-signing only** (`mirror` + `resign = true`): keep the metadata byte-identical and replace the signature. For RPM, sign `repomd.xml` again. For APT, re-sign the unchanged `Release` into new `InRelease`/`Release.gpg`. This is useful for upstreams that are unsigned, or signed with keys that clients should not have to trust.
+**Re-signing only** (`mirror` + `resign: true`): keep the metadata byte-identical and replace the signature. For RPM, sign `repomd.xml` again. For APT, re-sign the unchanged `Release` into new `InRelease`/`Release.gpg`. This is useful for upstreams that are unsigned, or signed with keys that clients should not have to trust.
 
 ### 4.6 Metadata generation (createrepo_c / APT replacement)
 
@@ -182,16 +182,16 @@ Both can use TLS (rustls) or run behind a reverse proxy.
 
 ### 4.9 Configuration and state
 
-- Bootstrap configuration (listeners, data dir, DB path, logging, LDAP/OIDC settings, master key path) lives in `/etc/rustyrepo/rustyrepo.toml`.
+- The daemon settings (listeners, data dir, DB path, logging, LDAP/OIDC settings, master key path) live in a directory of YAML files, `/etc/rustyrepo/conf.d`. The files are read in the order of their names and merged (mappings key by key, later files win), which suits configuration management such as Puppet. `rustyrepo reload` makes the running daemon re-read them; listeners and paths need a restart.
 - Remotes, repositories, publications and schedules live in **SQLite** (WAL mode), edited via the UI, API or CLI.
-- A declarative workflow is supported with `rustyrepo apply -f repos.toml` (idempotent, with `--dry-run` showing a diff) and `rustyrepo export`.
+- A declarative workflow is supported: the same YAML files may declare remotes, repositories and signing keys, which the daemon applies at start and on reload (idempotent; nothing is deleted). `rustyrepo apply` does the same from the command line (with `--dry-run` showing a diff), and `rustyrepo export` prints the current state in that form.
 - Inline secrets (upstream passwords and tokens, local signing keys) are encrypted with the master key. Credentials given as files (`password_file`, `token_file`, SSH and TLS client keys) stay files on the host. Secrets are write-only in the UI/API and never logged.
 
 ### 4.10 Jobs, scheduling and logging
 
 - A job queue in the DB allows at most one running job per repository and has a global concurrency limit. Jobs can be cancelled. Interrupted jobs are marked failed on restart.
 - Per-repository cron schedules. External cron can call `rustyrepo sync <repo>` instead.
-- `tracing`-based logging. The application log goes to stdout/journald (text or JSON). Per-job logs go to `<data_dir>/logs/jobs/<id>.log`, streamed to the UI via SSE. The audit log is stored in the DB.
+- `tracing`-based logging. The application log is structured JSON, one object per line (or text), and goes to stdout/journald or to a log file that is reopened on reload (logrotate). Per-job logs go to `<data_dir>/logs/jobs/<id>.log`, streamed to the UI via SSE. The audit log is stored in the DB.
 - Prometheus `/metrics`, `/healthz`, `/readyz`.
 
 ### 4.11 Authentication and authorisation
@@ -212,11 +212,11 @@ Both can use TLS (rustls) or run behind a reverse proxy.
 **Break-glass account `root`**
 - Always exists and always has the `admin` role. It works when LDAP and OIDC are unreachable or misconfigured, which is its purpose.
 - Its password (argon2id) is set during `rustyrepo init`. It can only be reset on the host with `rustyrepo root reset-password`, which needs filesystem access to the DB. It cannot be changed via the API by anyone else.
-- It is allowed only from configurable source networks (`auth.root.allow`, default: loopback). It cannot own API tokens. It has a short session lifetime.
+- It is allowed only from configurable source networks (`auth.root.allow`, default: loopback). It cannot own API tokens. Its session lifetime can be set separately (shorter) from that of other users.
 - Every root login (successful or failed) is written to the audit log at `WARN` level and shown as a bar at the bottom of the UI. A webhook can be sent if configured.
 - Login is rate-limited, with lockout backoff. This applies to all password logins.
 
-**Sessions**: server-side sessions with secure, HttpOnly, SameSite cookies, and CSRF protection on all state-changing UI requests.
+**Sessions**: server-side sessions with secure, HttpOnly, SameSite cookies, and CSRF protection on all state-changing UI requests. A session ends after a configurable idle time (default 8 hours) and at the latest after a configurable absolute lifetime (default 12 hours).
 
 ### 4.12 Licensing constraints
 
@@ -237,60 +237,67 @@ Release artefacts are signed. The project's own packages are published with Rust
 
 ## 5. Example configuration
 
-```toml
-# repos.toml – used with `rustyrepo apply -f repos.toml`
+```yaml
+# /etc/rustyrepo/conf.d/60-repos.yaml – applied by the daemon at start and on
+# `rustyrepo reload`, or with `rustyrepo apply`
 
-[[remote]]
-name      = "rocky9-baseos"
-type      = "rpm"
-url       = "rsync://rsync.example-mirror.org/rocky/9/BaseOS/x86_64/os/"
-gpg_keys  = ["/etc/rustyrepo/keys/RPM-GPG-KEY-Rocky-9"]
+remotes:
+  rocky9-baseos:
+    type: rpm
+    url: rsync://rsync.example-mirror.org/rocky/9/BaseOS/x86_64/os/
+    gpg_keys: [/etc/rustyrepo/keys/RPM-GPG-KEY-Rocky-9]
 
-[[remote]]
-name          = "debian-trixie"
-type          = "deb"
-url           = "https://deb.debian.org/debian"
-suites        = ["trixie", "trixie-updates"]
-components    = ["main", "contrib"]
-architectures = ["amd64"]
-gpg_keys      = ["/usr/share/keyrings/debian-archive-keyring.gpg"]
+  debian-trixie:
+    type: deb
+    url: https://deb.debian.org/debian
+    suites: [trixie, trixie-updates]
+    components: [main, contrib]
+    architectures: [amd64]
+    gpg_keys: [/usr/share/keyrings/debian-archive-keyring.gpg]
 
-[[remote]]
-name                  = "vendor-x"
-type                  = "rpm"
-url                   = "https://repo.vendor-x.example/el9/"
-auth                  = { type = "basic", username = "acme", password_file = "/etc/rustyrepo/secrets/vendor-x" }
-gpg_keys              = ["/etc/rustyrepo/keys/vendor-x.asc"]
-on_inaccessible       = "skip"
-recheck_inaccessible  = "7d"
-max_inaccessible      = "60%"
+  vendor-x:
+    type: rpm
+    url: https://repo.vendor-x.example/el9/
+    auth:
+      type: basic
+      username: acme
+      password_file: /etc/rustyrepo/secrets/vendor-x
+    gpg_keys: [/etc/rustyrepo/keys/vendor-x.asc]
+    on_inaccessible: skip
+    recheck_inaccessible: 7d
+    max_inaccessible: "60%"
 
-[[repository]]
-name      = "rocky9-baseos"
-remotes   = ["rocky9-baseos"]
-strategy  = "mirror"
-schedule  = "0 3 * * *"
-retention = { snapshots = 14 }
-publications = [
-  { path = "rocky/9/BaseOS/x86_64/os", follow = "latest" },
-  { path = "rocky/9/BaseOS/x86_64/prod" },
-]
+repositories:
+  rocky9-baseos:
+    remotes: [rocky9-baseos]
+    strategy: mirror
+    schedule: "0 3 * * *"
+    retention:
+      snapshots: 14
+    publications:
+      - path: rocky/9/BaseOS/x86_64/os
+        follow: latest
+      - path: rocky/9/BaseOS/x86_64/prod
 
-[[repository]]
-name         = "vendor-x-el9"
-remotes      = ["vendor-x"]
-strategy     = "prune"           # drop what we can't download, re-sign
-signing_key  = "rustyrepo-2027"
-schedule     = "30 2 * * *"
-publications = [{ path = "vendor-x/el9", follow = "latest" }]
+  vendor-x-el9:
+    remotes: [vendor-x]
+    strategy: prune               # drop what we can't download, re-sign
+    signing_key: rustyrepo-2027
+    schedule: "30 2 * * *"
+    publications:
+      - path: vendor-x/el9
+        follow: latest
 
-[[repository]]
-name         = "internal-el9"
-strategy     = "rebuild"
-sources      = ["upload"]
-signing_key  = "rustyrepo-2027"
-filters      = { keep_newest = 5 }
-publications = [{ path = "internal/el9", follow = "latest" }]
+  internal-el9:
+    type: rpm
+    strategy: rebuild
+    sources: [upload]
+    signing_key: rustyrepo-2027
+    filters:
+      keep_newest: 5
+    publications:
+      - path: internal/el9
+        follow: latest
 ```
 
 ## 6. Open questions

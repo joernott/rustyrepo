@@ -109,7 +109,8 @@ impl Scheduler {
     /// Checks all schedules once; returns the time of the next check.
     pub async fn tick(&self) -> i64 {
         let ctx = self.runner.context().clone();
-        let cfg = &ctx.config.scheduler;
+        let config = ctx.config();
+        let cfg = &config.scheduler;
         let jitter = rr_core::time::parse_duration(&cfg.jitter).unwrap_or_default();
         let now = rr_core::time::now();
         let mut next_check = now + 60;

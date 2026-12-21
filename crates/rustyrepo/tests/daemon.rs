@@ -366,3 +366,119 @@ fn cli_login_logout_and_root_password() {
     let out = env.ok(&["session", "end", "root"]);
     assert!(out.contains("1 sessions ended"), "{out}");
 }
+
+/// The configuration as a directory of YAML files (as Puppet writes it):
+/// merged in name order, with declared signing keys, remotes and
+/// repositories, a JSON log file, and `rustyrepo reload`.
+#[test]
+fn yaml_directory_declarations_and_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().display().to_string();
+    let conf = dir.path().join("conf.d");
+    std::fs::create_dir(&conf).unwrap();
+    let (cp, ap) = (free_port(), free_port());
+    let write = |name: &str, text: &str| std::fs::write(conf.join(name), text).unwrap();
+    write(
+        "10-base.yaml",
+        &format!(
+            "data_dir: {d}/data\nmaster_key: {d}/master.key\ncontent:\n  listen: 127.0.0.1:{cp}\n\
+             admin:\n  listen: 127.0.0.1:{ap}\nlog:\n  file: {d}/rustyrepo.log\n  level: info\n"
+        ),
+    );
+    write(
+        "20-repos.yaml",
+        "remotes:\n  up:\n    type: rpm\n    url: http://127.0.0.1:9/el9/\n\
+         repositories:\n  el9:\n    remotes: [up]\n    signing_key: theirs\n    strategy: prune\n\
+         \x20   publications:\n      - path: el9\n        follow: latest\n",
+    );
+    let keys = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/keys");
+    std::fs::write(dir.path().join("pass"), "fixture-passphrase\n").unwrap();
+    write(
+        "30-keys.yaml",
+        &format!(
+            "signing_keys:\n  theirs:\n    secret_key_file: {}\n    passphrase_file: {d}/pass\n",
+            keys.join("subkey-protected.sec.asc").display()
+        ),
+    );
+    // Later files win; other keys of the same mapping stay.
+    write("90-site.yaml", "log:\n  level: warn\n");
+    let env = Env {
+        dir,
+        config: conf.clone(),
+        admin: format!("http://127.0.0.1:{ap}"),
+        content: format!("http://127.0.0.1:{cp}"),
+    };
+    let log_file = env.dir.path().join("rustyrepo.log");
+
+    let (ok, out, err) = env.cli(&["config", "check"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("level: warn") && out.contains("rustyrepo.log") && out.contains("remotes:\n  up:"), "{out}");
+    assert!(err.contains("10-base.yaml") && err.contains("90-site.yaml"), "{err}");
+    env.ok(&["init"]);
+    // Nothing is applied before the daemon starts (or `apply` is run).
+    assert!(!env.ok(&["repo", "list"]).contains("el9"));
+    let dry = env.ok(&["apply", "--dry-run"]);
+    assert!(dry.contains("create") && dry.contains("signing-key") && dry.contains("theirs"), "{dry}");
+
+    let mut daemon = env.serve();
+    assert!(env.ok(&["repo", "list"]).contains("el9"));
+    let key = env.ok(&["key", "list"]);
+    assert!(key.to_uppercase().contains("A594F6943F7D154D0F27FAB6AB77302D93D7F683"), "{key}");
+    assert!(env.ok(&["apply"]).contains("0 changes"));
+
+    // Level warn: the start message (info) is not in the log; the file
+    // exists. Raise the level, add a repository, rotate the log.
+    assert_eq!(std::fs::read_to_string(&log_file).unwrap(), "");
+    write("90-site.yaml", "log:\n  level: info\nauth:\n  session_idle: 30m\n");
+    write("40-more.yaml", "repositories:\n  extra:\n    remotes: [up]\n");
+    std::fs::rename(&log_file, env.dir.path().join("rustyrepo.log.1")).unwrap();
+    let (ok, out, err) = env.cli(&["reload"]);
+    assert!(ok, "{out}\n{err}");
+    assert!(out.contains("create") && out.contains("extra") && out.contains("configuration reloaded"), "{out}");
+    assert!(env.ok(&["repo", "list"]).contains("extra"));
+    let log = std::fs::read_to_string(&log_file).unwrap();
+    let lines: Vec<Value> = log.lines().map(|l| serde_json::from_str(l).expect(l)).collect();
+    assert!(lines.iter().any(|l| l["message"] == "configuration reloaded" && l["level"] == "INFO"), "{log}");
+    assert!(lines.iter().all(|l| l["timestamp"].is_string()), "{log}");
+
+    // An invalid file: the command fails and names it, the daemon is not
+    // touched and keeps running with what it has.
+    write("95-broken.yaml", "log:\n  levell: debug\n");
+    let (ok, _, err) = env.cli(&["reload"]);
+    assert!(!ok && err.contains("95-broken.yaml") && err.contains("levell"), "{err}");
+    std::fs::remove_file(conf.join("95-broken.yaml")).unwrap();
+    // A declaration that cannot be applied is found before signalling too.
+    write(
+        "95-key.yaml",
+        &format!(
+            "signing_keys:\n  theirs:\n    secret_key_file: {}\n    passphrase_file: null\n",
+            keys.join("test-key.sec.asc").display()
+        ),
+    );
+    let (ok, _, err) = env.cli(&["reload"]);
+    assert!(!ok && err.contains("exists with fingerprint"), "{err}");
+    std::fs::remove_file(conf.join("95-key.yaml")).unwrap();
+
+    // Settings that need a restart are reported; plain SIGHUP works as well
+    // (systemctl reload, docker kill -s HUP) and a broken configuration
+    // then only logs an error.
+    write("95-listen.yaml", &format!("admin:\n  listen: 127.0.0.1:{}\n", free_port()));
+    let (ok, _, err) = env.cli(&["reload"]);
+    assert!(ok && err.contains("admin.listen/tls changed; restart"), "{err}");
+    assert!(get_ok(&format!("{}/readyz", env.admin)), "still on the old address");
+    write("95-listen.yaml", "admin: [");
+    signal(&daemon, "-HUP");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !std::fs::read_to_string(&log_file).unwrap().contains("configuration reload failed") {
+        assert!(Instant::now() < deadline, "{}", std::fs::read_to_string(&log_file).unwrap());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(get_ok(&format!("{}/readyz", env.admin)));
+
+    signal(&daemon, "-TERM");
+    assert!(wait_exit(&mut daemon, Duration::from_secs(20)).is_some_and(|s| s.success()));
+    assert!(!env.dir.path().join("data/daemon.pid").exists());
+    std::fs::remove_file(conf.join("95-listen.yaml")).unwrap();
+    let (ok, _, err) = env.cli(&["reload"]);
+    assert!(!ok && err.contains("not running"), "{err}");
+}

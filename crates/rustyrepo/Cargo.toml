@@ -23,6 +23,7 @@ rr-store = { version = "0.1.0", path = "../rr-store" }
 rr-sync = { version = "0.1.0", path = "../rr-sync" }
 rr-web = { version = "0.1.0", path = "../rr-web" }
 serde = { version = "1.0.230", features = ["derive"] }
+rustix = { version = "1", features = ["process"] }
 serde_json = "1.0.157"
 tokio = { version = "1.55.0", features = ["full"] }
 tokio-util = "0.7.20"
@@ -64,11 +65,12 @@ section = "net"
 priority = "optional"
 depends = "ca-certificates, adduser"
 recommends = "rsync, openssh-client"
-conf-files = ["/etc/rustyrepo/rustyrepo.toml"]
+conf-files = ["/etc/rustyrepo/conf.d/00-rustyrepo.yaml", "/etc/logrotate.d/rustyrepo"]
 maintainer-scripts = "../../packaging/deb/"
 assets = [
     ["target/release/rustyrepo", "usr/bin/", "755"],
-    ["../../packaging/rustyrepo.toml", "etc/rustyrepo/rustyrepo.toml", "640"],
+    ["../../packaging/conf.d/00-rustyrepo.yaml", "etc/rustyrepo/conf.d/00-rustyrepo.yaml", "640"],
+    ["../../packaging/logrotate/rustyrepo", "etc/logrotate.d/rustyrepo", "644"],
     ["../../packaging/systemd/rustyrepo.service", "usr/lib/systemd/system/rustyrepo.service", "644"],
     ["../../README.md", "usr/share/doc/rustyrepo/README.md", "644"],
     ["../../NOTICE", "usr/share/doc/rustyrepo/NOTICE", "644"],
@@ -79,7 +81,7 @@ assets = [
 name = "rustyrepo"
 summary = "Mirror, filter, sign and serve RPM and APT repositories"
 license = "BSD-3-Clause"
-url = "https://github.com/OWNER/rustyrepo"
+url = "https://github.com/joernott/rustyrepo"
 pre_install_script = "../../packaging/rpm/pre.sh"
 post_install_script = "../../packaging/rpm/post.sh"
 pre_uninstall_script = "../../packaging/rpm/preun.sh"
@@ -88,7 +90,8 @@ post_uninstall_script = "../../packaging/rpm/postun.sh"
 auto-req = "no"
 assets = [
     { source = "target/release/rustyrepo", dest = "/usr/bin/rustyrepo", mode = "755" },
-    { source = "../../packaging/rustyrepo.toml", dest = "/etc/rustyrepo/rustyrepo.toml", mode = "640", config = "noreplace" },
+    { source = "../../packaging/conf.d/00-rustyrepo.yaml", dest = "/etc/rustyrepo/conf.d/00-rustyrepo.yaml", mode = "640", config = "noreplace" },
+    { source = "../../packaging/logrotate/rustyrepo", dest = "/etc/logrotate.d/rustyrepo", mode = "644", config = "noreplace" },
     { source = "../../packaging/systemd/rustyrepo.service", dest = "/usr/lib/systemd/system/rustyrepo.service", mode = "644" },
     { source = "../../README.md", dest = "/usr/share/doc/rustyrepo/README.md", mode = "644", doc = true },
     { source = "../../LICENSE", dest = "/usr/share/licenses/rustyrepo/LICENSE", mode = "644", doc = true },

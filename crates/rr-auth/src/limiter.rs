@@ -28,6 +28,12 @@ impl LoginLimiter {
         Self { max_failures: max_failures.max(1), max_lockout, state: Mutex::new(HashMap::new()) }
     }
 
+    /// Takes over the counters of another limiter (configuration reload).
+    pub fn adopt(&self, old: &LoginLimiter) {
+        let state = old.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = state;
+    }
+
     /// `Err(wait)` if any of `keys` is locked.
     pub fn check(&self, keys: &[&str]) -> Result<(), Duration> {
         let now = Instant::now();

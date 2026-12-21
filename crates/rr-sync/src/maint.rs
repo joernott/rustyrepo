@@ -125,7 +125,7 @@ pub async fn gc(ctx: &Context, grace: Duration, dry_run: bool) -> Result<Mainten
     }
 
     // Jobs and job logs.
-    let days = i64::from(ctx.config.log.job_log_retention_days);
+    let days = i64::from(ctx.config().log.job_log_retention_days);
     if !dry_run && days > 0 {
         let ids = ctx.db.purge_jobs(rr_core::time::now() - days * 86_400).await?;
         for id in &ids {

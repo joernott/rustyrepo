@@ -32,7 +32,10 @@ filter, re-sign, rebuild and serve RPM and APT repositories.
   for every change, publications that follow the latest snapshot or are
   promoted explicitly, atomic switches, old indices kept under `by-hash/`.
 - Signing keys (RSA 4096 or Ed25519) sealed with the master key, or an
-  external signing command for HSM/agent setups.
+  external signing command for HSM/agent setups. Existing OpenPGP keys can
+  be imported (`rustyrepo key import`, API, web UI, or `signing_keys` in the
+  configuration), including passphrase-protected keys and keys that sign
+  with a subkey, so clients keep the key they already trust.
 - `rustyrepo createrepo`: offline replacement for createrepo_c with the same
   metadata (semantic diff clean on Rocky 9, EPEL 9 and openSUSE Leap 15.6)
   and an `--update` cache.
@@ -41,6 +44,24 @@ filter, re-sign, rebuild and serve RPM and APT repositories.
 - Disk usage report, garbage collection with dry run, pool verification
   (also scheduled weekly).
 
+### Configuration
+- The configuration is a directory of YAML files (`/etc/rustyrepo/conf.d`),
+  read in the order of the file names and merged: mappings key by key,
+  later files win. The packages install `00-rustyrepo.yaml`; site settings
+  go into further files, one per concern (Puppet, Ansible). A single YAML or
+  TOML file is accepted with `-c`.
+- The files may declare remotes, repositories and signing keys (`remotes`,
+  `repositories`, `signing_keys`, each a mapping by name). The daemon applies
+  them at start and on reload; `rustyrepo apply` does so from the command
+  line, `rustyrepo export` prints the current state as YAML.
+- `rustyrepo config check` validates the files and prints the merged
+  configuration; errors name the file and the key.
+- `rustyrepo reload` (also `systemctl reload rustyrepo` and SIGHUP) makes
+  the daemon re-read the configuration without a restart: log, authentication,
+  scheduler and sync settings and the declarations. It checks the
+  configuration first, leaves the daemon untouched if it is invalid, and
+  exits with 0 only on success. Paths and listeners need a restart.
+
 ### Daemon
 - Job queue with per-repository locking, cancellation and restart recovery;
   cron schedules with missed-run policy and jitter; maintenance window.
@@ -48,6 +69,9 @@ filter, re-sign, rebuild and serve RPM and APT repositories.
   allow lists and basic-auth users.
 - Admin listener: REST API (`/api/v1`, OpenAPI document), live job logs
   (SSE), Prometheus metrics, health endpoints, optional TLS.
+- Structured log: JSON, one object per line (or text), to standard output
+  (journald, `docker logs`) or to a log file (`log.file`) that is reopened
+  on reload; a logrotate configuration is included.
 - Web UI for all daily operations (dashboard, repositories, remotes, skip
   reports, snapshot diffs, uploads, publications, jobs, keys, access,
   storage, dependencies).
@@ -61,10 +85,14 @@ filter, re-sign, rebuild and serve RPM and APT repositories.
 ### Authentication
 - Roles `viewer`, `operator` and `admin` on every route; server-side
   sessions with CSRF protection; login rate limiting.
+- Configurable session timeouts: `auth.session_idle` (how long a login
+  lasts without a request, default 8 hours) and `auth.session_lifetime`
+  (absolute, default 12 hours).
 - LDAP (OpenLDAP, Samba AD, Active Directory; LDAPS/StartTLS; nested
   groups), OIDC (Authorization Code + PKCE; device login for the CLI).
 - Break-glass account `root`: local password reset only, network allow
-  list, short sessions, audited with an optional webhook.
+  list, optional shorter sessions (`auth.root.session_lifetime`), audited
+  with an optional webhook.
 - Service-account tokens with role, repository scope and expiry; personal
   tokens.
 

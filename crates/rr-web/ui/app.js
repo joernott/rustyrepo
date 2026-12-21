@@ -910,7 +910,7 @@ async function pageRepoEdit(el, name) {
       h('table', null, h('thead', null, h('tr', null, h('th', null, 'Path'), h('th', null, 'Follow latest'), h('th', null, 'Allowed networks'), h('th', null, 'Content users'), h('th'))), pubRows),
       h('button', { type: 'button', class: 'small', onclick: () => addPub({ follow: 'latest' }) }, 'Add publication'),
       h('div', { class: 'hint' }, 'Pinned publications (no “follow latest”) change only by promotion.')),
-    field('Advanced settings (JSON)', els.advanced, 'Other fields of the repository, e.g. "apt" or "upload_gpg_keys", as in repos.toml.'),
+    field('Advanced settings (JSON)', els.advanced, 'Other fields of the repository, e.g. "apt" or "upload_gpg_keys", as in the configuration files.'),
     out, buttons,
   ]);
   add(el, h('div', { class: 'crumbs' }, link('#/repositories', 'Repositories'), ' /', name ? [' ', repoLink(name), ' /'] : null),
@@ -1083,7 +1083,7 @@ async function pageRemoteEdit(el, name) {
     h('fieldset', null, h('legend', null, 'Packages upstream refuses (partial access)'),
       h('div', { class: 'grid3' }, field('When found', els.onInacc), field('At most', els.maxInacc, 'Number or percentage'), field('Ask again after', els.recheck))),
     debFields,
-    field('Advanced settings (JSON)', els.advanced, 'Other fields as in repos.toml: tls, proxy, downloads, bandwidth_limit, timeout, retries, ssh_key, treeinfo, …'),
+    field('Advanced settings (JSON)', els.advanced, 'Other fields as in the configuration files: tls, proxy, downloads, bandwidth_limit, timeout, retries, ssh_key, treeinfo, …'),
     out, buttons,
   ]);
   add(el, h('div', { class: 'crumbs' }, link('#/remotes', 'Remotes'), ' /', name ? [' ', link(`#/remotes/${enc(name)}`, name), ' /'] : null),
@@ -1260,6 +1260,42 @@ async function pageKeys(el) {
         if (r) { toast(`Key ${r.name} generated.`); render(); }
       },
     }, h('div', { class: 'grid3' }, field('Name', name), field('User id', uid), field('Algorithm', algo)), go_)));
+
+    // An existing key, e.g. from `gpg --armor --export-secret-keys ID`.
+    const iname = input({ required: true, autocomplete: 'off' });
+    const secret = h('textarea', {
+      rows: 6, required: true, class: 'mono', spellcheck: 'false', autocomplete: 'off',
+      placeholder: '-----BEGIN PGP PRIVATE KEY BLOCK-----',
+    });
+    const file = h('input', {
+      type: 'file', accept: '.asc,.key,.gpg,.pgp,.txt',
+      onchange: async () => {
+        const f = file.files[0];
+        if (!f) return;
+        const text = await f.text();
+        if (!text.includes('-----BEGIN PGP PRIVATE KEY BLOCK-----')) {
+          toast('This file is not an ASCII-armored secret key. Export it with: gpg --armor --export-secret-keys KEYID', 'error');
+          file.value = '';
+          return;
+        }
+        secret.value = text;
+        if (!iname.value) iname.value = f.name.replace(/\.[^.]*$/, '').replace(/[^A-Za-z0-9._-]/g, '-');
+      },
+    });
+    const pass = input({ type: 'password', autocomplete: 'new-password' });
+    const imp = h('button', { type: 'submit', class: 'primary' }, 'Import');
+    add(el, panel('Import an existing key', h('form', {
+      onsubmit: async (ev) => {
+        ev.preventDefault();
+        const body = { name: iname.value.trim(), secret_key: secret.value };
+        if (pass.value) body.passphrase = pass.value;
+        const r = await busy(imp, () => api('POST', '/keys/import', body));
+        if (r) { secret.value = ''; pass.value = ''; toast(`Key ${r.name} imported.`); render(); }
+      },
+    }, h('div', { class: 'grid3' }, field('Key name', iname), field('Key file', file, 'Or paste the key below.'),
+      field('Passphrase', pass, 'Only if the key has one. It unlocks the key once and is not stored.')),
+    field('Secret key (ASCII-armored)', secret, 'The key is stored encrypted with the master key. Clients keep trusting it: the fingerprint does not change.'),
+    imp)));
   }
 }
 

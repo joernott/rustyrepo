@@ -14,9 +14,9 @@ pub struct AuthConfig {
     /// Base URL of the admin listener as browsers see it, e.g.
     /// `https://rustyrepo.example.com`. Needed for OIDC (redirect URI).
     pub public_url: Option<String>,
-    /// Absolute session lifetime.
+    /// Absolute session lifetime: the longest a login lasts.
     pub session_lifetime: String,
-    /// Sessions end after this long without a request.
+    /// Sessions end after this long without a request (staying logged in).
     pub session_idle: String,
     /// Mark session cookies `Secure`. Browsers accept them on
     /// `http://localhost`; set to false only for plain HTTP on other hosts.
@@ -39,7 +39,7 @@ impl Default for AuthConfig {
         Self {
             public_url: None,
             session_lifetime: "12h".into(),
-            session_idle: "1h".into(),
+            session_idle: "8h".into(),
             secure_cookies: true,
             max_token_lifetime: "90d".into(),
             max_failures: 5,
@@ -58,14 +58,16 @@ impl Default for AuthConfig {
 pub struct RootConfig {
     /// Source networks root may log in from.
     pub allow: Vec<String>,
-    pub session_lifetime: String,
+    /// Absolute lifetime of a root session; default: `auth.session_lifetime`.
+    /// The idle timeout `auth.session_idle` applies as well.
+    pub session_lifetime: Option<String>,
     /// URL that receives a JSON POST on every root login attempt.
     pub webhook: Option<String>,
 }
 
 impl Default for RootConfig {
     fn default() -> Self {
-        Self { allow: vec!["127.0.0.0/8".into(), "::1/128".into()], session_lifetime: "15m".into(), webhook: None }
+        Self { allow: vec!["127.0.0.0/8".into(), "::1/128".into()], session_lifetime: None, webhook: None }
     }
 }
 
@@ -224,9 +226,14 @@ impl AuthConfig {
             ("session_idle", &self.session_idle),
             ("max_token_lifetime", &self.max_token_lifetime),
             ("lockout", &self.lockout),
-            ("root.session_lifetime", &self.root.session_lifetime),
         ] {
             duration(what, v)?;
+        }
+        if let Some(v) = &self.root.session_lifetime {
+            duration("root.session_lifetime", v)?;
+        }
+        if self.session_idle().is_zero() || self.session_lifetime().is_zero() {
+            return Err("auth: session_idle and session_lifetime must be longer than 0".into());
         }
         for c in self.root.allow.iter().chain(&self.trusted_proxies) {
             Cidr::parse(c).map_err(|e| format!("auth: {e}"))?;
@@ -295,7 +302,7 @@ impl AuthConfig {
         parse_duration(&self.lockout).unwrap_or_default()
     }
     pub fn root_session_lifetime(&self) -> std::time::Duration {
-        parse_duration(&self.root.session_lifetime).unwrap_or_default()
+        self.root.session_lifetime.as_deref().and_then(parse_duration).unwrap_or_else(|| self.session_lifetime())
     }
     pub fn root_allow(&self) -> Vec<Cidr> {
         self.root.allow.iter().filter_map(|c| Cidr::parse(c).ok()).collect()
@@ -336,7 +343,12 @@ mod tests {
     fn defaults() {
         let c = parse("").unwrap();
         assert_eq!(c.session_lifetime().as_secs(), 12 * 3600);
+        assert_eq!(c.session_idle().as_secs(), 8 * 3600, "staying logged in: 480 minutes");
+        assert_eq!(c.root_session_lifetime().as_secs(), 12 * 3600, "root follows session_lifetime");
+        let c = parse("session_idle = \"480min\"\n[root]\nsession_lifetime = \"15m\"\n").unwrap();
+        assert_eq!(c.session_idle().as_secs(), 8 * 3600);
         assert_eq!(c.root_session_lifetime().as_secs(), 900);
+        assert!(parse("session_idle = \"0m\"").is_err());
         assert!(c.root_allow()[0].contains("127.0.0.1".parse().unwrap()));
         assert!(c.ldap.is_none() && c.oidc.is_none());
     }
