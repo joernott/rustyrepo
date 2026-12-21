@@ -65,11 +65,12 @@ section = "net"
 priority = "optional"
 depends = "ca-certificates, adduser"
 recommends = "rsync, openssh-client"
-conf-files = ["/etc/rustyrepo/rustyrepo.toml"]
+conf-files = ["/etc/rustyrepo/conf.d/00-rustyrepo.yaml", "/etc/logrotate.d/rustyrepo"]
 maintainer-scripts = "../../packaging/deb/"
 assets = [
     ["target/release/rustyrepo", "usr/bin/", "755"],
-    ["../../packaging/rustyrepo.toml", "etc/rustyrepo/rustyrepo.toml", "640"],
+    ["../../packaging/conf.d/00-rustyrepo.yaml", "etc/rustyrepo/conf.d/00-rustyrepo.yaml", "640"],
+    ["../../packaging/logrotate/rustyrepo", "etc/logrotate.d/rustyrepo", "644"],
     ["../../packaging/systemd/rustyrepo.service", "usr/lib/systemd/system/rustyrepo.service", "644"],
     ["../../README.md", "usr/share/doc/rustyrepo/README.md", "644"],
 ]
@@ -87,7 +88,8 @@ post_uninstall_script = "../../packaging/rpm/postun.sh"
 auto-req = "no"
 assets = [
     { source = "target/release/rustyrepo", dest = "/usr/bin/rustyrepo", mode = "755" },
-    { source = "../../packaging/rustyrepo.toml", dest = "/etc/rustyrepo/rustyrepo.toml", mode = "640", config = "noreplace" },
+    { source = "../../packaging/conf.d/00-rustyrepo.yaml", dest = "/etc/rustyrepo/conf.d/00-rustyrepo.yaml", mode = "640", config = "noreplace" },
+    { source = "../../packaging/logrotate/rustyrepo", dest = "/etc/logrotate.d/rustyrepo", mode = "644", config = "noreplace" },
     { source = "../../packaging/systemd/rustyrepo.service", dest = "/usr/lib/systemd/system/rustyrepo.service", mode = "644" },
     { source = "../../README.md", dest = "/usr/share/doc/rustyrepo/README.md", mode = "644", doc = true },
     { source = "../../LICENSE", dest = "/usr/share/licenses/rustyrepo/LICENSE", mode = "644", doc = true },

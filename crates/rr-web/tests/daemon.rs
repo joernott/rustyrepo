@@ -313,6 +313,15 @@ async fn api_and_content() {
     assert_eq!(r.status(), StatusCode::OK);
     let rep: Value = r.json().await.unwrap();
     assert!(rep["changes"].as_array().unwrap().iter().all(|c| c["action"] == "unchanged"), "{rep}");
+    // JSON takes the same shape (by name) as YAML.
+    let r = d
+        .api(M::POST, "/api/v1/apply?dry_run=true")
+        .json(&json!({"remotes": {"byname": {"type": "rpm", "url": "https://example.invalid/x/"}}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.json::<Value>().await.unwrap()["changes"][0]["name"], "byname");
     // Key files are paths on the server: not through the API.
     let r = d
         .api(M::POST, "/api/v1/apply")

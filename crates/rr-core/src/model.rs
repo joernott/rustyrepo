@@ -1,5 +1,6 @@
-//! Configuration model for remotes and repositories (the `repos.toml`
-//! "apply" format, also stored as JSON specs in the database).
+//! Configuration model for remotes and repositories (as declared in the
+//! configuration files and for `apply`, also stored as JSON specs in the
+//! database).
 
 use std::path::PathBuf;
 

@@ -472,7 +472,7 @@ pub async fn sync_mirror(
     if !pkg_set.inaccessible.is_empty() {
         let (r, status, reason) = &pkg_set.inaccessible[0];
         return Err(SyncError::Upstream(format!(
-            "{} packages are not accessible, e.g. {} ({}{reason}); use strategy `prune` with on_inaccessible = \"skip\" for partial-access repositories",
+            "{} packages are not accessible, e.g. {} ({}{reason}); use strategy `prune` with `on_inaccessible: skip` for partial-access repositories",
             pkg_set.inaccessible.len(),
             r.path,
             status.map(|s| format!("HTTP {s} ")).unwrap_or_default(),

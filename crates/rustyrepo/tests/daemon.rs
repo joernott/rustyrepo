@@ -413,7 +413,7 @@ fn yaml_directory_declarations_and_reload() {
     let (ok, out, err) = env.cli(&["config", "check"]);
     assert!(ok, "{err}");
     assert!(out.contains("level: warn") && out.contains("rustyrepo.log") && out.contains("remotes:\n  up:"), "{out}");
-    assert!(err.contains("4 files") && err.contains("90-site.yaml"), "{err}");
+    assert!(err.contains("10-base.yaml") && err.contains("90-site.yaml"), "{err}");
     env.ok(&["init"]);
     // Nothing is applied before the daemon starts (or `apply` is run).
     assert!(!env.ok(&["repo", "list"]).contains("el9"));

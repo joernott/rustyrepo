@@ -147,7 +147,8 @@ pub async fn apply(ctx: &Context, file: &ApplyFile, dry_run: bool) -> Result<App
             && ctx.db.signing_key(k).await.is_err()
         {
             return Err(SyncError::Config(format!(
-                "repository {}: signing key {k} does not exist (create it with `rustyrepo key generate {k}`)",
+                "repository {}: signing key {k} does not exist (create it with `rustyrepo key generate {k}`, \
+                 or declare an existing key under signing_keys)",
                 r.name
             )));
         }

@@ -59,8 +59,8 @@ The daemon has two listeners with different exposure:
 
 | Listener | Default | Serves | Authentication |
 |---|---|---|---|
-| content (`[content]`) | `0.0.0.0:8080` | `GET`/`HEAD` of files below `<data_dir>/public` | none, or per publication (networks, basic auth) |
-| admin (`[admin]`) | `127.0.0.1:8081` | web UI, REST API, `/metrics`, `/healthz`, `/readyz` | required for the API ([auth.md](auth.md)) |
+| content (`content`) | `0.0.0.0:8080` | `GET`/`HEAD` of files below `<data_dir>/public` | none, or per publication (networks, basic auth) |
+| admin (`admin`) | `127.0.0.1:8081` | web UI, REST API, `/metrics`, `/healthz`, `/readyz` | required for the API ([auth.md](auth.md)) |
 
 - **Keep the admin listener on loopback** until TLS and logins are set up.
   To reach it remotely, use an SSH tunnel or a TLS reverse proxy (set
@@ -86,7 +86,7 @@ The daemon has two listeners with different exposure:
   database, the pool, the staging directories or the master key is answered
   with 404. Directory listings are optional (`directory_listing`). Hidden
   files are never listed.
-- **Publication access rules** (`access = { allow, users }`) check the TCP
+- **Publication access rules** (`access` with `allow` and `users`) check the TCP
   peer address and HTTP basic auth. The content listener does not trust
   `X-Forwarded-For`. Behind a proxy, enforce network rules at the proxy
   ([auth.md](auth.md#basic-auth-on-the-content-listener)).
@@ -95,14 +95,19 @@ The daemon has two listeners with different exposure:
 
 Both listeners can terminate TLS themselves:
 
-```toml
-[content]
-listen = "0.0.0.0:443"
-tls = { cert = "/etc/rustyrepo/tls/repo.example.com.pem", key = "/etc/rustyrepo/tls/repo.example.com.key" }
+```yaml
+# /etc/rustyrepo/conf.d/30-tls.yaml
+content:
+  listen: 0.0.0.0:443
+  tls:
+    cert: /etc/rustyrepo/tls/repo.example.com.pem
+    key: /etc/rustyrepo/tls/repo.example.com.key
 
-[admin]
-listen = "192.0.2.10:8443"
-tls = { cert = "/etc/rustyrepo/tls/admin.example.com.pem", key = "/etc/rustyrepo/tls/admin.example.com.key" }
+admin:
+  listen: 192.0.2.10:8443
+  tls:
+    cert: /etc/rustyrepo/tls/admin.example.com.pem
+    key: /etc/rustyrepo/tls/admin.example.com.key
 ```
 
 - `cert` is a PEM file with the certificate followed by the intermediate
@@ -112,10 +117,11 @@ tls = { cert = "/etc/rustyrepo/tls/admin.example.com.pem", key = "/etc/rustyrepo
 - TLS 1.3 and 1.2 are offered, with ALPN `h2` and `http/1.1`. Client
   certificates are not supported on the listeners.
 - Certificates are read at startup. Restart the service after you renew
-  them (`systemctl restart rustyrepo`).
+  them (`systemctl restart rustyrepo`); a reload does not read them again,
+  and `listen` and `tls` changes need a restart as well.
 - Ports below 1024 need `CAP_NET_BIND_SERVICE` (see the comment in the
   systemd unit), or a proxy in front.
-- With TLS on the admin listener, the default `secure_cookies = true` works.
+- With TLS on the admin listener, the default `secure_cookies: true` works.
   Do not switch it off as a workaround on a host that others can reach.
   Enable TLS instead.
 
@@ -123,9 +129,9 @@ tls = { cert = "/etc/rustyrepo/tls/admin.example.com.pem", key = "/etc/rustyrepo
 
 - Connections to upstreams, the identity provider and LDAP verify
   certificates against the system trust store.
-- `ca_cert` of a remote (`tls = { ca_cert = … }`) and `ca_file` of
-  `[auth.oidc]` **add** CA certificates to the system store.
-- `ca_file` of `[auth.ldap]` **replaces** the system store for the directory.
+- `ca_cert` of a remote (`tls.ca_cert`) and `ca_file` of
+  `auth.oidc` **add** CA certificates to the system store.
+- `ca_file` of `auth.ldap` **replaces** the system store for the directory.
 - The CLI (`--server`) uses the system trust store. Add a private CA there.
 
 **The CLI and plain HTTP.** If `--server` is an `http://` URL to a host other
@@ -141,10 +147,13 @@ then set it to `0640 root:rustyrepo`.
 The master key seals these secrets in the database (ChaCha20-Poly1305 with a
 random nonce, stored as `rrs1:…`):
 
-- `password` and `token` values of remote `auth`, given inline in `apply`
-  files, the API or the UI. They are sealed when they are stored.
-- Private keys of local signing keys (`rustyrepo key generate`, `rustyrepo
-  key import`).
+- `password` and `token` values of remote `auth`, given inline in the
+  configuration, in `apply` files, the API or the UI. They are sealed when
+  they are stored. In configuration files prefer `password_file` and
+  `token_file`, so that the files in `conf.d` hold no secrets.
+- Private keys of local signing keys, generated or imported (`rustyrepo key
+  generate`, `rustyrepo key import`, `signing_keys` in the configuration, the
+  API and the UI).
 
 The API, the UI and `rustyrepo export` show sealed values as `<redacted>`.
 Sending `<redacted>` back keeps the stored value. Basic-auth passwords in
@@ -157,9 +166,15 @@ time of use. Protect them with file permissions (`0640 root:rustyrepo` or
 - `password_file` and `token_file` of a remote;
 - `tls.client_key` of a remote;
 - `ssh_key` of a remote;
-- `bind_password_file` of `[auth.ldap]`;
-- `client_secret_file` of `[auth.oidc]`;
+- `bind_password_file` of `auth.ldap`;
+- `client_secret_file` of `auth.oidc`;
+- `secret_key_file` and `passphrase_file` of a declared signing key
+  (see [Signing keys](#signing-keys));
 - the TLS keys of the listeners.
+
+Keep these files below `/etc/rustyrepo`. The systemd unit hides `/home` and
+`/root` from the daemon, and local CLI commands started as root run as the
+`rustyrepo` user, so a file only root can read is not usable.
 
 Operational notes:
 
@@ -180,7 +195,7 @@ Operational notes:
 
 ## Signing keys
 
-Repositories with `strategy = "prune"` or `"rebuild"`, or `resign = true`,
+Repositories with `strategy: prune` or `rebuild`, or `resign: true`,
 are signed with the key named in `signing_key`. Each signed tree includes the
 public key: `repodata/repomd.xml.key` (RPM) and `archive-key.asc` (APT).
 
@@ -189,15 +204,41 @@ decrypted to sign.
 
 ```sh
 rustyrepo key generate repo-2027 --uid "Example Repo Signing <repo@example.com>"   # rsa4096 (default) or --algo ed25519
-rustyrepo key import repo-2027 secret-key.asc      # an armored secret key without passphrase; `-` reads stdin
+rustyrepo key import repo-2027 secret-key.asc      # an existing key, armored or binary; `-` reads stdin
 rustyrepo key export repo-2027 > repo-2027.asc     # public key for clients
 rustyrepo key list
 ```
 
 Admins can also generate keys through the API and the UI (`POST
 /api/v1/keys`). There the default algorithm is `ed25519`. Choose `rsa4096`
-explicitly for the widest client support. Private keys can never be exported
-or imported through the API.
+explicitly for the widest client support. Private keys can never be exported,
+neither through the API nor with the CLI.
+
+**Importing existing keys.** A key that clients already trust can be
+imported with `rustyrepo key import NAME FILE [--passphrase-file F]`, by
+admins through the API (`POST /api/v1/keys/import`) and the UI, or declared
+under `signing_keys` in the configuration (see the
+[admin guide](admin-guide.md#importing-an-existing-key)).
+
+- **Passphrases.** A key protected by a passphrase is unlocked once, at the
+  import. The passphrase is not stored and not logged. The stored copy has
+  no passphrase of its own; like a generated key it is sealed with the
+  master key. From then on the master key protects it, not the passphrase.
+- **Key and passphrase files.** For `rustyrepo key import`, delete the
+  exported file after the import (`shred -u`). For a declared key
+  (`signing_keys.<name>.secret_key_file`, `passphrase_file`), the files must
+  stay in place, because the fingerprint is compared at every start and
+  reload. Keep them below `/etc/rustyrepo` with mode `0640 root:rustyrepo`
+  (the unit hides `/home` and `/root`), and treat them like the master key:
+  a key file next to its passphrase file is the private key. If that is not
+  acceptable, import the key once with the CLI and do not declare it.
+- **No silent replacement.** If a declared key file has another fingerprint
+  than the stored key of that name, applying the configuration fails.
+- **Through the API** the secret key travels in the request body: use it
+  only over TLS. The import is written to the audit log (`key.import`, with
+  the fingerprint).
+- The copy that stays in your old keyring (`~/.gnupg`) or on the old server
+  remains valid. Remove it when the migration is done.
 
 **External signing (smartcard, HSM, gpg-agent).** Rustyrepo stores only the
 public key and a command. To sign, it runs the command with `--detach-sign`
@@ -213,8 +254,8 @@ rustyrepo key add-external repo-hsm --public-key repo-hsm.asc \
   Quoting and shell syntax do not work, so wrap complex setups in a script.
 - `add-external` signs a probe and checks it against the public key before
   it stores the key.
-- External keys can only be added from the CLI on the server, never through
-  the API.
+- External keys can only be added on the server, with the CLI or under
+  `signing_keys` in the configuration, never through the API.
 - The daemon runs the command as the `rustyrepo` user, inside the systemd
   sandbox:
   - `ProtectHome=yes` hides `/home` and `/root`, so keep the GnuPG home below
@@ -235,8 +276,8 @@ a switch:
    key export repo-2027`). With dnf, list both keys in `gpgkey`. With apt,
    put both keys in the keyring that `Signed-By` points to. See
    [vendor repositories](vendor-repositories.md).
-3. Set `signing_key = "repo-2027"` in the repository and run `rustyrepo
-   apply -f repos.toml`.
+3. Set `signing_key: repo-2027` in the repository's definition and apply it
+   (`rustyrepo reload` for a repository declared in `conf.d`).
 4. Run `rustyrepo sync <repo>`. The key fingerprint is part of the
    repository's change check, so the sync builds a new snapshot signed with
    the new key even if upstream did not change. Publications that follow
@@ -272,7 +313,7 @@ only as trustworthy as its signature check:
   use (`StrictHostKeyChecking=accept-new`) and pin it in the staging
   directory. Give a `known_hosts` file to avoid trusting the first
   connection.
-- With `strategy = "mirror"` and no `resign`, clients verify the upstream's
+- With `strategy: mirror` and no `resign`, clients verify the upstream's
   own signature. With `prune`, `rebuild` or `resign`, clients trust your key,
   and rustyrepo's verification of upstream (`gpg_keys`) is what links the
   two.
@@ -326,7 +367,7 @@ the unit tests of `rr-fetch` (links in rsync staging).
 | What | Limit |
 |---|---|
 | Password logins (root, LDAP) | per user name and per source address: lockout after `auth.max_failures` failures, doubling up to `auth.lockout`; in memory |
-| Web sessions | `auth.session_lifetime`, `auth.session_idle`; root: `auth.root.session_lifetime` |
+| Web sessions | idle: `auth.session_idle` (default `8h`); absolute: `auth.session_lifetime` (default `12h`); root: `auth.root.session_lifetime` if set |
 | Personal tokens | at most `auth.max_token_lifetime` |
 | TLS handshake on the listeners | 30 s |
 | Upstream requests | connect 30 s; per-request `timeout` of the remote (default `5m`); `retries` (default 4) with backoff; `downloads` in parallel; optional `bandwidth_limit` |
@@ -361,7 +402,24 @@ The admin role is powerful by design. Grant it accordingly:
   audit log.
 
 External signing commands and the root password can only be set on the host,
-never through the API.
+never through the API. The same holds for the daemon settings and for
+declared signing keys: the configuration directory is writable by root only,
+and the API does not accept `signing_keys` (their files are paths on the
+server). Admins can import a secret key they hold through the API.
+
+**Session lifetime of `root`.** By default root sessions follow the general
+settings (8 hours idle, 12 hours absolute). For production, give the
+break-glass account short sessions:
+
+```yaml
+# /etc/rustyrepo/conf.d/20-auth.yaml
+auth:
+  root:
+    session_lifetime: 15m
+```
+
+Consider a shorter `auth.session_idle` as well if admins work on shared or
+unattended workstations; the default of 8 hours favours convenience.
 
 ## Audit and logs
 
@@ -372,7 +430,8 @@ never through the API.
     resets;
   - token, content-user and session changes;
   - API changes: `apply`, deletions, `publish`, `unpublish`, job
-    cancellation, `remote.recheck`, `key.generate`, `key.delete`.
+    cancellation, `remote.recheck`, `key.generate`, `key.import`,
+    `key.delete`.
 
   Each entry names the actor (`ldap:alice`, `token:ci`, `cli`, …). Entries
   for API changes have the source `api`, not the client address. To find the
@@ -381,11 +440,15 @@ never through the API.
   (`rustyrepo job list`). Admins read the audit log with `GET
   /api/v1/audit` (filters: `action` as a prefix, `actor`, `limit`) or in the
   UI.
-- **Application log** goes to stdout and therefore to the journal (`[log]
-  format = "text"` or `"json"`). Root login attempts, root password resets
-  and revocations of users without a role are logged at WARN level.
-  Forward the journal to your SIEM and alert on `break-glass root login
-  attempt`, or use `auth.root.webhook`.
+- **Application log.** The daemon writes it to standard output and
+  therefore to the journal, or to `log.file`
+  (`/var/log/rustyrepo/rustyrepo.log`, directory mode 0750 `rustyrepo`). The
+  default format is JSON, one object per line (`log.format: json` or
+  `text`), which log shippers can parse without patterns. Root login
+  attempts, root password resets and revocations of users without a role
+  are logged at WARN level. Forward the log to your SIEM and alert on
+  `break-glass root login attempt`, or use `auth.root.webhook`. Reloads are
+  logged too (`configuration reloaded`, `configuration reload failed`).
 - **Job logs** go to `<data_dir>/logs/jobs/` and are kept for
   `log.job_log_retention_days` (default 90). Viewers can read them through
   the API.
@@ -398,7 +461,9 @@ The packages create a system user `rustyrepo` and these paths:
 |---|---|
 | `/var/lib/rustyrepo` | `rustyrepo:rustyrepo 0750` |
 | `/etc/rustyrepo` | `root:rustyrepo 0750` |
-| `rustyrepo.toml` | `0640` |
+| `/etc/rustyrepo/conf.d` | `root:rustyrepo 0750` |
+| `conf.d/00-rustyrepo.yaml` | `root:rustyrepo 0640` |
+| `/var/log/rustyrepo` (created by the unit) | `rustyrepo:rustyrepo 0750` |
 | `master.key` | `root:rustyrepo 0640` |
 
 The daemon cannot change its own configuration or master key.
@@ -407,7 +472,8 @@ The systemd unit (`packaging/systemd/rustyrepo.service`) runs the daemon as
 `rustyrepo` with `UMask=0027` and a sandbox. `systemd-analyze security
 rustyrepo` rates it 1.2 (OK). The sandbox:
 
-- `ProtectSystem=strict` with `ReadWritePaths=/var/lib/rustyrepo` and
+- `ProtectSystem=strict` with `ReadWritePaths=/var/lib/rustyrepo`,
+  `LogsDirectory=rustyrepo` (`/var/log/rustyrepo`) and
   `ReadOnlyPaths=/etc/rustyrepo`;
 - `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `ProtectProc=invisible`,
   `ProcSubset=pid`;

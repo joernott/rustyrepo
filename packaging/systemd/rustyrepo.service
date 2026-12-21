@@ -9,7 +9,10 @@ Type=notify
 NotifyAccess=main
 User=rustyrepo
 Group=rustyrepo
-ExecStart=/usr/bin/rustyrepo -c /etc/rustyrepo/rustyrepo.toml serve
+ExecStart=/usr/bin/rustyrepo -c /etc/rustyrepo/conf.d serve
+# Re-reads the configuration and reopens the log file; fails (and changes
+# nothing) if the configuration is invalid.
+ExecReload=/usr/bin/rustyrepo -c /etc/rustyrepo/conf.d reload
 # Running syncs get 60 s to finish, then they are cancelled.
 TimeoutStopSec=120
 Restart=on-failure
@@ -22,6 +25,9 @@ UMask=0027
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/var/lib/rustyrepo
+# /var/log/rustyrepo, for log.file.
+LogsDirectory=rustyrepo
+LogsDirectoryMode=0750
 ReadOnlyPaths=/etc/rustyrepo
 ProtectHome=yes
 PrivateTmp=yes

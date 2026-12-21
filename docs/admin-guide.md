@@ -18,8 +18,8 @@ Contents:
 2. [Installation](#2-installation)
 3. [File layout and the systemd unit](#3-file-layout-and-the-systemd-unit)
 4. [Initialisation](#4-initialisation)
-5. [Bootstrap configuration (`rustyrepo.toml`)](#5-bootstrap-configuration-rustyrepotoml)
-6. [Repository configuration (`rustyrepo apply`)](#6-repository-configuration-rustyrepo-apply)
+5. [Configuration (`/etc/rustyrepo/conf.d`)](#5-configuration-etcrustyrepoconfd)
+6. [Remotes, repositories and signing keys](#6-remotes-repositories-and-signing-keys)
 7. [Day-to-day operations](#7-day-to-day-operations)
 8. [Scheduler and maintenance](#8-scheduler-and-maintenance)
 9. [Monitoring](#9-monitoring)
@@ -37,18 +37,20 @@ Contents:
 | Repository | What Rustyrepo builds from one or more remotes and/or uploads, with a strategy (`mirror`, `prune`, `rebuild`), filters and publications. |
 | Pool | Content-addressed store (`<data_dir>/pool`, by SHA-256). Every file is stored once, whatever the number of repositories that use it. |
 | Snapshot | An immutable state of a repository. Every sync that sees a change creates one. |
-| Publication | A URL path on the content listener that points to a snapshot. It either follows the latest snapshot (`follow = "latest"`) or is pinned and moved explicitly (`rustyrepo publish`). Switches are atomic (symlink swap). |
+| Publication | A URL path on the content listener that points to a snapshot. It either follows the latest snapshot (`follow: latest`) or is pinned and moved explicitly (`rustyrepo publish`). Switches are atomic (symlink swap). |
 | Signing key | An OpenPGP key that signs metadata Rustyrepo writes (`prune`, `rebuild`, `resign`). Stored in the database, sealed with the master key, or an external signing command. |
 | Job | A sync, upload, removal, garbage collection or pool verification, with its own log. |
 
-Two configuration layers exist:
+Two kinds of configuration exist:
 
-- the **bootstrap configuration** `/etc/rustyrepo/rustyrepo.toml`: paths,
-  listeners, logging, scheduler, authentication. Read at start; changes need a
-  restart.
-- the **repository configuration** (remotes, repositories, publications),
-  stored in the database. Manage it with `rustyrepo apply -f repos.toml`, the
-  CLI, the [REST API](api.md) or the web UI.
+- the **daemon settings**: paths, listeners, logging, scheduler,
+  authentication. They live in YAML files in `/etc/rustyrepo/conf.d`
+  ([section 5](#5-configuration-etcrustyrepoconfd)). Most of them take
+  effect with `rustyrepo reload`; paths and listeners need a restart.
+- the **repository configuration** (remotes, repositories, publications,
+  signing keys), stored in the database. Declare it in the same YAML files
+  ([section 6](#6-remotes-repositories-and-signing-keys)), or manage it with
+  the CLI, the [REST API](api.md) or the web UI.
 
 ## 2. Installation
 
@@ -100,8 +102,9 @@ Both packages:
 
 - create the system user and group `rustyrepo` (home `/var/lib/rustyrepo`,
   no login shell);
-- install `/usr/bin/rustyrepo`, `/etc/rustyrepo/rustyrepo.toml` (a
-  configuration file: kept on upgrade, mode 0640 `root:rustyrepo`) and
+- install `/usr/bin/rustyrepo`, the configuration file
+  `/etc/rustyrepo/conf.d/00-rustyrepo.yaml` (kept on upgrade, mode 0640
+  `root:rustyrepo`), `/etc/logrotate.d/rustyrepo` and
   `/usr/lib/systemd/system/rustyrepo.service`;
 - on first installation run `rustyrepo init`, which creates
   `/var/lib/rustyrepo` (0750, `rustyrepo:rustyrepo`), the database and the
@@ -115,9 +118,11 @@ master key the stored secrets and signing keys in the database cannot be
 decrypted; back the key up before purging. Removing the `.rpm` leaves both
 directories in place.
 
-The packages do not start the daemon. Adjust `/etc/rustyrepo/rustyrepo.toml`
-first (at least `data_dir` if the data should live elsewhere, see
-[section 3](#3-file-layout-and-the-systemd-unit)).
+The packages do not start the daemon. Add your settings in a file of your
+own in `/etc/rustyrepo/conf.d` first, for example `50-site.yaml` (at least
+`data_dir` if the data should live elsewhere, see
+[section 3](#3-file-layout-and-the-systemd-unit)); do not edit the packaged
+file ([section 5](#5-configuration-etcrustyrepoconfd)).
 
 ### Static binary
 
@@ -127,13 +132,14 @@ For other distributions, or to run without packages:
 install -m 0755 rustyrepo-0.1.0-x86_64-unknown-linux-musl /usr/bin/rustyrepo
 groupadd -r rustyrepo
 useradd -r -g rustyrepo -d /var/lib/rustyrepo -s /usr/sbin/nologin rustyrepo
-install -d -o root -g rustyrepo -m 0750 /etc/rustyrepo
-install -o root -g rustyrepo -m 0640 rustyrepo.toml /etc/rustyrepo/   # e.g. packaging/rustyrepo.toml
+install -d -o root -g rustyrepo -m 0750 /etc/rustyrepo /etc/rustyrepo/conf.d
+install -o root -g rustyrepo -m 0640 00-rustyrepo.yaml /etc/rustyrepo/conf.d/   # packaging/conf.d/00-rustyrepo.yaml
 install -d -o rustyrepo -g rustyrepo -m 0750 /var/lib/rustyrepo
 rustyrepo init
 chown root:rustyrepo /etc/rustyrepo/master.key && chmod 0640 /etc/rustyrepo/master.key
 chown -R rustyrepo:rustyrepo /var/lib/rustyrepo
 install -m 0644 rustyrepo.service /usr/lib/systemd/system/          # packaging/systemd/rustyrepo.service
+install -m 0644 rustyrepo /etc/logrotate.d/                         # packaging/logrotate/rustyrepo, for log.file
 systemctl daemon-reload
 rustyrepo root reset-password
 systemctl enable --now rustyrepo
@@ -153,29 +159,36 @@ master key (`/var/lib/rustyrepo/secrets/master.key`), lives in the volume
 docker run -d --name rustyrepo \
     -p 8080:8080 -p 127.0.0.1:8081:8081 \
     -v rustyrepo-data:/var/lib/rustyrepo \
+    -v /srv/rustyrepo/conf.d/50-site.yaml:/etc/rustyrepo/conf.d/50-site.yaml:ro \
     -e TZ=Europe/Berlin \
-    ghcr.io/joernott/rustyrepo:1.0
+    ghcr.io/joernott/rustyrepo:0.1
 docker exec -i rustyrepo rustyrepo root reset-password
 docker exec rustyrepo rustyrepo key generate repo --uid "Example Repo Signing <repo@example.com>"
-docker cp repos.toml rustyrepo:/var/lib/rustyrepo/repos.toml
-docker exec rustyrepo rustyrepo apply -f /var/lib/rustyrepo/repos.toml
+docker exec rustyrepo rustyrepo reload      # after a change of a mounted file
 ```
 
 - On the first `serve` with an empty volume the entrypoint runs
   `rustyrepo init`.
 - `RUSTYREPO_ROOT_PASSWORD_FILE=/run/secrets/...` sets the break-glass
   password from a file at every start.
-- The image's configuration (`packaging/container/rustyrepo.toml`) logs JSON
-  and lets the admin listener listen on `0.0.0.0:8081` inside the container;
-  publish port 8081 to loopback or a trusted network only (see
-  [security.md](security.md)). To use the break-glass account through the
-  published port, add the container network's gateway to `[auth.root] allow`.
-- To change the configuration, mount your own file at
-  `/etc/rustyrepo/rustyrepo.toml`; keep `master_key` inside the volume.
+- The image's configuration
+  (`packaging/container/conf.d/00-rustyrepo.yaml`, installed as
+  `/etc/rustyrepo/conf.d/00-rustyrepo.yaml`) logs JSON lines to standard
+  output (`docker logs`) and lets the admin listener listen on
+  `0.0.0.0:8081` inside the container; publish port 8081 to loopback or a
+  trusted network only (see [security.md](security.md)). To use the
+  break-glass account through the published port, add the container
+  network's gateway to `auth.root.allow`.
+- To change settings or to declare remotes, repositories and signing keys,
+  mount further `*.yaml` files into `/etc/rustyrepo/conf.d` (as above); they
+  are merged with the image's file in the order of the file names. Keep
+  `master_key` inside the volume. Apply changes with
+  `docker exec rustyrepo rustyrepo reload` or `docker kill -s HUP rustyrepo`
+  ([section 5](#applying-changes-rustyrepo-reload)).
 - The image has a health check (`rustyrepo health`).
 - The scheduler uses the container's time zone; set `TZ`.
-- Files referenced by the repository configuration (`gpg_keys`,
-  `password_file`, `ssh_key`, ...) must be visible inside the container:
+- Files referenced by the configuration (`gpg_keys`, `password_file`,
+  `ssh_key`, `secret_key_file`, ...) must be visible inside the container:
   mount them read-only.
 
 ## 3. File layout and the systemd unit
@@ -183,7 +196,7 @@ docker exec rustyrepo rustyrepo apply -f /var/lib/rustyrepo/repos.toml
 | Path | Contents |
 |---|---|
 | `/usr/bin/rustyrepo` | The single binary (CLI and daemon). |
-| `/etc/rustyrepo/rustyrepo.toml` | Bootstrap configuration. |
+| `/etc/rustyrepo/conf.d/*.yaml` | Configuration: daemon settings and declared remotes, repositories and signing keys. The packages install `00-rustyrepo.yaml`; your settings go into further files. |
 | `/etc/rustyrepo/master.key` | Master key (base64, 32 bytes). Encrypts upstream passwords, tokens and signing keys in the database. |
 | `/var/lib/rustyrepo/` | `data_dir`, owned by `rustyrepo`. |
 | `<data_dir>/rustyrepo.db` (+ `-wal`, `-shm`) | SQLite database (WAL mode) unless `database` is set. |
@@ -193,7 +206,11 @@ docker exec rustyrepo rustyrepo apply -f /var/lib/rustyrepo/repos.toml
 | `<data_dir>/staging/<remote>/` | rsync staging copy per `rsync://`/`ssh://` remote (hardlinked with the pool), pinned SSH host keys. |
 | `<data_dir>/tmp/` | Downloads in progress. |
 | `<data_dir>/logs/jobs/<id>.log` | Job logs. |
+| `<data_dir>/daemon.pid` | Process id of the running daemon; removed when it stops. `rustyrepo reload` reads it. |
+| `<data_dir>/reload-status.json` | Result of the daemon's last reload; `rustyrepo reload` reads it. |
 | `<data_dir>/.lock`, per-repository locks | Coordinate the CLI and the daemon. |
+| `/var/log/rustyrepo/` | Log file of the daemon if `log.file` is set (created by the unit, 0750 `rustyrepo`). Not used by default: the log goes to the journal. |
+| `/etc/logrotate.d/rustyrepo` | Rotates `/var/log/rustyrepo/*.log` and reloads the daemon afterwards. |
 | `~/.config/rustyrepo/credentials.json` | Tokens stored by `rustyrepo login` (per user, on client machines). |
 
 **All directories below `data_dir` must be on one file system.** Blobs are
@@ -209,10 +226,10 @@ database local and mount the share at boot, before the daemon starts:
 # /etc/fstab
 nfs-server:/export/rustyrepo  /srv/rustyrepo  nfs  rw,nfsvers=3,hard,nosuid,nodev,noexec,_netdev  0  0
 ```
-```toml
-# /etc/rustyrepo/rustyrepo.toml
-data_dir = "/srv/rustyrepo"
-database = "/var/lib/rustyrepo/rustyrepo.db"
+```yaml
+# /etc/rustyrepo/conf.d/50-site.yaml
+data_dir: /srv/rustyrepo
+database: /var/lib/rustyrepo/rustyrepo.db
 ```
 
 The exported directory must be owned by the `rustyrepo` user (same uid on the
@@ -221,16 +238,19 @@ below.
 
 ### The systemd unit
 
-`rustyrepo.service` runs `/usr/bin/rustyrepo -c /etc/rustyrepo/rustyrepo.toml serve`
+`rustyrepo.service` runs `/usr/bin/rustyrepo -c /etc/rustyrepo/conf.d serve`
 as `rustyrepo:rustyrepo` with `Type=notify` (ready once both listeners are
-bound). On stop, running jobs get 60 seconds to finish, then they are
-cancelled (`TimeoutStopSec=120`). `Restart=on-failure`, `UMask=0027`,
-`LimitNOFILE=65536`.
+bound). `systemctl reload rustyrepo` runs
+`/usr/bin/rustyrepo -c /etc/rustyrepo/conf.d reload`
+([section 5](#applying-changes-rustyrepo-reload)). On stop, running jobs get
+60 seconds to finish, then they are cancelled (`TimeoutStopSec=120`).
+`Restart=on-failure`, `UMask=0027`, `LimitNOFILE=65536`.
 
 The unit is sandboxed: `ProtectSystem=strict` with write access only to
-`/var/lib/rustyrepo`, `/etc/rustyrepo` read-only, `ProtectHome=yes`,
-`PrivateTmp=yes`, no capabilities, a system call filter and
-`MemoryDenyWriteExecute=yes`. Consequences:
+`/var/lib/rustyrepo` and `/var/log/rustyrepo` (`LogsDirectory=rustyrepo`,
+which systemd creates with mode 0750), `/etc/rustyrepo` read-only,
+`ProtectHome=yes`, `PrivateTmp=yes`, no capabilities, a system call filter
+and `MemoryDenyWriteExecute=yes`. Consequences:
 
 - If `data_dir` or `database` is not below `/var/lib/rustyrepo`, allow it
   with a drop-in:
@@ -250,9 +270,12 @@ The unit is sandboxed: `ProtectSystem=strict` with write access only to
   mounted; without it the daemon would create an empty `data_dir` on the
   mount point.
 - Files below `/home`, `/root` and `/run/user` are invisible to the daemon.
-  Put upstream password files, client certificates, SSH keys and trusted GPG
-  keys below `/etc/rustyrepo` (group `rustyrepo`, mode 0640) or in system
-  locations such as `/etc/pki/rpm-gpg` or `/usr/share/keyrings`.
+  Put upstream password files, client certificates, SSH keys, trusted GPG
+  keys and signing key files below `/etc/rustyrepo` (group `rustyrepo`, mode
+  0640) or in system locations such as `/etc/pki/rpm-gpg` or
+  `/usr/share/keyrings`.
+- A `log.file` outside `/var/log/rustyrepo` needs its directory in
+  `ReadWritePaths=` (drop-in as above).
 - To listen on ports below 1024 (e.g. 80/443 on the content listener), add
   in a drop-in:
 
@@ -271,7 +294,13 @@ the daemon runs (file locks prevent conflicting work). Run them as root or as
 `rustyrepo`: when started as root, commands that touch the data directory
 re-execute themselves as the owner of `data_dir` (via `setpriv`), so files
 never end up owned by root. `init`, `config`, `createrepo`, `health`, `auth`
-and `version` do not switch.
+and `version` do not switch. A consequence: files given to such a command
+(for example the key file of `rustyrepo key import`) must be readable by the
+`rustyrepo` user, or be passed on standard input.
+
+Commands write their messages as text to standard error, whatever
+`log.format` says; only the daemon (`serve`) uses the configured log format
+and target.
 
 From other machines, use the API with `--server` (or `RUSTYREPO_SERVER`) and
 a token; see [auth.md](auth.md):
@@ -282,10 +311,31 @@ rustyrepo login -u alice
 rustyrepo status
 ```
 
-Global options of every command: `-c/--config` (env `RUSTYREPO_CONFIG`,
-default `/etc/rustyrepo/rustyrepo.toml`), `--json` (machine-readable output),
-`--server` (env `RUSTYREPO_SERVER`; the token comes from `RUSTYREPO_TOKEN` or
-the stored login).
+Global options of every command: `-c/--config` (env `RUSTYREPO_CONFIG`;
+a directory of YAML files or a single file, default `/etc/rustyrepo/conf.d`),
+`--json` (machine-readable output), `--server` (env `RUSTYREPO_SERVER`; the
+token comes from `RUSTYREPO_TOKEN` or the stored login).
+
+Commands:
+
+| Command | Purpose |
+|---|---|
+| `init` | Create the data directory, database and master key. |
+| `config check` | Validate the configuration and print the merged result. |
+| `reload` | Make the running daemon re-read the configuration (on the server only). |
+| `apply [-f PATH] [--dry-run]` | Create or update the declared signing keys, remotes and repositories. |
+| `export [--toml]` | Print the current remotes and repositories as YAML for the configuration directory. |
+| `remote`, `repo`, `key` | Show, test and delete remotes and repositories; manage signing keys. |
+| `sync`, `upload`, `remove` | Synchronise repositories; add and remove uploaded packages. |
+| `snapshot`, `publication`, `publish`, `unpublish` | Snapshots and publications. |
+| `gc`, `verify`, `usage`, `closure`, `import` | Maintenance, disk usage, dependency closure, import of existing trees. |
+| `job`, `status` | Jobs and their logs; daemon status. |
+| `createrepo` | Generate rpm-md metadata for a directory (offline, like `createrepo_c`). |
+| `serve` | Run the daemon. |
+| `token`, `login`, `logout`, `root`, `auth`, `session`, `content-user` | Authentication, see [auth.md](auth.md). |
+| `health`, `version` | Readiness check of the local daemon; version. |
+
+`rustyrepo <command> --help` shows the arguments.
 
 ## 4. Initialisation
 
@@ -302,31 +352,194 @@ master key and database are kept.
 Then:
 
 ```sh
-rustyrepo config check                     # validate, print effective settings
+rustyrepo config check                     # validate, print the merged configuration
 rustyrepo key generate repo --uid "Example Repo Signing <repo@example.com>"
-rustyrepo apply -f repos.toml --dry-run
-rustyrepo apply -f repos.toml
+rustyrepo apply --dry-run                  # the declarations in conf.d
+rustyrepo apply
 rustyrepo sync --all
 systemctl enable --now rustyrepo
 ```
 
-## 5. Bootstrap configuration (`rustyrepo.toml`)
+The daemon applies the declarations itself at every start and reload, so
+`apply` is only needed here because the first sync runs before the daemon.
 
-Source of truth: `crates/rr-core/src/config.rs` and
-`crates/rr-core/src/auth_config.rs`. Annotated example:
-[packaging/rustyrepo.toml](../packaging/rustyrepo.toml).
+## 5. Configuration (`/etc/rustyrepo/conf.d`)
 
-- Unknown keys are errors (typos are not silently ignored).
-- Durations are a number with one unit: `s`, `m`, `h`, `d` or `w` (`90s`,
-  `15m`, `12h`, `7d`). Combinations such as `1h30m` are not accepted.
+Source of truth: `crates/rr-core/src/config.rs`,
+`crates/rr-core/src/auth_config.rs` and `crates/rr-core/src/config_load.rs`.
+Annotated example:
+[packaging/conf.d/00-rustyrepo.yaml](../packaging/conf.d/00-rustyrepo.yaml).
+
+### The configuration directory
+
+The configuration is a directory of YAML files, `/etc/rustyrepo/conf.d`.
+Every file in it whose name ends in `.yaml` or `.yml` is read, in the order
+of the file names, and the files are merged into one document:
+
+- mappings are merged key by key;
+- scalars and lists are replaced by the value of the later file (lists are
+  not appended to);
+- hidden files (names starting with `.`) and files with other endings, such
+  as `.dpkg-old`, `.rpmsave` or `.swp`, are ignored. Subdirectories are not
+  read.
+
+The packages install `00-rustyrepo.yaml`. Leave it as it is and put your
+settings into further files with a higher number, for example
+`50-site.yaml`; package upgrades then never conflict with local changes.
+This is also the intended pattern for configuration management (Puppet,
+Ansible): one file per concern, such as `20-auth.yaml` for the login
+settings and one file per remote or repository.
+
+Example: with these two files
+
+```yaml
+# /etc/rustyrepo/conf.d/00-rustyrepo.yaml (excerpt)
+log:
+  format: json
+  level: info
+auth:
+  session_idle: 8h
+  root:
+    allow: [127.0.0.0/8, "::1/128"]
+```
+```yaml
+# /etc/rustyrepo/conf.d/50-site.yaml
+log:
+  level: debug
+auth:
+  root:
+    allow: [127.0.0.0/8, "::1/128", 10.1.2.0/24]
+```
+
+the daemon logs JSON at level `debug`, `auth.session_idle` stays `8h`, and
+`auth.root.allow` is the list of `50-site.yaml` (the whole list is replaced,
+so the loopback networks are repeated there).
+
+Rules for the content:
+
+- Unknown keys and values of the wrong type are errors (typos are not
+  silently ignored). The message names the file that set the key:
+  `invalid configuration in /etc/rustyrepo/conf.d/50-site.yaml: log.formatt: unknown field ...`.
+  Errors found after merging, such as an invalid duration or a repository
+  that refers to nothing, name the directory and the setting.
+- Durations are a number with one unit: `s`, `m` (or `min`), `h`, `d` or `w`
+  (`90s`, `15m`, `480min`, `12h`, `7d`). Combinations such as `1h30m` are not
+  accepted.
 - Cron expressions have five fields (`minute hour day-of-month month
   day-of-week`) with `*`, numbers, ranges, steps, lists, month and weekday
   names, and `@hourly`, `@daily`/`@midnight`, `@weekly`, `@monthly`,
-  `@yearly`/`@annually`. They are evaluated in the system time zone.
-- `rustyrepo config check` validates the file and prints the effective
-  settings including defaults.
-- The daemon reads the file only at start: `systemctl restart rustyrepo`
-  after changes.
+  `@yearly`/`@annually`. They are evaluated in the system time zone. Quote
+  them in YAML (`"30 3 * * *"`).
+- Files that hold secrets or name secret files should have mode 0640
+  `root:rustyrepo`, like the packaged file.
+
+Besides the daemon settings described in this section, the files may declare
+remotes, repositories and signing keys; see
+[section 6](#6-remotes-repositories-and-signing-keys).
+
+`-c/--config` (or `RUSTYREPO_CONFIG`) selects another directory, or a single
+file. A single TOML file is still accepted (`-c file.toml`, with the same
+keys as TOML tables), and if `/etc/rustyrepo/conf.d` does not exist, an
+existing `/etc/rustyrepo/rustyrepo.toml` is used. Likewise
+`rustyrepo apply -f file.toml` reads `[[remote]]` and `[[repository]]`
+tables and `rustyrepo export --toml` prints them. This guide describes only
+the YAML directory.
+
+### Checking: `rustyrepo config check`
+
+```sh
+rustyrepo config check
+```
+
+validates the configuration and prints the merged, effective configuration
+as YAML on standard output, including defaults and declarations. The files
+that were read are listed on standard error. An invalid configuration gives
+a non-zero exit code and an error that names the file (or the directory)
+and the key. The
+command reads only the configuration files: key, password and certificate
+files named in them are not opened.
+
+### Applying changes: `rustyrepo reload`
+
+The daemon reads the configuration when it starts and whenever it is told to
+reload:
+
+```sh
+rustyrepo reload              # or: systemctl reload rustyrepo
+```
+
+```text
+create     repository  extra
+configuration reloaded (pid 1234)
+```
+
+Run `rustyrepo reload` on the server, as root or as the daemon's user (it
+does not work with `--server`). It
+
+1. reads and validates the configuration. If it is invalid, the command
+   ends with a non-zero exit code and the error of `config check`; the
+   daemon is not touched;
+2. checks the declarations against the database (a dry run of `apply`);
+3. sends `SIGHUP` to the daemon (process id in `<data_dir>/daemon.pid`);
+4. waits up to 60 seconds for the daemon's result
+   (`<data_dir>/reload-status.json`) and prints what was created or updated
+   and `configuration reloaded (pid N)`.
+
+The exit code is 0 only if the daemon reloaded successfully. It is non-zero
+if the configuration is invalid, the daemon is not running, the daemon
+reports an error, or no result arrives in time. That makes the command
+usable as the refresh command of configuration management, for example in
+Puppet:
+
+```puppet
+file { '/etc/rustyrepo/conf.d/50-site.yaml':
+  owner  => 'root',
+  group  => 'rustyrepo',
+  mode   => '0640',
+  source => 'puppet:///modules/profile/rustyrepo/50-site.yaml',
+  notify => Service['rustyrepo'],
+}
+service { 'rustyrepo':
+  ensure  => running,
+  enable  => true,
+  restart => '/usr/bin/rustyrepo reload',
+}
+```
+
+`systemctl reload rustyrepo` runs the same command (`ExecReload`); its
+messages are in `systemctl status rustyrepo` and the journal. A plain
+`kill -HUP <pid>` or, for the container, `docker kill -s HUP rustyrepo` also
+reloads; errors then appear only in the daemon's log
+(`configuration reload failed: ...`).
+
+What a reload does:
+
+| Setting | On reload |
+|---|---|
+| `log.level`, `log.format`, `log.file` | Take effect. The log file is reopened, also if nothing changed (log rotation). |
+| `auth.*` (sessions, `root`, LDAP, OIDC, lockout) | Take effect. Counters of failed logins and logins in progress are kept. Existing sessions keep their absolute end; the idle timeout applies as newly configured. |
+| `scheduler.*`, `sync.*` | Take effect. |
+| `content.directory_listing` | Takes effect. |
+| `remotes`, `repositories`, `signing_keys` | Applied (created or updated), see [section 6](#6-remotes-repositories-and-signing-keys). |
+| `data_dir`, `database`, `master_key` | **Restart needed.** |
+| `content.listen`, `content.tls`, `admin.listen`, `admin.tls` | **Restart needed.** |
+
+If a setting that needs a restart was changed, the reload still succeeds:
+the daemon keeps the running value, and `rustyrepo reload` prints a warning
+such as `warning: content.listen/tls changed; restart the daemon for it to
+take effect`. Use `systemctl restart rustyrepo` for those; running jobs get
+60 seconds to finish.
+
+If the daemon cannot use the new settings (for example an LDAP CA file that
+cannot be read, or a log file that cannot be opened), it keeps the old ones
+and reports the error. If the settings are fine but a declaration cannot be
+applied, the settings are in effect and the error is reported; the exit code
+is non-zero in both cases.
+
+### Reference
+
+The tables use dotted names: `log.level` is the key `level` in the mapping
+`log`.
 
 ### Top level
 
@@ -336,68 +549,79 @@ Source of truth: `crates/rr-core/src/config.rs` and
 | `database` | `<data_dir>/rustyrepo.db` | SQLite database file. |
 | `master_key` | `/etc/rustyrepo/master.key` | Master key file; created by `rustyrepo init`. Back it up separately from the database. |
 
-### `[log]`
+### `log`
 
 | Key | Default | Meaning |
 |---|---|---|
-| `format` | `"text"` | `"text"` or `"json"`. Output goes to stderr (the journal under systemd). |
-| `level` | `"info"` | Filter directive, e.g. `"debug"` or `"rustyrepo=debug,info"`. The environment variable `RUSTYREPO_LOG` overrides it. |
+| `format` | `json` | Format of the daemon's log: `json` (one JSON object per line) or `text`. See [Logging](#10-logging). |
+| `level` | `info` | Filter directive, e.g. `debug` or `rustyrepo=debug,info`. The environment variable `RUSTYREPO_LOG` overrides it. |
+| `file` | none | Log file of the daemon, e.g. `/var/log/rustyrepo/rustyrepo.log`. Not set: standard output (the journal under systemd, `docker logs` in the container). |
 | `job_log_retention_days` | `90` | Jobs older than this and their log files are deleted by garbage collection. `0` keeps them forever. |
 
-### `[content]` and `[admin]`
+### `content` and `admin`
 
-Both sections have the same keys. The content listener serves the
+Both mappings have the same keys. The content listener serves the
 publications; the admin listener serves the web UI (`/ui/`), the REST API
 (`/api/v1`), `/metrics`, `/healthz` and `/readyz`.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `listen` | content: `"0.0.0.0:8080"`, admin: `"127.0.0.1:8081"` | Address and port. For IPv6 use `"[::]:8080"`. |
-| `tls` | none | `{ cert = "...pem", key = "...pem" }` enables HTTPS (HTTP/2 and HTTP/1.1). Certificates are read at start. |
+| `listen` | content: `0.0.0.0:8080`, admin: `127.0.0.1:8081` | Address and port. For IPv6 use `"[::]:8080"`. Restart needed. |
+| `tls` | none | A mapping with `cert` and `key` (PEM files) enables HTTPS (HTTP/2 and HTTP/1.1). Certificates are read at start. Restart needed. |
 | `directory_listing` | `false` | HTML listings of directories on the content listener (the packaged configuration turns them on). Has no effect on the admin listener. |
 
-Note: the `listen` defaults apply when the section is missing. If you write a
-`[content]` or `[admin]` section, `listen` is required in it.
+Note: the `listen` defaults apply when no file has a `content` or `admin`
+mapping at all. If one is present, `listen` must be set in it (in any of the
+files; the packaged `00-rustyrepo.yaml` does).
+
+```yaml
+# /etc/rustyrepo/conf.d/30-listeners.yaml
+content:
+  listen: "[::]:8443"
+  tls:
+    cert: /etc/rustyrepo/tls/cert.pem
+    key: /etc/rustyrepo/tls/key.pem
+```
 
 Keep the admin listener on loopback, or on a trusted network with TLS; see
 [security.md](security.md).
 
-### `[sync]`
+### `sync`
 
 | Key | Default | Meaning |
 |---|---|---|
 | `max_parallel_jobs` | `2` | Jobs that run at the same time (at most one per repository; `gc` and `verify` run alone). |
 | `downloads_per_sync` | `8` | Concurrent downloads per sync, unless the remote sets `downloads`. |
-| `rsync_binary` | `"rsync"` | rsync executable for `rsync://` and `ssh://` remotes. |
-| `user_agent` | `"rustyrepo/<version>"` | HTTP `User-Agent` header. |
+| `rsync_binary` | `rsync` | rsync executable for `rsync://` and `ssh://` remotes. |
+| `user_agent` | `rustyrepo/<version>` | HTTP `User-Agent` header. |
 
-### `[scheduler]`
+### `scheduler`
 
 | Key | Default | Meaning |
 |---|---|---|
-| `missed_runs` | `"run-once"` | When the daemon was down at a scheduled time: `"run-once"` runs once after the start, `"skip"` waits for the next time. |
-| `jitter` | `"0s"` | Delays each repository's scheduled sync by a stable offset between 0 and this value, to spread load on upstreams. Not applied to maintenance and verification. The shipped example sets `"5m"`. |
+| `missed_runs` | `run-once` | When the daemon was down at a scheduled time: `run-once` runs once after the start, `skip` waits for the next time. |
+| `jitter` | `0s` | Delays each repository's scheduled sync by a stable offset between 0 and this value, to spread load on upstreams. Not applied to maintenance and verification. The shipped example sets `5m`. |
 | `maintenance` | `"30 3 * * *"` | Cron expression for garbage collection and job log retention. `""` disables it. |
 | `verify` | `"0 4 * * 0"` | Cron expression for pool verification (re-hashes every blob). `""` disables it. |
 
-### `[auth]`, `[auth.root]`, `[auth.ldap]`, `[auth.oidc]`
+### `auth`, `auth.root`, `auth.ldap`, `auth.oidc`
 
 Meaning and examples are in [auth.md](auth.md). Keys and defaults:
 
 | Key | Default | Meaning |
 |---|---|---|
 | `auth.public_url` | none | Admin listener URL as browsers see it; required for OIDC. |
-| `auth.session_lifetime` | `"12h"` | Absolute lifetime of a web session. |
-| `auth.session_idle` | `"1h"` | Session ends after this long without requests. |
+| `auth.session_idle` | `8h` | A login ends after this long without a request (how long a user stays logged in). |
+| `auth.session_lifetime` | `12h` | Absolute lifetime of a web session, whatever the activity. |
 | `auth.secure_cookies` | `true` | `Secure` flag on session cookies. Set `false` only for plain HTTP on hosts other than localhost. |
-| `auth.max_token_lifetime` | `"90d"` | Longest lifetime of a personal API token. |
+| `auth.max_token_lifetime` | `90d` | Longest lifetime of a personal API token. |
 | `auth.max_failures` | `5` | Failed password logins per user and per address before a lockout. |
-| `auth.lockout` | `"15m"` | Longest lockout; it doubles with each further failure. |
+| `auth.lockout` | `15m` | Longest lockout; it doubles with each further failure. |
 | `auth.trusted_proxies` | `[]` | CIDRs of reverse proxies whose `X-Forwarded-For` is trusted. |
-| `auth.root.allow` | `["127.0.0.0/8", "::1/128"]` | Networks the break-glass account may log in from. |
-| `auth.root.session_lifetime` | `"15m"` | Session lifetime of `root`. |
+| `auth.root.allow` | `[127.0.0.0/8, "::1/128"]` | Networks the break-glass account may log in from. |
+| `auth.root.session_lifetime` | `auth.session_lifetime` | Absolute lifetime of a `root` session, if it should be shorter (e.g. `15m`). |
 | `auth.root.webhook` | none | URL that receives a JSON POST on every `root` login attempt. |
-| `auth.ldap.kind` | required | `"active-directory"` (also Samba AD) or `"openldap"`. |
+| `auth.ldap.kind` | required | `active-directory` (also Samba AD) or `openldap`. |
 | `auth.ldap.urls` | required | `ldaps://` or `ldap://` URLs, several for failover. |
 | `auth.ldap.starttls` | `false` | StartTLS on `ldap://` URLs. |
 | `auth.ldap.allow_plaintext` | `false` | Allow `ldap://` without StartTLS to non-loopback hosts. |
@@ -405,108 +629,202 @@ Meaning and examples are in [auth.md](auth.md). Keys and defaults:
 | `auth.ldap.bind_dn`, `auth.ldap.bind_password_file` | anonymous | Service account for searches (both or neither). |
 | `auth.ldap.user_base` | required | Search base for users. |
 | `auth.ldap.user_filter` | by `kind` | Must contain `{username}`. |
-| `auth.ldap.group_lookup` | AD: `"nested"`, OpenLDAP: `"member-of"` | `"member-of"`, `"search"` or `"nested"` (AD only). |
+| `auth.ldap.group_lookup` | AD: `nested`, OpenLDAP: `member-of` | `member-of`, `search` or `nested` (AD only). |
 | `auth.ldap.group_base` | `user_base` | Base for group searches. |
-| `auth.ldap.group_filter` | `(\|(member={dn})(uniqueMember={dn})(memberUid={username}))` | Filter for `group_lookup = "search"`. |
-| `auth.ldap.roles` | required | `{ admin = [...], operator = [...], viewer = [...] }`: groups per role. |
-| `auth.ldap.timeout` | `"10s"` | LDAP operation timeout. |
-| `auth.ldap.cache` | `"5m"` | How long a personal token's directory check is cached. |
+| `auth.ldap.group_filter` | `(\|(member={dn})(uniqueMember={dn})(memberUid={username}))` | Filter for `group_lookup: search`. |
+| `auth.ldap.roles` | required | A mapping with the lists `admin`, `operator` and `viewer`: groups per role. |
+| `auth.ldap.timeout` | `10s` | LDAP operation timeout. |
+| `auth.ldap.cache` | `5m` | How long a personal token's directory check is cached. |
 | `auth.oidc.issuer` | required | Issuer URL. |
 | `auth.oidc.client_id` | required | Client id. |
 | `auth.oidc.client_secret_file` | none | For confidential clients. |
-| `auth.oidc.scopes` | `["openid", "profile", "email"]` | Requested scopes. |
-| `auth.oidc.username_claim` | `"preferred_username"` | Claim with the user name. |
-| `auth.oidc.roles_claim` | `"groups"` | Claim with groups or roles; dotted paths allowed (`realm_access.roles`). |
+| `auth.oidc.scopes` | `[openid, profile, email]` | Requested scopes. |
+| `auth.oidc.username_claim` | `preferred_username` | Claim with the user name. |
+| `auth.oidc.roles_claim` | `groups` | Claim with groups or roles; dotted paths allowed (`realm_access.roles`). |
 | `auth.oidc.roles` | required | Claim values per role. |
 | `auth.oidc.display_name` | `"Single sign-on"` | Label of the login button. |
 | `auth.oidc.ca_file` | system store | CA certificates of the identity provider. |
+
+Session timeouts: a web session ends when it was idle for
+`auth.session_idle` (default 8 hours, that is 480 minutes), and at the
+latest `auth.session_lifetime` after the login (default 12 hours). To keep
+users logged in for a working week unless they are idle for a day:
+
+```yaml
+# /etc/rustyrepo/conf.d/20-auth.yaml
+auth:
+  session_idle: 24h
+  session_lifetime: 7d
+  root:
+    session_lifetime: 15m
+```
+
+Both take effect with `rustyrepo reload`; see [auth.md](auth.md#web-ui-sessions).
 
 ### Environment variables
 
 | Variable | Meaning |
 |---|---|
-| `RUSTYREPO_CONFIG` | Path of the bootstrap configuration (same as `-c`). |
-| `RUSTYREPO_LOG` | Overrides `[log] level`. |
+| `RUSTYREPO_CONFIG` | Configuration directory or file (same as `-c`). |
+| `RUSTYREPO_LOG` | Overrides `log.level`. |
 | `RUSTYREPO_SERVER` | Daemon URL for remote commands (same as `--server`). |
 | `RUSTYREPO_TOKEN` | API token for remote commands. |
 | `RUSTYREPO_ROOT_PASSWORD_FILE` | Container image only: break-glass password file applied at start. |
 | `MIMALLOC_PURGE_DELAY` | Allocator tuning of the static build, see [Performance](#13-performance). |
 
-## 6. Repository configuration (`rustyrepo apply`)
+## 6. Remotes, repositories and signing keys
 
-Remotes and repositories are described in a TOML file with `[[remote]]` and
-`[[repository]]` tables and applied with:
+Remotes, repositories (with their publications) and signing keys are stored
+in the database. There are two ways to manage them:
 
-```sh
-rustyrepo apply -f repos.toml --dry-run   # show create/update/unchanged
-rustyrepo apply -f repos.toml
-rustyrepo export > current.toml           # current state as TOML, secrets redacted
+- **declare them in the configuration directory**; the daemon creates and
+  updates them at every start and reload. This is the way to go with
+  configuration management;
+- create and change them with the CLI, the [REST API](api.md) or the web UI.
+
+Source of truth for the fields: `crates/rr-core/src/model.rs`.
+
+### Declarations in the configuration
+
+The configuration files may contain the top-level keys `remotes`,
+`repositories` and `signing_keys`. Each is a mapping from the name to the
+definition:
+
+```yaml
+# /etc/rustyrepo/conf.d/60-rocky9-baseos.yaml
+remotes:
+  rocky9-baseos:
+    type: rpm
+    url: https://download.rockylinux.org/pub/rocky/9/BaseOS/x86_64/os/
+    gpg_keys: [/etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-9]
+
+repositories:
+  rocky9-baseos:
+    remotes: [rocky9-baseos]
+    schedule: "0 2 * * *"
+    publications:
+      - path: rocky/9/BaseOS/x86_64/os
+        follow: latest
 ```
 
-Source of truth: `crates/rr-core/src/model.rs`.
+Because mappings merge by key, each remote or repository can have its own
+file, and a later file can change a single field of a definition made in an
+earlier one:
 
-Behaviour of `apply`:
+```yaml
+# /etc/rustyrepo/conf.d/90-override.yaml
+repositories:
+  rocky9-baseos:
+    schedule: "30 5 * * *"
+```
 
-- Remotes and repositories in the file are created or updated; ones not in
-  the file are **not** deleted. Delete them with `rustyrepo repo delete` and
-  `rustyrepo remote delete`.
-- A repository's publications are replaced by the list in the file:
+A list of definitions that each carry a `name` is accepted in place of the
+mapping, and the singular keys `remote`, `repository` and `signing_key` are
+aliases. A name must not be defined twice within one file.
+
+```sh
+rustyrepo config check        # shows the merged declarations
+rustyrepo apply --dry-run     # create/update/unchanged against the database
+rustyrepo reload              # the daemon applies them
+```
+
+How declarations are applied (at daemon start, on reload, and by
+`rustyrepo apply`):
+
+- Declared remotes and repositories are created or updated. Nothing is
+  deleted because it is absent from the files: delete with
+  `rustyrepo repo delete` and `rustyrepo remote delete` (or the API or web
+  UI), and remove the declaration, otherwise the object comes back.
+- The declarations are applied again at every start and reload. A change
+  made to a declared remote or repository through the web UI, the API or
+  `apply -f` is therefore overwritten at the next reload or start: change
+  declared objects in the files. Objects that are not declared are left
+  alone.
+- A repository's publications are replaced by the declared list:
   publications that are no longer listed are unpublished.
-- Signing keys named in `signing_key` must exist before `apply`
-  (`rustyrepo key generate`).
+- Signing keys named in `signing_key` must exist (`rustyrepo key generate`,
+  `rustyrepo key import`) or be declared under `signing_keys`.
 - Publication paths must not overlap (one may not contain another), also
   across repositories.
 - Inline secrets (`password`, `token`) are encrypted with the master key
   before they are stored. `export` prints them as `<redacted>`; applying a
-  file with `<redacted>` keeps the stored value.
-- Names of remotes and repositories: letters, digits, `-`, `_`, `.`; at most
-  100 characters; not starting with `.`.
+  definition with `<redacted>` keeps the stored value. Prefer
+  `password_file`/`token_file`, so that the configuration files hold no
+  secrets.
+- Names of remotes, repositories and signing keys: letters, digits, `-`,
+  `_`, `.`; at most 100 characters; not starting with `.`.
 - Changes take effect for the next job; the daemon picks up schedule and
   access changes within a minute.
+- If a declaration cannot be applied when the daemon starts (for example a
+  key file is missing), the error is logged and the daemon starts anyway
+  with what is in the database. On `rustyrepo reload` the error is reported
+  and the exit code is non-zero.
 
-### `[[remote]]`
+### `rustyrepo apply` and `rustyrepo export`
+
+```sh
+rustyrepo apply --dry-run             # the declarations of the configuration
+rustyrepo apply
+rustyrepo apply -f extra.yaml         # a YAML file, or a directory of YAML files
+rustyrepo export > /etc/rustyrepo/conf.d/60-repos.yaml
+```
+
+- `apply` without `-f` applies the declarations of the configuration, as the
+  daemon does on reload. With `-f PATH` it applies a YAML file with the same
+  `remotes`, `repositories` and `signing_keys` keys, or a directory of such
+  files (merged like the configuration directory). `--dry-run` prints
+  `create`, `update` or `unchanged` per object without changing anything.
+- With `--server`, `apply` needs `-f` and sends the file to the daemon;
+  `signing_keys` are not accepted through the API, because the key files are
+  paths on the server.
+- `export` prints the remotes and repositories in the database as YAML,
+  `remotes:` and `repositories:` by name with secrets redacted, in the form
+  the configuration directory expects. Use it to move objects created in the
+  web UI into files, or to keep the state in version control.
+
+### `remotes.<name>`
 
 | Key | Default | Meaning |
 |---|---|---|
-| `name` | required | Name, referenced by repositories. |
-| `type` | required | `"rpm"` or `"deb"`. |
+| (name) | required | The key of the mapping: the name, referenced by repositories. |
+| `type` | required | `rpm` or `deb`. |
 | `url` | required | Base URL: `https://`, `http://`, `file://`, `rsync://` or `ssh://user@host/path`. For RPM the directory that contains `repodata/`; for APT the archive root that contains `dists/`. |
 | `mirrors` | `[]` | Further base URLs with the same content, tried on failure. |
 | `mirrorlist` | none | URL of a mirrorlist (one base URL per line). |
 | `metalink` | none | URL of a metalink document. |
-| `auth` | none | `{ type = "basic", username = "...", password = "..." }` or `password_file = "..."` (exactly one); `{ type = "bearer", token = "..." }` or `token_file = "..."`. Basic auth also works for rsync daemons. |
-| `tls` | none | `{ client_cert = "...", client_key = "...", ca_cert = "..." }`: client certificate and key (PEM) and additional trusted CAs. |
+| `auth` | none | Basic: `type: basic`, `username`, and `password` or `password_file` (exactly one). Bearer: `type: bearer`, and `token` or `token_file`. Basic auth also works for rsync daemons. |
+| `tls` | none | A mapping with `client_cert`, `client_key` (PEM) and `ca_cert` (additional trusted CAs). |
 | `proxy` | none | HTTP(S) proxy URL. |
 | `gpg_keys` | `[]` | Trusted keys for the metadata signature (`repomd.xml.asc`, `InRelease`/`Release.gpg`). If set, a valid signature is required. |
-| `downloads` | `[sync] downloads_per_sync` | Parallel downloads for this remote. |
+| `downloads` | `sync.downloads_per_sync` | Parallel downloads for this remote. |
 | `bandwidth_limit` | none | Bytes per second: `500K`, `20M`, `1G` or a number. |
-| `timeout` | `"5m"` | Per-request read timeout. |
+| `timeout` | `5m` | Per-request read timeout. |
 | `retries` | `4` | Retries for transient errors (exponential backoff, up to 60 s). |
 | `ssh_key` | none | SSH private key for `ssh://` remotes (readable only by `rustyrepo`). |
 | `ssh_known_hosts` | pin on first use | `known_hosts` file for `ssh://` remotes. Without it, new host keys are accepted and pinned in the staging directory. |
 | `treeinfo` | `false` | RPM: also mirror installer images listed in `.treeinfo`. |
-| `on_inaccessible` | `"fail"` | Packages upstream refuses (401/403/404/410): `"fail"` fails the sync, `"skip"` leaves them out (strategies `prune` and `rebuild`). See [vendor-repositories.md](vendor-repositories.md). |
-| `recheck_inaccessible` | `"7d"` | How long skipped packages are not requested again. |
+| `on_inaccessible` | `fail` | Packages upstream refuses (401/403/404/410): `fail` fails the sync, `skip` leaves them out (strategies `prune` and `rebuild`). See [vendor-repositories.md](vendor-repositories.md). |
+| `recheck_inaccessible` | `7d` | How long skipped packages are not requested again. |
 | `max_inaccessible` | none | Safeguard: maximum skipped packages, a count (`25`) or a percentage (`"60%"`). |
-| `suites` | required for APT | APT suites, e.g. `["trixie", "trixie-updates"]`. |
+| `suites` | required for APT | APT suites, e.g. `[trixie, trixie-updates]`. |
 | `components` | all in `Release` | APT components. |
 | `architectures` | all in `Release` | APT architectures (`all` is always included). |
 | `sources` | `false` | APT: also mirror source packages. |
 
-### `[[repository]]`
+### `repositories.<name>`
 
 | Key | Default | Meaning |
 |---|---|---|
-| `name` | required | Repository name. |
-| `type` | from the remotes | `"rpm"` or `"deb"`; required without remotes. All remotes must have the same type. |
+| (name) | required | The key of the mapping: the repository name. |
+| `type` | from the remotes | `rpm` or `deb`; required without remotes. All remotes must have the same type. |
 | `remotes` | `[]` | Remote names. `mirror` and `prune` take exactly one; RPM `rebuild` takes several in priority order. |
-| `sources` | `[]` | `["upload"]` accepts uploaded packages (strategy `rebuild`). |
-| `strategy` | `"mirror"` | `mirror`, `prune` or `rebuild` (below). |
+| `sources` | `[]` | `[upload]` accepts uploaded packages (strategy `rebuild`). |
+| `strategy` | `mirror` | `mirror`, `prune` or `rebuild` (below). |
 | `resign` | `false` | `mirror` only: replace the upstream metadata signature with ours. Needs `signing_key`. |
 | `signing_key` | none | Signing key name. Required for `prune`, `resign`; used by `rebuild`. |
 | `filters` | none | Package selection (below). `prune` and `rebuild` only. |
 | `schedule` | none | Cron expression; the daemon syncs the repository at these times. |
-| `retention` | `{ snapshots = 10 }` | Snapshots to keep. Older ones are deleted after a sync; published snapshots are always kept. |
+| `retention` | `snapshots: 10` | Snapshots to keep. Older ones are deleted after a sync; published snapshots are always kept. |
 | `publications` | `[]` | Publications (below). |
 | `upload_gpg_keys` | `[]` | RPM uploads must be signed by one of these keys. Not supported for APT. |
 | `apt` | see below | APT `rebuild`: properties of the generated repository. |
@@ -515,7 +833,7 @@ Strategies:
 
 | Strategy | What it does | Constraints |
 |---|---|---|
-| `mirror` | Byte-identical copy of the upstream repository with its metadata and signature. With `resign = true` the metadata signature is replaced by ours. | One remote, no uploads, no filters. Any inaccessible package fails the sync. |
+| `mirror` | Byte-identical copy of the upstream repository with its metadata and signature. With `resign: true` the metadata signature is replaced by ours. | One remote, no uploads, no filters. Any inaccessible package fails the sync. |
 | `prune` | Keeps the packages that pass the filters and that upstream lets us download; rewrites the metadata for exactly that set and signs it with our key. RPM: primary, filelists, other, updateinfo and modules are pruned; sqlite databases, zchunk files and delta RPM metadata are dropped. APT: `Contents`, `dep11` and `cnf` indices are dropped. | One remote, no uploads, `signing_key` required. |
 | `rebuild` | Generates the metadata from the package headers. RPM: from several remotes (a package is taken from the first remote that has it; updateinfo, comps and modules are merged) and/or uploads. APT: from uploads only. | APT `rebuild` cannot have remotes; use `prune` to filter an APT upstream. |
 
@@ -535,86 +853,93 @@ Strategies:
 | Key | Meaning |
 |---|---|
 | `path` | URL path below the content root, e.g. `rocky/9/BaseOS/x86_64/os`. Normalised (no leading or trailing `/`, no `..`, no component starting with `.`). |
-| `follow` | `"latest"`: follows the newest snapshot after every sync. Omitted: pinned; it stays empty until a snapshot is promoted with `rustyrepo publish`. |
-| `access` | `{ allow = ["10.0.0.0/8", "2001:db8::/32"], users = ["build"] }`: client networks and/or content users (HTTP basic auth, `rustyrepo content-user set`). If both are given, a client must pass both. |
+| `follow` | `latest`: follows the newest snapshot after every sync. Omitted: pinned; it stays empty until a snapshot is promoted with `rustyrepo publish`. |
+| `access` | A mapping with `allow` (client networks, e.g. `[10.0.0.0/8, 2001:db8::/32]`) and/or `users` (content users, HTTP basic auth, `rustyrepo content-user set`). If both are given, a client must pass both. |
 
 `apt` (APT `rebuild`):
 
 | Key | Default | Meaning |
 |---|---|---|
-| `suite` | `"stable"` | Suite and codename of the generated repository. |
-| `component` | `"main"` | Component uploads go into. |
-| `architectures` | `["amd64"]` | Architectures to publish; `all` packages appear in each. |
+| `suite` | `stable` | Suite and codename of the generated repository. |
+| `component` | `main` | Component uploads go into. |
+| `architectures` | `[amd64]` | Architectures to publish; `all` packages appear in each. |
 | `origin`, `label` | none | `Origin` and `Label` fields of the `Release` file. |
 
 ### Example
 
-```toml
-# Rocky Linux BaseOS, byte-identical, synced nightly.
-[[remote]]
-name = "rocky9-baseos"
-type = "rpm"
-url = "https://download.rockylinux.org/pub/rocky/9/BaseOS/x86_64/os/"
-gpg_keys = ["/etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-9"]
-bandwidth_limit = "50M"
+```yaml
+# /etc/rustyrepo/conf.d/60-repos.yaml
+remotes:
+  # Rocky Linux BaseOS, byte-identical, synced nightly.
+  rocky9-baseos:
+    type: rpm
+    url: https://download.rockylinux.org/pub/rocky/9/BaseOS/x86_64/os/
+    gpg_keys: [/etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-9]
+    bandwidth_limit: 50M
 
-[[repository]]
-name = "rocky9-baseos"
-remotes = ["rocky9-baseos"]
-schedule = "0 2 * * *"
-retention = { snapshots = 14 }
-publications = [
-  { path = "rocky/9/BaseOS/x86_64/os", follow = "latest" },
-  { path = "rocky/9/BaseOS/x86_64/prod" },          # pinned, promoted after tests
-]
+  # EPEL, only x86_64 and the newest two versions, re-signed.
+  epel9:
+    type: rpm
+    url: https://dl.fedoraproject.org/pub/epel/9/Everything/x86_64/
 
-# EPEL, only x86_64 and the newest two versions, re-signed.
-[[remote]]
-name = "epel9"
-type = "rpm"
-url = "https://dl.fedoraproject.org/pub/epel/9/Everything/x86_64/"
+  # Debian trixie main, amd64, over rsync.
+  debian:
+    type: deb
+    url: rsync://ftp.de.debian.org/debian/
+    suites: [trixie, trixie-updates]
+    components: [main]
+    architectures: [amd64]
+    gpg_keys: [/usr/share/keyrings/debian-archive-keyring.gpg]
 
-[[repository]]
-name = "epel9"
-remotes = ["epel9"]
-strategy = "prune"
-signing_key = "repo"
-filters = { architectures = ["x86_64"], keep_newest = 2, exclude = ["*-debuginfo"] }
-schedule = "30 2 * * *"
-publications = [{ path = "epel/9/x86_64", follow = "latest" }]
+repositories:
+  rocky9-baseos:
+    remotes: [rocky9-baseos]
+    schedule: "0 2 * * *"
+    retention:
+      snapshots: 14
+    publications:
+      - path: rocky/9/BaseOS/x86_64/os
+        follow: latest
+      - path: rocky/9/BaseOS/x86_64/prod      # pinned, promoted after tests
 
-# Debian trixie main, amd64, over rsync.
-[[remote]]
-name = "debian"
-type = "deb"
-url = "rsync://ftp.de.debian.org/debian/"
-suites = ["trixie", "trixie-updates"]
-components = ["main"]
-architectures = ["amd64"]
-gpg_keys = ["/usr/share/keyrings/debian-archive-keyring.gpg"]
+  epel9:
+    remotes: [epel9]
+    strategy: prune
+    signing_key: repo
+    filters:
+      architectures: [x86_64]
+      keep_newest: 2
+      exclude: ["*-debuginfo"]
+    schedule: "30 2 * * *"
+    publications:
+      - path: epel/9/x86_64
+        follow: latest
 
-[[repository]]
-name = "debian"
-remotes = ["debian"]
-schedule = "0 4 * * *"
-publications = [{ path = "debian", follow = "latest" }]
+  debian:
+    remotes: [debian]
+    schedule: "0 4 * * *"
+    publications:
+      - path: debian
+        follow: latest
 
-# Internal RPM packages, uploaded by CI, signed with our key.
-[[repository]]
-name = "internal-el9"
-type = "rpm"
-strategy = "rebuild"
-sources = ["upload"]
-signing_key = "repo"
-publications = [{ path = "internal/el9", follow = "latest",
-                  access = { allow = ["10.0.0.0/8"] } }]
+  # Internal RPM packages, uploaded by CI, signed with our key.
+  internal-el9:
+    type: rpm
+    strategy: rebuild
+    sources: [upload]
+    signing_key: repo
+    publications:
+      - path: internal/el9
+        follow: latest
+        access:
+          allow: [10.0.0.0/8]
 ```
 
 ### Signing keys
 
 ```sh
 rustyrepo key generate repo --uid "Example Repo Signing <repo@example.com>"   # --algo rsa4096 (default) or ed25519
-rustyrepo key import legacy ./secret-key.asc        # ASCII-armored, without passphrase; `-` reads stdin
+rustyrepo key import legacy /etc/rustyrepo/keys/legacy.asc --passphrase-file /etc/rustyrepo/keys/legacy.pass
 rustyrepo key add-external hsm --public-key ./pub.asc \
     --command "gpg --batch --local-user ABCD1234 --armor"
 rustyrepo key list
@@ -633,6 +958,66 @@ rustyrepo key delete legacy                         # only if no repository uses
 - Every publication signed by Rustyrepo contains the public key:
   `repodata/repomd.xml.key` (RPM) or `archive-key.asc` (APT, in the
   publication root).
+
+#### Importing an existing key
+
+A key that clients already trust, for example the key of the repository
+server Rustyrepo replaces, can be imported instead of generating a new one.
+The fingerprint does not change, so clients need no new key.
+
+```sh
+install -d -o root -g rustyrepo -m 0750 /etc/rustyrepo/keys
+gpg --armor --export-secret-keys ABCD1234 > legacy.asc
+install -o root -g rustyrepo -m 0640 legacy.asc /etc/rustyrepo/keys/legacy.asc
+rustyrepo key import legacy /etc/rustyrepo/keys/legacy.asc
+shred -u legacy.asc /etc/rustyrepo/keys/legacy.asc     # the key is in the database now
+```
+
+- The file may be ASCII-armored or binary; `-` reads the key from standard
+  input (`gpg --export-secret-keys ABCD1234 | rustyrepo key import legacy -`).
+- For a key protected by a passphrase, give `--passphrase-file FILE`; without
+  it the command asks for the passphrase on a terminal (not when the key
+  comes from standard input). The passphrase unlocks the key once and is not
+  stored: the key is kept in the database without passphrase, sealed with
+  the master key like a generated key.
+- Keys whose primary key only certifies and that sign with a subkey (the
+  usual layout of keys made with `gpg`) work: signatures are made with the
+  signing subkey.
+- The import makes and verifies a test signature, so a key that cannot be
+  used is refused at once.
+- Other ways: the web UI (Signing keys, "Import an existing key": choose
+  the file or paste the armored key, with an optional passphrase) and the
+  API (`POST /api/v1/keys/import`, see [api.md](api.md)).
+
+#### Declaring signing keys
+
+Keys can be declared in the configuration, so that a new server gets its key
+from configuration management:
+
+```yaml
+# /etc/rustyrepo/conf.d/40-signing-keys.yaml
+signing_keys:
+  repo:
+    secret_key_file: /etc/rustyrepo/keys/repo.asc
+    passphrase_file: /etc/rustyrepo/keys/repo.pass    # only for a protected key
+  hsm:
+    public_key_file: /etc/rustyrepo/keys/hsm-pub.asc
+    command: gpg --batch --local-user ABCD1234 --armor
+```
+
+- A key has either `secret_key_file` (with an optional `passphrase_file`),
+  or `public_key_file` and `command` for an external signer.
+- A declared key is imported if no key of that name exists. If one exists
+  with the same fingerprint, nothing happens. If one exists with another
+  fingerprint, applying fails: keys are never replaced silently, because
+  clients trust the old one. To replace a key on purpose, delete it first
+  (`rustyrepo key delete`).
+- The key file is read at every start and reload to compare the
+  fingerprint, so it must stay in place and readable by the `rustyrepo`
+  user (below `/etc/rustyrepo`, mode 0640 `root:rustyrepo`; the unit hides
+  `/home` and `/root`). If the secret key should not remain on disk, import
+  it once with `rustyrepo key import` and do not declare it.
+- Removing a declaration does not delete the key.
 
 Client configuration for re-signed repositories, and how to handle the
 vendor's package signatures, is described in
@@ -692,18 +1077,18 @@ rustyrepo unpublish rocky/9/BaseOS/x86_64/prod
 - The switch is atomic. Checksum-named RPM metadata and APT `by-hash/` files
   of the previous snapshot stay reachable, so clients in the middle of an
   update do not fail.
-- Roll back pinned publications. A publication with `follow = "latest"`
+- Roll back pinned publications. A publication with `follow: latest`
   returns to the newest snapshot at the next sync, even if upstream did not
-  change. To hold a following publication, remove `follow` in the
-  configuration and apply it, or delete the bad snapshot after moving away
+  change. To hold a following publication, remove `follow` in its
+  definition and apply it, or delete the bad snapshot after moving away
   from it.
-- `unpublish` removes the publication; it comes back at the next `apply` if
-  it is still in the file.
+- `unpublish` removes the publication; it comes back at the next `apply` or
+  reload if it is still declared.
 - Old trees are removed by garbage collection after one hour.
 
 ### Upload and remove packages
 
-For repositories with `strategy = "rebuild"` and `sources = ["upload"]`:
+For repositories with `strategy: rebuild` and `sources: [upload]`:
 
 ```sh
 rustyrepo upload internal-el9 ./build/*.rpm
@@ -818,9 +1203,9 @@ The daemon's scheduler checks schedules at least once a minute:
 - **Repository syncs**: every repository with `schedule`. If a sync of the
   repository is already queued, no second one is queued. `jitter` spreads
   start times.
-- **Maintenance** (`[scheduler] maintenance`, default 03:30 daily): garbage
+- **Maintenance** (`scheduler.maintenance`, default 03:30 daily): garbage
   collection with a grace period of one hour, job log retention.
-- **Pool verification** (`[scheduler] verify`, default Sunday 04:00): as
+- **Pool verification** (`scheduler.verify`, default Sunday 04:00): as
   `rustyrepo verify`; a failed verification is a failed job and shows up on
   the dashboard.
 
@@ -886,16 +1271,70 @@ failed verifications are listed on the web UI dashboard.
 
 ## 10. Logging
 
-- The application log goes to stderr: the journal under systemd
-  (`journalctl -u rustyrepo`), the container log in the image.
-- `[log] format = "json"` produces one JSON object per line for log
-  shippers.
-- `[log] level` or `RUSTYREPO_LOG` set the filter, for example
-  `RUSTYREPO_LOG=debug rustyrepo sync epel9` for one command, or a drop-in
-  with `Environment=RUSTYREPO_LOG=debug` for the daemon.
+The daemon (`rustyrepo serve`) writes its log to standard output: the
+journal under systemd (`journalctl -u rustyrepo`), the container log in the
+image (`docker logs`). Settings (all take effect with `rustyrepo reload`):
+
+```yaml
+# /etc/rustyrepo/conf.d/10-log.yaml
+log:
+  format: json
+  level: info
+  file: /var/log/rustyrepo/rustyrepo.log
+```
+
+### Format
+
+`log.format: json` (the default) writes one JSON object per line:
+
+```json
+{"timestamp":"2026-12-21T10:19:54.500376Z","level":"INFO","message":"rustyrepo daemon started","version":"0.1.0","target":"rustyrepo::serve"}
+{"timestamp":"2026-12-21T10:19:57.444550Z","level":"INFO","message":"published","publication":"extra/el9","snapshot":1,"files":4,"target":"rr_sync::publish","span":{"job_id":1,"repo":"extra","name":"sync"},"spans":[{"job_id":1,"kind":"sync","repo":"extra","name":"job"},{"job_id":1,"repo":"extra","name":"sync"}]}
+```
+
+| Key | Meaning |
+|---|---|
+| `timestamp` | UTC, RFC 3339 with microseconds. |
+| `level` | `ERROR`, `WARN`, `INFO`, `DEBUG` or `TRACE`. |
+| `message` | The message. A message of several lines stays inside this one record (newlines are escaped as `\n`), so one line is always one event. |
+| `target` | The part of the program that wrote the event. |
+| other top-level keys | The fields of the event, e.g. `publication`, `snapshot`, `files`. |
+| `span`, `spans` | The context the event happened in: `span` is the innermost one, `spans` lists all from the outside in. Events of a job carry `job_id` and `repo` here. |
+
+`log.format: text` writes lines for people instead:
+
+```text
+2026-12-21T10:23:41.126422Z  INFO rustyrepo daemon started version="0.1.0"
+```
+
+Other commands than `serve` always write text messages to standard error,
+whatever the format setting.
+
+### Level
+
+`log.level` is a filter directive such as `info`, `debug` or
+`rustyrepo=debug,info`. The environment variable `RUSTYREPO_LOG` overrides
+it, for example `RUSTYREPO_LOG=debug rustyrepo sync epel9` for one command.
+For the daemon, change `log.level` and reload.
+
+### Log file and rotation
+
+With `log.file` the daemon appends to that file instead of standard output.
+The unit creates `/var/log/rustyrepo` (0750, `rustyrepo`) and allows writing
+there; another directory needs `ReadWritePaths=` in a drop-in. The daemon
+does not start if it cannot open the file.
+
+The daemon reopens the file on every reload. The packages install
+`/etc/logrotate.d/rustyrepo`, which rotates `/var/log/rustyrepo/*.log`
+weekly, keeps eight compressed rotations and runs
+`systemctl reload rustyrepo` afterwards. It has no effect as long as
+`log.file` is not set.
+
+### Job logs and audit log
+
 - Each job also writes its own log to `<data_dir>/logs/jobs/<id>.log`
-  (`rustyrepo job log`, live in the web UI). Garbage collection deletes job
-  logs older than `job_log_retention_days`.
+  (`rustyrepo job log`, live in the web UI), as plain text lines. Garbage
+  collection deletes job logs older than `log.job_log_retention_days`.
 - Login attempts of `root` are logged at WARN level; actions are recorded in
   the audit log in the database ([auth.md](auth.md)).
 
@@ -907,9 +1346,9 @@ What to back up:
 |---|---|
 | Master key (`master_key`) | Without it, upstream passwords, tokens and signing keys in the database cannot be decrypted. Store it separately from the database backup. |
 | Database (`database`) | Configuration, snapshots, publications, signing keys (encrypted), users, tokens, audit log. |
-| `/etc/rustyrepo/` | Bootstrap configuration and files it or the repositories reference (password files, client certificates, SSH keys, LDAP/OIDC secrets). Also `gpg_keys` and `upload_gpg_keys` files kept elsewhere. |
+| `/etc/rustyrepo/` | The configuration directory `conf.d` (settings and declarations) and the files it references (password files, client certificates, SSH keys, LDAP/OIDC secrets, signing key files). Also `gpg_keys` and `upload_gpg_keys` files kept elsewhere. |
 | `<data_dir>/pool/` | Package and metadata files. Mirrored content can be downloaded again (slow, and upstream content may be gone); **uploaded packages exist only here**. |
-| `repos.toml` | Keep it in version control; `rustyrepo export` gives the current state (secrets redacted). |
+| Remotes and repositories that are not declared in `conf.d` | They exist only in the database. `rustyrepo export` prints them as YAML (secrets redacted) for version control. |
 
 External signing keys (HSM, gpg-agent) are outside Rustyrepo; back them up
 as the key owner requires.
@@ -960,7 +1399,10 @@ Restore:
    - `.deb`/`.rpm`: `apt install ./rustyrepo_<new>.deb` or
      `dnf install ./rustyrepo-<new>.rpm`. A running daemon is restarted;
      running syncs get 60 seconds, then they are cancelled and marked failed.
-     Your `/etc/rustyrepo/rustyrepo.toml` is kept.
+     Your files in `/etc/rustyrepo/conf.d` are kept. If you did edit the
+     packaged `00-rustyrepo.yaml`, the package manager keeps your version
+     and stores the new one next to it (`.dpkg-dist` or `.rpmnew`), which
+     the daemon ignores.
    - Static binary: replace `/usr/bin/rustyrepo`, then
      `systemctl restart rustyrepo`.
    - Container: pull the new tag and recreate the container with the same
@@ -1016,21 +1458,28 @@ To avoid cancelling long syncs, upgrade when no sync is running
 | Symptom | Cause and fix |
 |---|---|
 | `... rustyrepo.db does not exist; run rustyrepo init first` | Wrong `-c`/`RUSTYREPO_CONFIG`, or not initialised. Run `rustyrepo init` with the configuration the daemon uses. |
-| `invalid configuration in ...` | Syntax error, unknown key or invalid value. `rustyrepo config check` shows the location. A `[content]`/`[admin]` section without `listen` is an error. |
+| `invalid configuration in ...` | Syntax error, unknown key or invalid value; the message names the file (or the directory) and the key. `rustyrepo config check` shows the merged result. A `content` or `admin` mapping without `listen` in any file is an error. |
+| A setting has no effect | A later file in `conf.d` overrides it (`rustyrepo config check` prints the merged result and the files read); the file name does not end in `.yaml`/`.yml`; the daemon was not reloaded; or the setting needs a restart (`rustyrepo reload` prints a warning). |
+| `rustyrepo reload`: `the daemon is not running (no live process in .../daemon.pid)` | The daemon is stopped, or `-c` points to a configuration with another `data_dir` than the daemon's. |
+| `rustyrepo reload`: `signalling the daemon (pid N)` fails | Run it as root or as the daemon's user. |
+| `rustyrepo reload`: `the daemon could not reload: ...` | The daemon kept its old settings or could not apply a declaration; the message and the daemon's log give the reason. |
+| A change made in the web UI is gone after a reload | The remote or repository is declared in `conf.d`; declarations are applied again at every reload. Change the file. |
+| `signing key X exists with fingerprint ..., the file has ...` | A declared key file differs from the stored key. Keys are not replaced silently: restore the right file, or `rustyrepo key delete X` first if the key is to be replaced. |
+| `the key is protected by a passphrase; give it` / `the passphrase does not unlock the key` | `rustyrepo key import --passphrase-file`, or `passphrase_file` in the declaration. |
 | Daemon does not start: `content listener ...` / `admin listener ...` | Port in use or not permitted. Change `listen`; ports below 1024 need `CAP_NET_BIND_SERVICE` (section 3). |
 | `cannot switch to the owner (uid ...)` | The CLI ran as root and could not run `setpriv`. Run the command as the data directory's owner: `sudo -u rustyrepo rustyrepo ...`. |
 | `Permission denied` on files in `/home` or `/root` | The systemd sandbox hides them. Move the files below `/etc/rustyrepo` (group `rustyrepo`, 0640). |
 | Writes to a custom `data_dir` fail under systemd | Add `ReadWritePaths=` in a drop-in (section 3). |
 | `another sync or publish is running; try again later` | `gc` needs exclusive access. Retry later or let the maintenance window do it. |
 | `a sync is already running` | The repository is locked by another sync (CLI or daemon). Wait, or check `rustyrepo status`. |
-| Sync fails: `N packages are not accessible ...` | Upstream refuses packages (missing entitlement, 404). Use `strategy = "prune"` with `on_inaccessible = "skip"`; see [vendor-repositories.md](vendor-repositories.md). |
+| Sync fails: `N packages are not accessible ...` | Upstream refuses packages (missing entitlement, 404). Use `strategy: prune` with `on_inaccessible: skip`; see [vendor-repositories.md](vendor-repositories.md). |
 | Sync fails: too many inaccessible packages | `max_inaccessible` was exceeded, usually expired credentials. Check with `rustyrepo remote test`; after fixing, `rustyrepo remote recheck`. |
 | Signature verification of the metadata fails | `gpg_keys` does not contain the upstream signing key, or the key rotated. Update the key file. |
-| `signing key X does not exist` on `apply` | Create it first: `rustyrepo key generate X --uid ...`. |
+| `signing key X does not exist` on `apply` or reload | Create it first (`rustyrepo key generate X --uid ...`), import it (`rustyrepo key import`), or declare it under `signing_keys`. |
 | `publication A of B overlaps with ...` | Publication paths must not contain each other. Choose distinct paths. |
 | Clients: `repomd.xml GPG signature verification error` | For `prune`, `rebuild` and `resign`, the metadata is signed with your key: clients need `repodata/repomd.xml.key` (APT: `archive-key.asc`) as `gpgkey`/`Signed-By`. |
 | Clients get 404 on a pinned publication | Pinned publications are empty until promoted: `rustyrepo publish <path> <snapshot-or-path>`. |
-| Clients get 401/403 | Publication `access` rules: client address not in `allow`, or missing basic auth user. Behind a proxy, set `[auth] trusted_proxies`. |
+| Clients get 401/403 | Publication `access` rules: client address not in `allow`, or missing basic auth user. Behind a proxy, set `auth.trusted_proxies`. |
 | Disk full | `rustyrepo usage`, lower `retention`, delete snapshots, `rustyrepo gc`. For rsync remotes, `staging/<remote>` holds hardlinks of the current upstream files: they share space with the pool, but a blob that is still in staging frees no space when `gc` removes it from the pool. |
 | Jobs stay `queued` | `max_parallel_jobs` reached, or a `gc`/`verify` job is running (they run alone). `rustyrepo status`. |
 | A job is `failed` with "interrupted (process stopped)" | The daemon was restarted during the job. Run the sync again. |

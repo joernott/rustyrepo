@@ -651,7 +651,7 @@ pub async fn run(cli: Cli) -> Result<ExitCode> {
             match loaded.files.as_slice() {
                 [] => eprintln!("no configuration found; these are the defaults"),
                 files => {
-                    eprintln!("configuration OK ({} files):", files.len());
+                    eprintln!("configuration OK, read from:");
                     for f in files {
                         eprintln!("  {}", f.display());
                     }

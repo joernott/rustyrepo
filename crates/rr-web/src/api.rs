@@ -288,11 +288,8 @@ async fn apply(
     body: String,
 ) -> ApiResult {
     let ctype = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default();
-    let file: ApplyFile = if ctype.starts_with("application/json") {
-        let f: ApplyFile = serde_json::from_str(&body).map_err(|e| ApiError::bad(e.to_string()))?;
-        f.validate().map_err(ApiError::bad)?;
-        f
-    } else if ctype.contains("yaml") {
+    // JSON is YAML: both take mappings by name or lists of named items.
+    let file: ApplyFile = if ctype.starts_with("application/json") || ctype.contains("yaml") {
         rr_core::config_load::load_texts(&[("request.yaml", &body)]).map_err(|e| ApiError::bad(e.to_string()))?.declared
     } else {
         ApplyFile::parse(&body).map_err(ApiError::bad)?
