@@ -91,7 +91,7 @@ test('admin operations', async ({ page, request }) => {
     await row.getByRole('button', { name: 'Promote' }).click();
     await expect(page.getByText(`el9/prod now serves snapshot #${first}.`)).toBeVisible();
     await expect(page.getByRole('row').filter({ hasText: 'el9/prod' }).getByRole('link', { name: `#${first}` })).toBeVisible();
-    const content = await request.get('http://127.0.0.1:18481/el9/prod/repodata/repomd.xml');
+    const content = await request.get(`${env('RR_UI_CONTENT')}/el9/prod/repodata/repomd.xml`);
     expect(content.status()).toBe(200);
   });
 

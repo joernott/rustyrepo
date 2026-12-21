@@ -213,7 +213,7 @@ Both can use TLS (rustls) or run behind a reverse proxy.
 - Always exists and always has the `admin` role. It works when LDAP and OIDC are unreachable or misconfigured, which is its purpose.
 - Its password (argon2id) is set during `rustyrepo init`. It can only be reset on the host with `rustyrepo root reset-password`, which needs filesystem access to the DB. It cannot be changed via the API by anyone else.
 - It is allowed only from configurable source networks (`auth.root.allow`, default: loopback). It cannot own API tokens. It has a short session lifetime.
-- Every root login (successful or failed) is written to the audit log at `WARN` level and shown as a banner in the UI. A webhook can be sent if configured.
+- Every root login (successful or failed) is written to the audit log at `WARN` level and shown as a bar at the bottom of the UI. A webhook can be sent if configured.
 - Login is rate-limited, with lockout backoff. This applies to all password logins.
 
 **Sessions**: server-side sessions with secure, HttpOnly, SameSite cookies, and CSRF protection on all state-changing UI requests.

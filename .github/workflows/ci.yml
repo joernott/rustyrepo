@@ -115,6 +115,7 @@ jobs:
           cache: npm
           cache-dependency-path: tests/ui/package-lock.json
       - run: node --check crates/rr-web/ui/app.js
+      - run: node --check crates/rr-web/ui/theme.js
       - run: cd tests/ui && npm ci --no-audit --no-fund && npx playwright install --with-deps chromium
       - run: ENGINE=docker tests/ui/run.sh
       - uses: actions/upload-artifact@v4

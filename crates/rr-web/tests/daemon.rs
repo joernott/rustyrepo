@@ -342,6 +342,33 @@ async fn ui_and_operator_views() {
     assert_eq!(js.headers()["content-type"], "text/javascript; charset=utf-8");
     assert!(!js.text().await.unwrap().contains("innerHTML"), "the UI must not use innerHTML");
     assert_eq!(c.get(format!("{}/ui/nope.js", d.admin)).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    // The colour schemes: a script that sets the scheme before the first
+    // paint, and the font and textures (with their licences) from this server.
+    assert!(csp.contains("font-src 'self'") && !csp.contains("unsafe"), "{csp}");
+    let css = c.get(format!("{}/ui/app.css", d.admin)).send().await.unwrap().text().await.unwrap();
+    for (path, ctype) in [
+        ("theme.js", "text/javascript; charset=utf-8"),
+        ("assets/din1451alt.ttf", "font/ttf"),
+        ("assets/din1451alt_g.ttf", "font/ttf"),
+        ("assets/rust-dark.webp", "image/webp"),
+        ("assets/rust-plate.webp", "image/webp"),
+        ("assets/OFL.txt", "text/plain; charset=utf-8"),
+        ("assets/README.md", "text/plain; charset=utf-8"),
+    ] {
+        let r = c.get(format!("{}/ui/{path}", d.admin)).send().await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK, "{path}");
+        assert_eq!(r.headers()["content-type"], ctype, "{path}");
+        assert!(!r.bytes().await.unwrap().is_empty(), "{path}");
+        if path.ends_with(".ttf") || path.ends_with(".webp") {
+            assert!(css.contains(path), "app.css does not use {path}");
+        }
+    }
+    // Everything the style sheet loads is one of these files.
+    for url in css.split("url(\"").skip(1).map(|s| s.split('"').next().unwrap()) {
+        let r = c.get(format!("{}/ui/{url}", d.admin)).send().await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK, "{url}");
+    }
+    assert_eq!(c.get(format!("{}/ui/assets/nope.webp", d.admin)).send().await.unwrap().status(), StatusCode::NOT_FOUND);
     let api = d.api(M::GET, "/api/v1/status").send().await.unwrap();
     assert_eq!(api.headers()["x-frame-options"], "DENY");
     assert_eq!(api.headers()["x-content-type-options"], "nosniff");

@@ -14,6 +14,8 @@ function h(tag, attrs, ...children) {
     if (v === undefined || v === null || v === false) continue;
     if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
     else if (k === 'class') el.className = v;
+    // The Content-Security-Policy forbids style attributes, not the style object.
+    else if (k === 'style') el.style.cssText = v;
     else if (['value', 'checked', 'disabled', 'selected', 'multiple', 'required'].includes(k)) el[k] = v;
     else if (k === 'href') el.setAttribute('href', safeHref(v));
     else el.setAttribute(k, v === true ? '' : String(v));
@@ -157,6 +159,36 @@ const pubPath = (p) => p.split('/').map(enc).join('/');
 async function repositories(fresh = false) {
   if (fresh || !state.reposCache) state.reposCache = await api('GET', '/repositories');
   return state.reposCache;
+}
+
+// ----------------------------------------------------------- colour scheme
+
+// theme.js has already set <html data-theme> from localStorage before the
+// first paint; this is the switch.
+const THEMES = [['fancy', 'Fancy'], ['bright', 'Boring bright'], ['dark', 'Boring dark']];
+
+function themeSelect() {
+  const current = document.documentElement.dataset.theme || 'fancy';
+  return select(THEMES, current, {
+    class: 'theme',
+    'aria-label': 'Colour scheme',
+    title: 'Colour scheme',
+    onchange: (ev) => {
+      const t = THEMES.some(([k]) => k === ev.target.value) ? ev.target.value : 'fancy';
+      document.documentElement.dataset.theme = t;
+      try { localStorage.setItem('rr-theme', t); } catch { /* private mode: lasts until reload */ }
+    },
+  });
+}
+
+/** Credit the licence of the background photo asks for (fancy scheme only, see app.css). */
+function credit() {
+  const a = document.createElement('a');
+  a.href = 'https://www.magnific.com';
+  a.rel = 'noopener noreferrer';
+  a.target = '_blank';
+  a.textContent = 'designed by ArthurHidden - Magnific.com';
+  return h('div', { class: 'credit' }, 'Rust texture ', a);
 }
 
 // ---------------------------------------------------- toasts and dialogs
@@ -313,19 +345,23 @@ function layout(path, content) {
     return h('a', { href, class: active ? 'active' : '' }, label);
   };
   const logout = h('button', { type: 'button', class: 'small', onclick: () => doLogout(logout) }, 'Log out');
-  return h('div', null,
-    me.break_glass ? h('div', { class: 'banner', role: 'alert' }, 'Break-glass login as root: every action is audited. Log out when done.') : null,
+  return h('div', { class: 'page' },
     h('header', { class: 'top' },
-      h('a', { class: 'brand', href: '#/' }, h('img', { src: 'logo.svg', alt: '' }), 'Rustyrepo'),
+      h('a', { class: 'brand', href: '#/' }, h('img', { src: 'logo.svg', alt: '' }), h('span', null, 'Rustyrepo')),
       spacer(),
       h('span', { class: 'who' }, me.kind === 'root' ? null : link('#/account', h('b', null, me.principal)),
         me.kind === 'root' ? h('b', null, 'root') : null, ' · ', me.role),
+      themeSelect(),
       logout),
     h('div', { class: 'shell' },
       h('nav', { class: 'side', 'aria-label': 'Main' },
         items.map(navLink),
         can('admin') ? [h('div', { class: 'group' }, 'Administration'), admin.map(navLink)] : null),
-      content));
+      content),
+    credit(),
+    // Notices that stay while pages change: a bar at the bottom of the window.
+    h('div', { class: 'notices' },
+      me.break_glass ? h('div', { class: 'banner', role: 'alert' }, 'Break-glass login as root: every action is audited. Log out when done.') : null));
 }
 
 async function doLogout(button) {
@@ -344,7 +380,8 @@ async function pageLogin(el, m, q) {
   const p = await api('GET', '/auth/providers');
   const error = h('div');
   if (q.get('error')) add(error, msg('error', q.get('error')));
-  const box = h('div', { class: 'login' }, h('div', { class: 'brand' }, h('img', { src: 'logo.svg', alt: '' }), 'Rustyrepo'));
+  const box = h('div', { class: 'login' });
+  const brand = h('div', { class: 'brand' }, h('img', { src: 'logo.svg', alt: '' }), h('span', null, 'Rustyrepo'));
   const parts = [];
   if (p.oidc) {
     parts.push(h('a', { class: 'button primary wide', href: `/api/v1/auth/oidc/login?return_to=${enc('/ui/')}`, id: 'oidc-login' },
@@ -361,8 +398,10 @@ async function pageLogin(el, m, q) {
     if (i > 0 && !(x.tagName === 'DETAILS')) joined.push(h('div', { class: 'or' }, 'or'));
     joined.push(x);
   });
-  add(box, panel(null, h('h1', { class: 'sr-only' }, 'Log in'), error, joined));
-  add(el, box);
+  add(box, panel(null, brand, h('h1', { class: 'sr-only' }, 'Log in'), error, joined));
+  const theme = themeSelect();
+  theme.id = 'login-theme';
+  add(el, box, h('div', { class: 'login-foot' }, h('label', { for: theme.id }, 'Colour scheme'), theme), credit());
 }
 
 function passwordForm(fixedUser, error, label) {

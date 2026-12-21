@@ -194,9 +194,16 @@ as root. The UI covers the daily work:
   **audit log** with filters. Users of LDAP and OIDC create personal tokens
   under *My account*.
 
+The UI has three colour schemes, chosen in the header or on the login page
+and remembered by the browser: **Fancy** (the default: rusty metal plates),
+**Boring bright** and **Boring dark** (plain, in the same browns). Notices
+that concern the whole session, such as the break-glass login as root, are
+shown in a bar at the bottom of the window.
+
 The UI is a set of static files in the binary that uses the REST API with the
 session cookie, so it can do exactly what the API allows for your role. It
-loads nothing from other servers (strict Content-Security-Policy). The same
+loads nothing from other servers (strict Content-Security-Policy); the font
+and the textures are part of the binary. The same
 operations exist in the CLI, for example `rustyrepo remote test vendor` and
 `rustyrepo snapshot diff 42`.
 
@@ -264,3 +271,8 @@ test install/upgrade/remove on all distributions with
 ## Licence
 
 BSD 3-Clause, see [LICENSE](LICENSE).
+
+The font and the rust textures of the web UI have their own licences (SIL
+Open Font License 1.1; Magnific free licence with attribution: "designed by
+ArthurHidden - Magnific.com"). See [NOTICE](NOTICE) and
+[crates/rr-web/ui/assets/README.md](crates/rr-web/ui/assets/README.md).

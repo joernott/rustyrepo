@@ -1,0 +1,21 @@
+Rustyrepo
+Copyright (c) Rustyrepo contributors. Licensed under the BSD 3-Clause
+licence, see LICENSE.
+
+The web UI contains third-party files that are NOT covered by that licence.
+They are in crates/rr-web/ui/assets/ (see the README.md there) and are
+compiled into the binary:
+
+- Font "Alte DIN 1451 Mittelschrift" (din1451alt.ttf, din1451alt_g.ttf).
+  Copyright (c) 2017, Peter Wiegel, www.peter-wiegel.de, with Reserved Font
+  Name "Alte DIN 1451". SIL Open Font License 1.1; the licence text is
+  crates/rr-web/ui/assets/OFL.txt and is served by the daemon at
+  /ui/assets/OFL.txt. The letter "R" of the logo is an outline of this font.
+
+- Rust textures of the "fancy" colour scheme (rust-dark.webp,
+  rust-plate.webp), derived from the photo "rust painted grunge metal
+  background or texture with scratches and cracks",
+  designed by ArthurHidden - Magnific.com
+  (https://www.magnific.com). Magnific free licence with attribution: use in
+  software and derivative works are allowed; the content may not be
+  sublicensed or offered for download on its own.

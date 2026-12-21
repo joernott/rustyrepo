@@ -51,6 +51,12 @@ filter, re-sign, rebuild and serve RPM and APT repositories.
 - Web UI for all daily operations (dashboard, repositories, remotes, skip
   reports, snapshot diffs, uploads, publications, jobs, keys, access,
   storage, dependencies).
+- Three colour schemes, chosen in the UI and remembered by the browser:
+  "Fancy" (default; rusty metal plates, bolts and welds), "Boring bright"
+  and "Boring dark". All use the font Alte DIN 1451 Mittelschrift, which is
+  part of the binary like the textures (see `NOTICE` for their licences).
+- Notices for the whole session (break-glass login as root) are a bar at
+  the bottom of the window.
 
 ### Authentication
 - Roles `viewer`, `operator` and `admin` on every route; server-side

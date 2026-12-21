@@ -71,6 +71,8 @@ assets = [
     ["../../packaging/rustyrepo.toml", "etc/rustyrepo/rustyrepo.toml", "640"],
     ["../../packaging/systemd/rustyrepo.service", "usr/lib/systemd/system/rustyrepo.service", "644"],
     ["../../README.md", "usr/share/doc/rustyrepo/README.md", "644"],
+    ["../../NOTICE", "usr/share/doc/rustyrepo/NOTICE", "644"],
+    ["../rr-web/ui/assets/OFL.txt", "usr/share/doc/rustyrepo/OFL.txt", "644"],
 ]
 
 [package.metadata.generate-rpm]
@@ -90,6 +92,8 @@ assets = [
     { source = "../../packaging/systemd/rustyrepo.service", dest = "/usr/lib/systemd/system/rustyrepo.service", mode = "644" },
     { source = "../../README.md", dest = "/usr/share/doc/rustyrepo/README.md", mode = "644", doc = true },
     { source = "../../LICENSE", dest = "/usr/share/licenses/rustyrepo/LICENSE", mode = "644", doc = true },
+    { source = "../../NOTICE", dest = "/usr/share/licenses/rustyrepo/NOTICE", mode = "644", doc = true },
+    { source = "../rr-web/ui/assets/OFL.txt", dest = "/usr/share/licenses/rustyrepo/OFL.txt", mode = "644", doc = true },
 ]
 
 [package.metadata.generate-rpm.requires]
