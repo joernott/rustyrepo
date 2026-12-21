@@ -458,6 +458,7 @@ async fn device_start(State(s): State<AppState>, body: Option<Json<DeviceStart>>
         handle.clone(),
         PendingDevice {
             device_code: d.device_code,
+            verifier: d.verifier,
             token_name: body.and_then(|b| b.0.token_name).unwrap_or_else(|| "cli".into()),
             created: Instant::now(),
             expires_in: d.expires_in,
@@ -480,14 +481,14 @@ async fn device_poll(
     Json(b): Json<DevicePollBody>,
 ) -> Result<Response, ApiError> {
     let oidc = oidc(&s)?;
-    let (code, token_name) = {
+    let (code, verifier, token_name) = {
         let devices = s.auth.devices.lock().unwrap();
         let d = devices
             .get(&b.handle)
             .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "unknown or expired device login".into()))?;
-        (d.device_code.clone(), d.token_name.clone())
+        (d.device_code.clone(), d.verifier.clone(), d.token_name.clone())
     };
-    let user = match oidc.device_poll(&code).await.map_err(oidc_error)? {
+    let user = match oidc.device_poll(&code, &verifier).await.map_err(oidc_error)? {
         DevicePoll::Pending => return Ok((StatusCode::ACCEPTED, Json(json!({"status": "pending"}))).into_response()),
         DevicePoll::SlowDown => return Ok((StatusCode::ACCEPTED, Json(json!({"status": "slow_down"}))).into_response()),
         DevicePoll::Done(u) => u,

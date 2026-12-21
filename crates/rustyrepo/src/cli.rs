@@ -438,6 +438,44 @@ pub fn load_config(path: &std::path::Path) -> Result<Config> {
     }
 }
 
+/// Effective user id (from /proc; no unsafe code).
+fn euid() -> Option<u32> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|l| l.starts_with("Uid:"))?;
+    line.split_whitespace().nth(2)?.parse().ok()
+}
+
+/// Run as root, local commands would leave files (database journal, job
+/// logs, pool blobs) that the daemon's user cannot use. If the data
+/// directory belongs to another user, re-execute as that user through
+/// setpriv(1). Set RUSTYREPO_NO_SETPRIV=1 to skip.
+fn run_as_data_owner(config: &Config) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::process::CommandExt;
+    if std::env::var_os("RUSTYREPO_NO_SETPRIV").is_some() || euid() != Some(0) {
+        return Ok(());
+    }
+    let Ok(meta) = std::fs::metadata(&config.data_dir) else { return Ok(()) };
+    if meta.uid() == 0 {
+        return Ok(());
+    }
+    let exe = std::env::current_exe()?;
+    let err = std::process::Command::new("setpriv")
+        .arg(format!("--reuid={}", meta.uid()))
+        .arg(format!("--regid={}", meta.gid()))
+        .arg("--init-groups")
+        .arg("--")
+        .arg(exe)
+        .args(std::env::args_os().skip(1))
+        .env("RUSTYREPO_NO_SETPRIV", "1")
+        .exec();
+    bail!(
+        "cannot switch to the owner (uid {}) of {}: setpriv: {err}; run the command as that user",
+        meta.uid(),
+        config.data_dir.display()
+    )
+}
+
 pub async fn run(cli: Cli) -> Result<ExitCode> {
     // Offline commands do not need a configuration file.
     let config = if matches!(cli.command, Command::Createrepo(_) | Command::Version | Command::Health) {
@@ -464,6 +502,18 @@ pub async fn run(cli: Cli) -> Result<ExitCode> {
                 return crate::client::dispatch(&api, cmd, &out).await;
             }
         }
+    }
+    // Commands that write to the data directory run as its owner.
+    if !matches!(
+        cli.command,
+        Command::Init
+            | Command::Version
+            | Command::Createrepo(_)
+            | Command::Health
+            | Command::Config { .. }
+            | Command::Auth { .. }
+    ) {
+        run_as_data_owner(&config)?;
     }
     let job_logs = JobLogs::new(&config.paths().job_logs);
     let uses_jobs =

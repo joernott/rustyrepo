@@ -4,11 +4,12 @@ install -d -o root -g rustyrepo -m 0750 /etc/rustyrepo
 chgrp rustyrepo /etc/rustyrepo/rustyrepo.toml 2>/dev/null || true
 chmod 0640 /etc/rustyrepo/rustyrepo.toml 2>/dev/null || true
 if [ ! -f /etc/rustyrepo/master.key ] || [ ! -f /var/lib/rustyrepo/rustyrepo.db ]; then
-    /usr/bin/rustyrepo -c /etc/rustyrepo/rustyrepo.toml init >/dev/null
+    /usr/bin/rustyrepo -c /etc/rustyrepo/rustyrepo.toml init </dev/null >/dev/null
     chown root:rustyrepo /etc/rustyrepo/master.key
     chmod 0640 /etc/rustyrepo/master.key
     chown -R rustyrepo:rustyrepo /var/lib/rustyrepo
     echo "rustyrepo: initialised /var/lib/rustyrepo; back up /etc/rustyrepo/master.key."
+    echo "rustyrepo: set the break-glass password with: rustyrepo root reset-password"
     echo "rustyrepo: start the daemon with: systemctl enable --now rustyrepo"
 fi
 if [ -d /run/systemd/system ]; then

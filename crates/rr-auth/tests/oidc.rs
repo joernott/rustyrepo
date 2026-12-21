@@ -127,9 +127,9 @@ async fn device_flow() {
     let oidc = Oidc::new(&config(&idp.url, dir.path()), "https://rr.example.com", "test").unwrap();
     let d = oidc.device_start().await.unwrap();
     assert_eq!((d.user_code.as_str(), d.interval), ("ABCD-EFGH", 1));
-    assert!(matches!(oidc.device_poll(&d.device_code).await.unwrap(), DevicePoll::Pending));
-    assert!(matches!(oidc.device_poll(&d.device_code).await.unwrap(), DevicePoll::Pending));
-    let DevicePoll::Done(u) = oidc.device_poll(&d.device_code).await.unwrap() else { panic!() };
+    assert!(matches!(oidc.device_poll(&d.device_code, &d.verifier).await.unwrap(), DevicePoll::Pending));
+    assert!(matches!(oidc.device_poll(&d.device_code, &d.verifier).await.unwrap(), DevicePoll::Pending));
+    let DevicePoll::Done(u) = oidc.device_poll(&d.device_code, &d.verifier).await.unwrap() else { panic!() };
     assert_eq!(u.role, Some(Role::Operator));
 }
 

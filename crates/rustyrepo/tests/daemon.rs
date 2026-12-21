@@ -243,3 +243,99 @@ fn daemon_end_to_end() {
     let j: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(j["state"], "succeeded", "a short job finishes within the grace period: {j}");
 }
+
+/// CLI login with OIDC (device flow against a mock provider), the stored
+/// token, logout, and the break-glass password reset.
+#[test]
+fn cli_login_logout_and_root_password() {
+    use rr_auth::jwt::testing::Signer;
+    use std::io::Write;
+    use std::sync::Arc;
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let signer = Arc::new(Signer::ed25519("k1"));
+    let jwks = serde_json::json!({"keys": [signer.jwk()]});
+    let idp = rt.block_on(rr_testkit::oidc::MockIdp::start("rustyrepo", None, Box::new(move |c| signer.sign(c)), jwks));
+    idp.set_user("alice", serde_json::json!(["/rr-operators"]));
+
+    let env = Env::new();
+    let mut cfg = std::fs::read_to_string(&env.config).unwrap();
+    cfg.push_str(&format!(
+        "[auth]\npublic_url = \"{}\"\n[auth.oidc]\nissuer = \"{}\"\nclient_id = \"rustyrepo\"\n\
+         roles = {{ admin = [\"rr-admins\"], operator = [\"rr-operators\"] }}\n",
+        env.admin, idp.url
+    ));
+    std::fs::write(&env.config, cfg).unwrap();
+    let init = env.ok(&["init"]);
+    assert!(init.contains("root reset-password"), "{init}");
+
+    let reset = |pw: &str| {
+        let mut c = Command::new(BIN)
+            .arg("-c")
+            .arg(&env.config)
+            .args(["root", "reset-password"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(c.stdin.take().unwrap(), "{pw}").unwrap();
+        c.wait_with_output().unwrap()
+    };
+    assert!(!reset("short").status.success());
+    assert!(reset("correct horse battery").status.success());
+    let _d = env.serve();
+
+    let home = env.dir.path().join("home");
+    let cli = |args: &[&str]| {
+        let out = Command::new(BIN)
+            .arg("-c")
+            .arg(&env.config)
+            .args(["--server", &env.admin])
+            .args(args)
+            .env("XDG_CONFIG_HOME", &home)
+            .env_remove("RUSTYREPO_TOKEN")
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr),
+        )
+    };
+    let (ok, out) = cli(&["status"]);
+    assert!(!ok && out.contains("not logged in"), "{out}");
+    let (ok, out) = cli(&["login", "--oidc"]);
+    assert!(ok, "{out}");
+    assert!(out.contains("ABCD-EFGH") && out.contains("logged in as oidc:alice (operator)"), "{out}");
+    let creds = home.join("rustyrepo/credentials.json");
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::metadata(&creds).unwrap().permissions().mode() & 0o777, 0o600);
+
+    // The stored token is used; roles apply.
+    let (ok, out) = cli(&["status"]);
+    assert!(ok, "{out}");
+    let (ok, out) = cli(&["token", "list"]);
+    assert!(!ok && out.contains("403"), "{out}");
+
+    let (ok, out) = cli(&["logout"]);
+    assert!(ok && out.contains("logged out"), "{out}");
+    let (ok, _) = cli(&["status"]);
+    assert!(!ok);
+
+    // Root logs in with the new password (loopback is allowed).
+    let r = rt.block_on(async {
+        rr_fetch::http::init_crypto();
+        reqwest::Client::new()
+            .post(format!("{}/api/v1/auth/login", env.admin))
+            .json(&serde_json::json!({"username": "root", "password": "correct horse battery"}))
+            .send()
+            .await
+            .unwrap()
+            .status()
+    });
+    assert_eq!(r, reqwest::StatusCode::OK);
+    let sessions = env.ok(&["session", "list"]);
+    assert!(sessions.contains("root"), "{sessions}");
+    let out = env.ok(&["session", "end", "root"]);
+    assert!(out.contains("1 sessions ended"), "{out}");
+}

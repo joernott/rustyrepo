@@ -1,0 +1,14 @@
+# OpenLDAP test directory: dc=example,dc=org with the memberOf overlay,
+# groupOfNames groups and TLS (StartTLS on 389, LDAPS on 636) with a test CA
+# (/certs/ca.pem). Test data only.
+FROM docker.io/library/debian:trixie-slim
+RUN echo "slapd slapd/domain string example.org" | debconf-set-selections \
+ && echo "slapd shared/organization string Example" | debconf-set-selections \
+ && echo "slapd slapd/password1 password admin-secret" | debconf-set-selections \
+ && echo "slapd slapd/password2 password admin-secret" | debconf-set-selections \
+ && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends slapd ldap-utils openssl ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+COPY setup.sh *.ldif /setup/
+RUN sh /setup/setup.sh
+EXPOSE 389 636
+CMD ["sh", "-c", "install -d -o openldap -g openldap /run/slapd && exec slapd -d 0 -u openldap -g openldap -h \"ldap:/// ldaps:/// ldapi:///\""]

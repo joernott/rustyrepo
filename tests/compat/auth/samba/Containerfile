@@ -1,0 +1,10 @@
+# Samba AD DC test domain EXAMPLE.TEST (DC=example,DC=test) with nested
+# groups and LDAPS (636) using a test CA (/certs/ca.pem). Test data only.
+# Run with --hostname dc1 --privileged (Samba needs extended attributes).
+FROM docker.io/library/debian:trixie-slim
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        samba samba-ad-dc samba-ad-provision krb5-user winbind openssl ca-certificates ldb-tools \
+ && rm -rf /var/lib/apt/lists/*
+COPY setup.sh entrypoint.sh /setup/
+EXPOSE 389 636
+CMD ["sh", "/setup/entrypoint.sh"]

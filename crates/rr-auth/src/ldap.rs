@@ -116,6 +116,10 @@ impl Ldap {
             ),
             None => None,
         };
+        // An empty password would be an unauthenticated bind (RFC 4513).
+        if bind_password.as_deref() == Some("") {
+            return Err(LdapError::Config("bind_password_file is empty".into()));
+        }
         let tls = match &cfg.ca_file {
             Some(ca) => {
                 use rustls_pki_types::CertificateDer;
@@ -343,6 +347,19 @@ mod tests {
         let l = Ldap::new(&cfg).unwrap();
         assert_eq!(l.authenticate("alice", "").await.unwrap(), None);
         assert_eq!(l.authenticate("", "pw").await.unwrap(), None);
+    }
+
+    #[test]
+    fn empty_bind_password_is_refused() {
+        let pw = std::env::temp_dir().join(format!("rr-empty-{}", std::process::id()));
+        std::fs::write(&pw, "\n").unwrap();
+        let cfg: LdapConfig = toml::from_str(&format!(
+            "kind = \"openldap\"\nurls = [\"ldap://x\"]\nuser_base = \"dc=x\"\nbind_dn = \"cn=a\"\nbind_password_file = \"{}\"\nroles = {{ viewer = [\"g\"] }}",
+            pw.display()
+        ))
+        .unwrap();
+        assert!(matches!(Ldap::new(&cfg), Err(LdapError::Config(_))));
+        let _ = std::fs::remove_file(pw);
     }
 
     #[tokio::test]

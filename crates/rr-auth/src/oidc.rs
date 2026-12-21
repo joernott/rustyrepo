@@ -81,6 +81,9 @@ pub struct OidcUser {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct DeviceAuth {
     pub device_code: String,
+    /// PKCE verifier for the polls (ours, not from the provider).
+    #[serde(skip)]
+    pub verifier: String,
     pub user_code: String,
     pub verification_uri: String,
     #[serde(default)]
@@ -259,7 +262,7 @@ impl Oidc {
     pub async fn authorize(&self) -> Result<AuthRequest, OidcError> {
         let meta = self.meta(false).await?;
         let (state, nonce, verifier) = (random_b64(24), random_b64(24), random_b64(32));
-        let challenge = URL_SAFE_NO_PAD.encode(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()));
+        let challenge = pkce_challenge(&verifier);
         let scope = self.cfg.scopes.join(" ");
         let url = Url::parse_with_params(
             &meta.disc.authorization_endpoint,
@@ -328,7 +331,16 @@ impl Oidc {
             return Err(OidcError::Rejected("the identity provider does not support device login".into()));
         };
         let scope = self.cfg.scopes.join(" ");
-        let mut form = vec![("client_id", self.cfg.client_id.as_str()), ("scope", scope.as_str())];
+        // PKCE also for the device grant (required by some providers when
+        // the client enforces it, e.g. Keycloak).
+        let verifier = random_b64(32);
+        let challenge = pkce_challenge(&verifier);
+        let mut form = vec![
+            ("client_id", self.cfg.client_id.as_str()),
+            ("scope", scope.as_str()),
+            ("code_challenge", challenge.as_str()),
+            ("code_challenge_method", "S256"),
+        ];
         if let Some(s) = &self.secret {
             form.push(("client_secret", s));
         }
@@ -341,15 +353,22 @@ impl Oidc {
                 e.map(|e| e.error).unwrap_or_default()
             )));
         }
-        r.json().await.map_err(|e| OidcError::Rejected(format!("device authorization response: {e}")))
+        let mut d: DeviceAuth =
+            r.json().await.map_err(|e| OidcError::Rejected(format!("device authorization response: {e}")))?;
+        d.verifier = verifier;
+        Ok(d)
     }
 
-    pub async fn device_poll(&self, device_code: &str) -> Result<DevicePoll, OidcError> {
+    pub async fn device_poll(&self, device_code: &str, verifier: &str) -> Result<DevicePoll, OidcError> {
         let meta = self.meta(false).await?;
         let r = self
             .token_request(
                 &meta.disc.token_endpoint,
-                &[("grant_type", "urn:ietf:params:oauth:grant-type:device_code"), ("device_code", device_code)],
+                &[
+                    ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                    ("device_code", device_code),
+                    ("code_verifier", verifier),
+                ],
             )
             .await?;
         match r {
@@ -412,6 +431,11 @@ impl Oidc {
         }
         Url::parse_with_params(end, &params).ok().map(String::from)
     }
+}
+
+/// S256 code challenge (RFC 7636).
+fn pkce_challenge(verifier: &str) -> String {
+    URL_SAFE_NO_PAD.encode(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()))
 }
 
 /// Claim checks of OpenID Connect Core 3.1.3.7.

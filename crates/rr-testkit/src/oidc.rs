@@ -33,6 +33,7 @@ pub struct IdpState {
     pub device_pending_polls: u32,
     device_polls: u32,
     codes: HashMap<String, (String, String)>,
+    device_challenge: Option<String>,
 }
 
 pub struct MockIdp {
@@ -106,6 +107,11 @@ async fn token(State(s): State<S>, Form(f): Form<HashMap<String, String>>) -> Re
             if f.get("device_code").map(String::as_str) != Some("dc-1") {
                 return oauth_error("invalid_grant");
             }
+            if let Some(c) = &i.device_challenge
+                && sha256_b64url(f.get("code_verifier").map(String::as_bytes).unwrap_or_default()) != *c
+            {
+                return oauth_error("invalid_grant");
+            }
             i.device_polls += 1;
             if i.device_polls <= i.device_pending_polls {
                 return oauth_error("authorization_pending");
@@ -120,7 +126,11 @@ async fn device(State(s): State<S>, Form(f): Form<HashMap<String, String>>) -> R
     if !f.get("scope").is_some_and(|s| s.split(' ').any(|x| x == "openid")) {
         return oauth_error("invalid_scope");
     }
-    let b = s.lock().unwrap().base.clone();
+    let b = {
+        let mut i = s.lock().unwrap();
+        i.device_challenge = f.get("code_challenge").cloned();
+        i.base.clone()
+    };
     Json(json!({"device_code": "dc-1", "user_code": "ABCD-EFGH", "verification_uri": format!("{b}/device-ui"),
                 "expires_in": 600, "interval": 1}))
     .into_response()
@@ -150,6 +160,7 @@ impl MockIdp {
             device_pending_polls: 1,
             device_polls: 0,
             codes: HashMap::new(),
+            device_challenge: None,
         }));
         let app = Router::new()
             .route("/.well-known/openid-configuration", get(discovery))

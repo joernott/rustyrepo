@@ -89,6 +89,7 @@ pub(crate) struct PendingLogin {
 
 pub(crate) struct PendingDevice {
     pub device_code: String,
+    pub verifier: String,
     pub token_name: String,
     pub created: Instant,
     pub expires_in: u64,

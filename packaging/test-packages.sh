@@ -51,7 +51,10 @@ setpriv --reuid=rustyrepo --regid=rustyrepo --init-groups rustyrepo serve >/tmp/
 PID=$!
 for i in $(seq 50); do rustyrepo health >/dev/null 2>&1 && break; sleep 0.2; done
 rustyrepo health || { cat /tmp/serve.log; fail "daemon not ready"; }
-TOKEN=$(setpriv --reuid=rustyrepo --regid=rustyrepo --init-groups rustyrepo token create pkgtest --role viewer)
+# Run as root: the CLI switches to the data directory's owner.
+echo "correct horse battery" | rustyrepo root reset-password >/dev/null
+TOKEN=$(rustyrepo token create pkgtest --role viewer)
+[ -z "$(find /var/lib/rustyrepo -user root)" ] || fail "root-owned files: $(find /var/lib/rustyrepo -user root)"
 RUSTYREPO_TOKEN=$TOKEN rustyrepo --server http://127.0.0.1:8081 status | grep -q "0 repositories" || fail "API"
 kill $PID; wait $PID || true
 
