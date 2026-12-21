@@ -72,6 +72,14 @@ printf 'log:\n  levell: x\n' > /etc/rustyrepo/conf.d/60-broken.yaml
 rustyrepo reload >/tmp/reload.log 2>&1 && fail "reload accepted a broken file"
 grep -q "60-broken.yaml" /tmp/reload.log || { cat /tmp/reload.log; fail "error does not name the file"; }
 rm /etc/rustyrepo/conf.d/60-broken.yaml /etc/rustyrepo/conf.d/50-site.yaml
+# A change through the API lands in the daemon's file of the directory.
+M=/etc/rustyrepo/conf.d/zz-rustyrepo-managed.yaml
+[ "$(stat -c %U:%a $M)" = "rustyrepo:640" ] || fail "managed file $(stat -c %U:%a $M)"
+ADMIN=$(rustyrepo token create pkgadmin --role admin)
+printf 'repositories:\n  pkgown:\n    type: deb\n    strategy: hosted\n' > /tmp/own.yaml
+RUSTYREPO_TOKEN=$ADMIN rustyrepo --server http://127.0.0.1:8081 apply -f /tmp/own.yaml >/tmp/apply.log 2>&1 || { cat /tmp/apply.log; fail "apply through the API"; }
+grep -q "pkgown" $M || { cat $M /tmp/serve.log; fail "the API change was not written to the configuration directory"; }
+rustyrepo reload >/tmp/reload.log 2>&1 || { cat /tmp/reload.log; fail "reload with the managed file"; }
 kill $PID; wait $PID || true
 
 say upgrade
@@ -123,6 +131,9 @@ if $ENGINE run -d --name $C -v $C:/var/lib/rustyrepo "$IMAGE" >/dev/null \
     && $ENGINE exec $C rustyrepo token list | grep -q pkgtest \
     && $ENGINE exec $C rustyrepo reload | grep -q "configuration reloaded" \
     && $ENGINE logs $C 2>/dev/null | grep -q '"message":"configuration reloaded"' \
+    && $ENGINE exec $C sh -c 'printf "repositories:\n  own:\n    type: deb\n    strategy: hosted\n" >/tmp/own.yaml \
+        && RUSTYREPO_TOKEN=$(rustyrepo token create pkgadmin --role admin 2>/dev/null) rustyrepo --server http://127.0.0.1:8081 apply -f /tmp/own.yaml >/dev/null \
+        && grep -q own /var/lib/rustyrepo/config/zz-rustyrepo-managed.yaml && rustyrepo reload >/dev/null' \
     && [ "$($ENGINE exec $C stat -c %a /var/lib/rustyrepo/secrets/master.key)" = 600 ]; then
     echo ok
 else

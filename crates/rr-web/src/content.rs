@@ -244,7 +244,10 @@ async fn serve(state: &AppState, addr: SocketAddr, method: &Method, uri: &Uri, h
     let Some(rel) = rel_path(uri) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if let Err(r) = state.access.read().await.check(&rel, addr.ip(), headers) {
+    // Behind a reverse proxy named in `auth.trusted_proxies`, the client is
+    // the address the proxy reports.
+    let client = state.auth().client_ip(addr.ip(), headers);
+    if let Err(r) = state.access.read().await.check(&rel, client, headers) {
         return r;
     }
     let ctx = state.runner.context();

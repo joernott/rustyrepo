@@ -52,6 +52,8 @@ pub struct Inner {
     /// resolve below one of them (not the database, pool or staging).
     pub serve_roots: Vec<PathBuf>,
     auth: std::sync::RwLock<Arc<auth::AuthState>>,
+    /// The file of the configuration directory that takes API changes.
+    managed: std::sync::RwLock<Option<rr_core::config_load::ManagedFile>>,
 }
 
 impl std::ops::Deref for AppState {
@@ -78,7 +80,18 @@ impl AppState {
             started: Instant::now(),
             serve_roots,
             auth: std::sync::RwLock::new(Arc::new(auth)),
+            managed: Default::default(),
         })))
+    }
+
+    /// Where changes to remotes and repositories are written back to, so
+    /// that the configuration files stay the description of the system.
+    pub fn set_managed_config(&self, file: Option<rr_core::config_load::ManagedFile>) {
+        *self.managed.write().unwrap_or_else(|e| e.into_inner()) = file;
+    }
+
+    pub fn managed_config(&self) -> Option<rr_core::config_load::ManagedFile> {
+        self.managed.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// The authentication state of the current configuration.

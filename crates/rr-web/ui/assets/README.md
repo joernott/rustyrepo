@@ -52,3 +52,19 @@ gradients.
 
 To build without the photo's derivatives, replace both files by images of
 your own with the same names.
+
+## Logos of operating systems (`os/`)
+
+The files `os/*.svg` except `os/generic.svg` are icons of the
+[Simple Icons](https://simpleicons.org) project, version 15.22.0, which
+releases them under CC0 1.0 (`os/CC0-1.0.md`). Only a fill colour was added.
+`os/generic.svg` (a package box, for everything else) is part of Rustyrepo.
+
+The logos are trademarks of their owners. The web UI shows them next to a
+repository or remote solely to say which operating system its packages are
+for; this does not imply any endorsement. Some vendors (Oracle, Amazon)
+asked Simple Icons to remove their logos; repositories for their systems get
+the generic icon.
+
+To add a system: put `<id>.svg` (24x24 view box) here, add it to `OS_ICONS`
+in `crates/rr-web/src/ui.rs` and to the `OS` table in `../app.js`.

@@ -10,6 +10,11 @@
 //! `remotes`, `repositories` and `signing_keys`. Each is a mapping from the
 //! name to the definition (or a list of definitions with a `name`), so that
 //! one file per remote or repository works.
+//!
+//! One file of the directory belongs to the daemon: [`MANAGED_FILE`]. It
+//! holds the remotes and repositories that were created or changed through
+//! the web UI or the API, is read last, and its definitions replace those of
+//! the other files as a whole.
 
 use std::path::{Path, PathBuf};
 
@@ -23,14 +28,138 @@ use crate::model::ApplyFile;
 const COLLECTIONS: [(&str, &str); 3] =
     [("remotes", "remote"), ("repositories", "repository"), ("signing_keys", "signing_key")];
 
+/// The file of a configuration directory that the daemon writes: changes
+/// made through the web UI or the API.
+pub const MANAGED_FILE: &str = "zz-rustyrepo-managed.yaml";
+
+const MANAGED_HEADER: &str = "\
+# Written by rustyrepo: remotes and repositories that were created or changed
+# through the web UI or the API. A definition here replaces the definition of
+# the same name in the other files of this directory as a whole.
+# To hand an object back to those files, delete its entry here and run
+# `rustyrepo reload`. Passwords are not stored here (the database has them).
+";
+
 /// The configuration as loaded from disk.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Loaded {
     pub config: Config,
     /// Declared remotes, repositories and signing keys.
     pub declared: ApplyFile,
     /// The files that were read, in merge order.
     pub files: Vec<PathBuf>,
+    /// Where changes made through the API go (configuration directories only).
+    pub managed: Option<ManagedFile>,
+    /// Definitions of other files that [`MANAGED_FILE`] replaces:
+    /// (collection, name, file).
+    pub overridden: Vec<(String, String, PathBuf)>,
+}
+
+fn is_managed(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()) == Some(MANAGED_FILE)
+}
+
+/// [`MANAGED_FILE`] of a configuration directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManagedFile {
+    pub path: PathBuf,
+}
+
+static MANAGED_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+impl ManagedFile {
+    /// The managed file of `config`, if that is a directory.
+    pub fn of(config: &Path) -> Option<Self> {
+        config.is_dir().then(|| Self { path: config.join(MANAGED_FILE) })
+    }
+
+    fn read(&self) -> Result<Map<String, Value>, ConfigError> {
+        match std::fs::read_to_string(&self.path) {
+            Ok(text) => match parse_text(&self.path, &text)? {
+                Value::Object(m) => Ok(m),
+                _ => Ok(Map::new()),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
+            Err(source) => Err(ConfigError::Read { path: self.path.clone(), source }),
+        }
+    }
+
+    /// Stores the definitions of `set` and drops those named in `remove`
+    /// (collection, name); everything else in the file stays.
+    pub fn update(&self, set: &ApplyFile, remove: &[(&str, &str)]) -> Result<(), ConfigError> {
+        let _guard = MANAGED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut top = self.read()?;
+        let fail = |msg: String| invalid(&self.path, msg);
+        let Value::Object(decl) = serde_json::to_value(set).map_err(|e| fail(e.to_string()))? else {
+            return Err(fail("declarations do not serialise to a mapping".into()));
+        };
+        for (key, alias) in COLLECTIONS {
+            let Some(Value::Array(items)) = decl.get(alias) else { continue };
+            for item in items {
+                let Value::Object(mut def) = item.clone() else { continue };
+                let Some(Value::String(name)) = def.remove("name") else { continue };
+                let slot = top.entry(key).or_insert_with(|| Value::Object(Map::new()));
+                if let Value::Object(m) = slot {
+                    m.insert(name, Value::Object(def));
+                }
+            }
+        }
+        for (key, name) in remove {
+            if let Some(Value::Object(m)) = top.get_mut(*key) {
+                m.remove(*name);
+            }
+        }
+        top.retain(|_, v| !matches!(v, Value::Object(m) if m.is_empty()));
+        let body = if top.is_empty() {
+            String::new()
+        } else {
+            serde_saphyr::to_string(&Value::Object(top)).map_err(|e| fail(e.to_string()))?
+        };
+        self.write(&format!("{MANAGED_HEADER}{body}"))
+    }
+
+    /// Atomically where the directory allows it; otherwise (only the file
+    /// itself is writable, as under the packaged systemd unit) in place.
+    fn write(&self, text: &str) -> Result<(), ConfigError> {
+        use std::io::Write;
+        let tmp = self.path.with_extension("yaml.tmp");
+        let atomic = (|| -> std::io::Result<()> {
+            let mut f = open_private(&tmp)?;
+            f.write_all(text.as_bytes())?;
+            f.sync_all()?;
+            std::fs::rename(&tmp, &self.path)
+        })();
+        if atomic.is_ok() {
+            return Ok(());
+        }
+        let _ = std::fs::remove_file(&tmp);
+        (|| -> std::io::Result<()> {
+            let mut f = open_private(&self.path)?;
+            f.write_all(text.as_bytes())?;
+            f.sync_all()
+        })()
+        .map_err(|source| ConfigError::Read { path: self.path.clone(), source })
+    }
+
+    /// The other file of the directory that defines `name` in `collection`
+    /// (`remotes`, `repositories`), if any.
+    pub fn declared_elsewhere(&self, collection: &str, name: &str) -> Result<Option<PathBuf>, ConfigError> {
+        let Some(dir) = self.path.parent() else { return Ok(None) };
+        for f in config_files(dir)?.into_iter().rev() {
+            if is_managed(&f) {
+                continue;
+            }
+            if read_file(&f)?.get(collection).and_then(|c| c.get(name)).is_some() {
+                return Ok(Some(f));
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o640).open(path)
 }
 
 fn invalid(path: &Path, msg: impl Into<String>) -> ConfigError {
@@ -55,7 +184,8 @@ pub fn config_files(path: &Path) -> Result<Vec<PathBuf>, ConfigError> {
             files.push(p);
         }
     }
-    files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    // The daemon's own file is read last, whatever the other names are.
+    files.sort_by(|a, b| (is_managed(a), a.file_name()).cmp(&(is_managed(b), b.file_name())));
     Ok(files)
 }
 
@@ -208,7 +338,9 @@ pub fn load(path: &Path) -> Result<Loaded, ConfigError> {
         let v = read_file(&f)?;
         sources.files.push((f, v));
     }
-    build(sources)
+    let mut loaded = build(sources)?;
+    loaded.managed = ManagedFile::of(path);
+    Ok(loaded)
 }
 
 /// Like [`load`], from texts (tests, and documents sent to the API). The
@@ -225,7 +357,32 @@ pub fn load_texts(docs: &[(&str, &str)]) -> Result<Loaded, ConfigError> {
 
 fn build(sources: Sources) -> Result<Loaded, ConfigError> {
     let mut merged = Value::Object(Map::new());
-    for (_, v) in &sources.files {
+    let mut overridden = Vec::new();
+    for (path, v) in &sources.files {
+        if is_managed(path) {
+            // Whole definitions, and nothing but definitions: the daemon can
+            // write this file, and must not be able to change its settings.
+            let Value::Object(top) = v else { continue };
+            for (key, items) in top {
+                if !COLLECTIONS.iter().any(|(k, _)| k == key) {
+                    return Err(invalid(path, format!("{key}: this file may only hold remotes and repositories")));
+                }
+                let (Value::Object(items), Some(Value::Object(before))) = (items, merged.get_mut(key)) else {
+                    continue;
+                };
+                for name in items.keys() {
+                    if before.remove(name).is_some() {
+                        let at = [key.clone(), name.clone()];
+                        let file = sources.files.iter().rev().find(|(p, v)| !is_managed(p) && defines(v, &at));
+                        overridden.push((
+                            key.clone(),
+                            name.clone(),
+                            file.map_or_else(|| path.clone(), |(p, _)| p.clone()),
+                        ));
+                    }
+                }
+            }
+        }
         merge(&mut merged, v.clone());
     }
     let Value::Object(mut top) = merged else { unreachable!("merging mappings yields a mapping") };
@@ -245,7 +402,13 @@ fn build(sources: Sources) -> Result<Loaded, ConfigError> {
     let config: Config = sources.typed(&[], Value::Object(top))?;
     config.validate().map_err(|msg| ConfigError::Invalid { path: sources.root.clone(), msg })?;
     declared.validate().map_err(|msg| ConfigError::Invalid { path: sources.root.clone(), msg })?;
-    Ok(Loaded { config, declared, files: sources.files.into_iter().map(|(p, _)| p).collect() })
+    Ok(Loaded {
+        config,
+        declared,
+        files: sources.files.into_iter().map(|(p, _)| p).collect(),
+        managed: None,
+        overridden,
+    })
 }
 
 /// Renders the daemon settings and declarations as one YAML document, the
@@ -354,6 +517,55 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("differs"), "{e}");
+    }
+
+    #[test]
+    fn managed_file_replaces_whole_definitions() {
+        let d = tempfile::tempdir().unwrap();
+        let w = |n: &str, t: &str| std::fs::write(d.path().join(n), t).unwrap();
+        w(
+            "10-site.yaml",
+            "remotes:\n  up:\n    type: rpm\n    url: https://a.example/\n    proxy: http://proxy.example:3128\n\
+             repositories:\n  el9:\n    remotes: [up]\n    schedule: '0 3 * * *'\n  other:\n    remotes: [up]\n",
+        );
+        // Sorts after the managed file by name, is still read before it.
+        w("zzz-late.yaml", "log:\n  level: warn\n");
+        let l = load(d.path()).unwrap();
+        let managed = l.managed.clone().unwrap();
+        assert!(l.overridden.is_empty());
+        assert_eq!(managed.declared_elsewhere("repositories", "el9").unwrap(), Some(d.path().join("10-site.yaml")));
+        assert_eq!(managed.declared_elsewhere("repositories", "new").unwrap(), None);
+
+        // The UI dropped the schedule of el9 and created a repository.
+        let mut set = ApplyFile::default();
+        let mut el9 = l.declared.repositories.iter().find(|r| r.name == "el9").unwrap().clone();
+        el9.schedule = None;
+        let mut new = el9.clone();
+        new.name = "new".into();
+        set.repositories = vec![el9, new];
+        managed.update(&set, &[]).unwrap();
+        let text = std::fs::read_to_string(&managed.path).unwrap();
+        assert!(text.starts_with("# Written by rustyrepo"), "{text}");
+
+        let l = load(d.path()).unwrap();
+        assert_eq!(l.files.last().unwrap(), &managed.path);
+        let get = |l: &Loaded, n: &str| l.declared.repositories.iter().find(|r| r.name == n).cloned();
+        assert_eq!(get(&l, "el9").unwrap().schedule, None, "not merged with the older definition");
+        assert!(get(&l, "new").is_some() && get(&l, "other").is_some());
+        assert_eq!(l.declared.remotes[0].proxy.as_deref(), Some("http://proxy.example:3128"));
+        assert_eq!(l.overridden, [("repositories".to_string(), "el9".to_string(), d.path().join("10-site.yaml"))]);
+        assert_eq!(l.config.log.level, "warn");
+
+        // Removing the entries hands el9 back to the other file.
+        managed.update(&ApplyFile::default(), &[("repositories", "el9"), ("repositories", "new")]).unwrap();
+        let l = load(d.path()).unwrap();
+        assert_eq!(get(&l, "el9").unwrap().schedule.as_deref(), Some("0 3 * * *"));
+        assert!(get(&l, "new").is_none() && l.overridden.is_empty());
+
+        // Settings do not belong in the daemon's file.
+        w(MANAGED_FILE, "auth:\n  session_idle: 1h\n");
+        let e = load(d.path()).unwrap_err().to_string();
+        assert!(e.contains(MANAGED_FILE) && e.contains("auth"), "{e}");
     }
 
     #[test]

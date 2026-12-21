@@ -327,6 +327,30 @@ async fn upload_and_remove() {
     );
 }
 
+/// Strategy `hosted`: our own packages, no upstream. A newer version does
+/// not push the older one out of the index, so clients can still install it
+/// (`apt install hello=1.0-1`).
+#[tokio::test]
+async fn hosted_keeps_older_versions() {
+    let (env, pubkey) = env_with_key().await;
+    let hosted = UPLOAD_REPO.replace("strategy = \"rebuild\"\nsources = [\"upload\"]", "strategy = \"hosted\"");
+    assert!(hosted.contains("hosted"));
+    env.apply(&hosted).await;
+    let o = SyncOptions::default();
+    upload(&env.ctx, "local", &[deb("hello_1.0-1_all.deb")], "test", false, &o).await.unwrap();
+    let r = upload(&env.ctx, "local", &[deb("hello_1.2-1_all.deb")], "test", false, &o).await.unwrap();
+    assert_eq!(r.added, ["pool/internal/h/hello/hello_1.2-1_all.deb"]);
+    assert!(r.replaced.is_empty());
+    let dir = env.public("local/deb");
+    let idx = check_apt(&dir, "dists/bookworm", &pubkey);
+    assert_eq!(arch(&idx, "amd64"), ["hello_1.0-1_all", "hello_1.2-1_all"]);
+    assert!(dir.join("pool/internal/h/hello/hello_1.0-1_all.deb").exists());
+
+    // The old version goes when it is removed, not before.
+    remove(&env.ctx, "local", &["hello_1.0-1_all.deb".into()], &o).await.unwrap();
+    assert_eq!(arch(&check_apt(&dir, "dists/bookworm", &pubkey), "amd64"), ["hello_1.2-1_all"]);
+}
+
 /// Debian mirrors publish InRelease as a symlink into by-hash; rsync must
 /// fetch the target.
 #[tokio::test]

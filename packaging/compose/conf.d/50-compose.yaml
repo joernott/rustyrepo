@@ -1,0 +1,16 @@
+# Site settings of the Compose setup; merged over the image's
+# /etc/rustyrepo/conf.d/00-rustyrepo.yaml. After a change:
+#   docker compose exec rustyrepo rustyrepo reload
+auth:
+  # Traefik's network (docker-compose.yml): the client address is taken
+  # from the X-Forwarded-For header it sets. This matters for the networks
+  # below, for login rate limits, for the audit log and for publications
+  # with `access.allow`.
+  trusted_proxies: [172.31.253.0/24]
+  root:
+    # Networks from which the break-glass account "root" may log in.
+    # Narrow this down to your administration network.
+    allow: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
+
+# LDAP or OIDC logins, remotes, repositories and signing keys can be added
+# here or in further files; see the administration guide.

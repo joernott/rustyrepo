@@ -498,7 +498,7 @@ pub fn load_config(given: Option<&std::path::Path>) -> Result<Loaded> {
         Some(p) if p.exists() => Ok(rr_core::config_load::load(&p)?),
         Some(p) => bail!("configuration {} does not exist", p.display()),
         // Nothing installed: the defaults.
-        None => Ok(Loaded { config: Config::default(), declared: Default::default(), files: Vec::new() }),
+        None => Ok(Loaded::default()),
     }
 }
 
@@ -543,11 +543,7 @@ fn run_as_data_owner(config: &Config) -> Result<()> {
 pub async fn run(cli: Cli) -> Result<ExitCode> {
     // Offline commands do not need a configuration file.
     let loaded = if matches!(cli.command, Command::Createrepo(_) | Command::Version | Command::Health) {
-        load_config(cli.config.as_deref()).unwrap_or_else(|_| Loaded {
-            config: Config::default(),
-            declared: Default::default(),
-            files: Vec::new(),
-        })
+        load_config(cli.config.as_deref()).unwrap_or_else(|_| Loaded::default())
     } else {
         load_config(cli.config.as_deref())?
     };

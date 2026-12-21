@@ -3,8 +3,10 @@
 // textContent, never as markup; the server's Content-Security-Policy forbids
 // inline scripts and other origins.
 
+import { render as renderMarkdown, headings as docHeadings } from './markdown.js';
+
 const ROLES = ['viewer', 'operator', 'admin'];
-const state = { me: null, timers: [], streams: [], reposCache: null };
+const state = { me: null, timers: [], streams: [], reposCache: null, os: {}, remoteOs: {}, docs: {} };
 
 // ------------------------------------------------------------ DOM helpers
 
@@ -43,7 +45,77 @@ function safeHref(v) {
 
 const enc = encodeURIComponent;
 const link = (href, ...text) => h('a', { href }, ...text);
-const repoLink = (name) => (name ? link(`#/repositories/${enc(name)}`, name) : '–');
+const repoLink = (name) => (name ? h('a', { href: `#/repositories/${enc(name)}`, class: 'named' }, osIcon(state.os[name]), name) : '–');
+
+// Operating systems: id (file in assets/os), label, pattern for guessing
+// from the names, upstream URLs and publication paths. The first match wins.
+const OS = [
+  ['almalinux', 'AlmaLinux', /alma/],
+  ['rockylinux', 'Rocky Linux', /rocky/],
+  ['centos', 'CentOS', /centos/],
+  ['fedora', 'Fedora / EPEL', /fedora|epel/],
+  ['redhat', 'Red Hat Enterprise Linux', /rhel|red-?hat|\bubi\d|\bel\d/],
+  ['opensuse', 'openSUSE', /opensuse|\bleap\b|tumbleweed/],
+  ['suse', 'SUSE Linux Enterprise', /suse|\bsles?\d*\b/],
+  ['ubuntu', 'Ubuntu', /ubuntu|\b(focal|jammy|noble|plucky|questing)\b/],
+  ['linuxmint', 'Linux Mint', /linuxmint|\bmint\b/],
+  ['raspberrypi', 'Raspberry Pi OS', /raspbian|raspberrypi|raspios/],
+  ['kalilinux', 'Kali Linux', /\bkali\b/],
+  ['proxmox', 'Proxmox', /proxmox|\bpve\b/],
+  ['debian', 'Debian', /debian|\b(buster|bullseye|bookworm|trixie|forky|sid)\b/],
+  ['archlinux', 'Arch Linux', /archlinux|\barch\b/],
+  ['alpinelinux', 'Alpine Linux', /alpine/],
+  ['linux', 'Linux (other)', null],
+];
+
+/** The explicit choice, or a guess from the text; `generic` if nothing fits. */
+function detectOs(explicit, text) {
+  if (explicit) return OS.some(([id]) => id === explicit) ? explicit : 'generic';
+  const t = text.toLowerCase();
+  const hit = OS.find(([, , re]) => re && re.test(t));
+  return hit ? hit[0] : 'generic';
+}
+
+function osIcon(id) {
+  if (!id) return null;
+  const known = OS.find(([x]) => x === id);
+  return h('img', { class: 'os', src: `assets/os/${known ? id : 'generic'}.svg`, alt: '', 'aria-hidden': 'true', title: known ? known[1] : 'Packages' });
+}
+
+// Chapters of the built-in documentation behind the "?" links: document,
+// anchor. `cargo test -p rr-web` checks that each exists.
+const HELP = {
+  dashboard: ['admin-guide', '7-day-to-day-operations'],
+  repositories: ['admin-guide', 'repositoriesname'],
+  repository: ['admin-guide', 'sync'],
+  repoEdit: ['admin-guide', 'repositoriesname'],
+  strategies: ['admin-guide', 'strategies'],
+  uploads: ['admin-guide', 'upload-and-remove-packages'],
+  deps: ['admin-guide', 'dependency-closure'],
+  remotes: ['admin-guide', 'remotesname'],
+  remoteEdit: ['vendor-repositories', 'defining-the-remote'],
+  snapshot: ['admin-guide', 'snapshots'],
+  publications: ['admin-guide', 'publish-promote-roll-back-unpublish'],
+  jobs: ['admin-guide', 'jobs-and-logs'],
+  keys: ['admin-guide', 'signing-keys'],
+  storage: ['admin-guide', 'garbage-collection'],
+  access: ['auth', 'roles'],
+  tokens: ['auth', 'api-tokens'],
+  account: ['auth', 'web-ui-sessions'],
+  audit: ['security', 'audit-and-logs'],
+  writeBack: ['admin-guide', 'changes-made-in-the-web-ui-or-through-the-api'],
+};
+
+/** A small "?" that opens a chapter of the documentation in a new tab. */
+function help(ref) {
+  const [doc, anchor] = ref;
+  return h('a', { class: 'help', href: `#/docs/${doc}/${anchor}`, target: '_blank', rel: 'noopener', title: 'Documentation', 'aria-label': `Documentation: ${anchor.replace(/-/g, ' ')}` }, '?');
+}
+
+/** The headline of a page: the pages above it, its name, the help link. */
+function title(crumbs, text, ref) {
+  return [h('h1', null, crumbs.map((c) => [c, h('span', { class: 'sep' }, ' / ')]), text), ref ? help(ref) : null];
+}
 const jobLink = (id) => link(`#/jobs/${id}`, `#${id}`);
 const snapLink = (id) => (id ? link(`#/snapshots/${id}`, `#${id}`) : '–');
 const badge = (text, cls = '') => h('span', { class: `badge ${cls}` }, text);
@@ -67,11 +139,55 @@ const td = (cls, ...c) => h('td', { class: cls }, ...c);
 const kv = (pairs) => h('dl', { class: 'kv' }, pairs.filter(Boolean).map(([k, v]) => [h('dt', null, k), h('dd', null, v ?? '–')]));
 
 let fieldIds = 0;
-function field(label, input, hint) {
+function field(label, input, hint, control) {
   if (!input.id) input.id = `f${++fieldIds}`;
   const hintEl = hint ? h('div', { class: 'hint', id: `${input.id}-hint` }, hint) : null;
   if (hintEl) input.setAttribute('aria-describedby', hintEl.id);
-  return h('div', { class: 'field' }, h('label', { for: input.id }, label), input, hintEl);
+  return h('div', { class: 'field' }, h('label', { for: input.id }, label), control || input, hintEl);
+}
+
+const ARCHES = {
+  rpm: ['x86_64', 'aarch64', 'noarch', 'i686', 'ppc64le', 's390x', 'riscv64', 'src'],
+  deb: ['amd64', 'arm64', 'all', 'i386', 'armhf', 'armel', 'ppc64el', 's390x', 'riscv64'],
+};
+
+/**
+ * Several values, each chosen from a list of suggestions or typed. Use as
+ * `field(label, pick.input, hint, pick.el)`; `pick.values()` is the result.
+ */
+function multiPick(values, options) {
+  const id = `f${++fieldIds}`;
+  const list = h('datalist', { id: `${id}-list` });
+  const chips = h('span', { class: 'chip-list' });
+  const entry = input({ id, list: `${id}-list`, autocomplete: 'off', placeholder: 'choose or type' });
+  let current = [...values];
+  const pick = { input: entry, options };
+  const draw = () => {
+    fill(chips, current.map((v) => h('span', { class: 'chip' }, v, h('button', {
+      type: 'button', 'aria-label': `remove ${v}`, onclick: () => { current = current.filter((x) => x !== v); draw(); },
+    }, '×'))));
+    fill(list, pick.options.filter((o) => !current.includes(o)).map((o) => h('option', { value: o })));
+  };
+  const take = () => {
+    const typed = words(entry.value);
+    if (!typed.length) return;
+    current = [...current, ...typed.filter((v) => !current.includes(v))];
+    entry.value = '';
+    draw();
+  };
+  entry.addEventListener('keydown', (ev) => {
+    if ((ev.key === 'Enter' || ev.key === ',') && entry.value.trim()) { ev.preventDefault(); take(); }
+    else if (ev.key === ',') ev.preventDefault();
+    else if (ev.key === 'Backspace' && !entry.value && current.length) { current = current.slice(0, -1); draw(); }
+  });
+  // Picking a suggestion fills the field with exactly that value.
+  entry.addEventListener('input', () => { if (pick.options.includes(entry.value)) take(); });
+  entry.addEventListener('change', take);
+  pick.el = h('div', { class: 'chips' }, chips, entry, list);
+  pick.values = () => { take(); return current; };
+  pick.setOptions = (o) => { pick.options = o; draw(); };
+  draw();
+  return pick;
 }
 const check = (label, input) => h('label', { class: 'check' }, input, h('span', null, label));
 const input = (attrs) => h('input', { type: 'text', ...attrs });
@@ -157,7 +273,22 @@ const can = (role) => !!state.me && ROLES.indexOf(state.me.role) >= ROLES.indexO
 const pubPath = (p) => p.split('/').map(enc).join('/');
 
 async function repositories(fresh = false) {
-  if (fresh || !state.reposCache) state.reposCache = await api('GET', '/repositories');
+  if (fresh || !state.reposCache) {
+    const [repos, remotes] = await Promise.all([api('GET', '/repositories'), api('GET', '/remotes').catch(() => [])]);
+    const urls = {};
+    state.remoteOs = {};
+    remotes.forEach((r) => {
+      urls[r.name] = `${r.name} ${r.url || ''}`;
+      state.remoteOs[r.name] = detectOs(null, urls[r.name]);
+    });
+    state.os = {};
+    repos.forEach(({ repository: r }) => {
+      const spec = r.spec || {};
+      const text = [r.name, ...(spec.remotes || []).map((n) => urls[n] || n), ...(spec.publications || []).map((p) => p.path)];
+      state.os[r.name] = detectOs(spec.os, text.join(' '));
+    });
+    state.reposCache = repos;
+  }
   return state.reposCache;
 }
 
@@ -182,13 +313,25 @@ function themeSelect() {
 }
 
 /** Credit the licence of the background photo asks for (fancy scheme only, see app.css). */
-function credit() {
+/** A link to another site (h() only makes links into this UI). */
+function outLink(url, text) {
   const a = document.createElement('a');
-  a.href = 'https://www.magnific.com';
+  a.href = url;
   a.rel = 'noopener noreferrer';
   a.target = '_blank';
-  a.textContent = 'designed by ArthurHidden - Magnific.com';
-  return h('div', { class: 'credit' }, 'Rust texture ', a);
+  a.textContent = text;
+  return a;
+}
+
+/** The footer: where the program and the things it is made of come from. */
+function credit() {
+  const part = (cls, ...c) => h('span', { class: cls }, ...c);
+  return h('footer', { class: 'credit' },
+    part(null, outLink('https://github.com/joernott/rustyrepo', 'Rustyrepo on GitHub'), ' (BSD-3-Clause)'),
+    part(null, 'Written in ', outLink('https://www.rust-lang.org', 'Rust'), ' with ', outLink('https://claude.com/claude-code', 'Claude'), ' (Anthropic)'),
+    part(null, 'Font “Alte DIN 1451 Mittelschrift” by ', outLink('https://www.peter-wiegel.de', 'Peter Wiegel'), ' (', h('a', { href: '/ui/assets/OFL.txt', target: '_blank', rel: 'noopener' }, 'SIL Open Font License'), ')'),
+    part('fancy-only', 'Rust texture ', outLink('https://www.magnific.com', 'designed by ArthurHidden - Magnific.com')),
+    part(null, 'Logos of operating systems are trademarks of their owners'));
 }
 
 // ---------------------------------------------------- toasts and dialogs
@@ -272,6 +415,7 @@ const routes = [
   [/^\/access$/, pageAccess],
   [/^\/account$/, pageAccount],
   [/^\/audit$/, (el, m, q) => pageAudit(el, q)],
+  [/^\/docs(?:\/([^/]+))?(?:\/([^/]+))?$/, (el, m) => pageDocs(el, m[1], m[2])],
 ];
 
 function go(hash) {
@@ -318,8 +462,10 @@ async function render() {
   if (found && found[2]) fill(app, content);
   else fill(app, layout(path, content));
   if (!found) { add(content, msg('error', 'Page not found. '), link('#/', 'Go to the dashboard')); return; }
-  const m = found[0].map((x, i) => (i === 0 ? x : decodeURIComponent(x)));
+  const m = found[0].map((x, i) => (i === 0 || x === undefined ? x : decodeURIComponent(x)));
   try {
+    // The logos next to repository names need the list of repositories.
+    if (state.me && !found[2] && !state.reposCache) await repositories().catch(() => {});
     await found[1](content, m, query);
   } catch (e) {
     if (e.status !== 401) fill(content, msg('error', e.message));
@@ -356,7 +502,8 @@ function layout(path, content) {
     h('div', { class: 'shell' },
       h('nav', { class: 'side', 'aria-label': 'Main' },
         items.map(navLink),
-        can('admin') ? [h('div', { class: 'group' }, 'Administration'), admin.map(navLink)] : null),
+        can('admin') ? [h('div', { class: 'group' }, 'Administration'), admin.map(navLink)] : null,
+        h('div', { class: 'group' }, 'Help'), navLink(['#/docs', 'Documentation'])),
       content),
     credit(),
     // Notices that stay while pages change: a bar at the bottom of the window.
@@ -428,6 +575,73 @@ function passwordForm(fixedUser, error, label) {
   }, fixedUser ? null : field('User name', user), field(fixedUser ? 'Root password' : 'Password', pass), submit);
 }
 
+// ---------------------------------------------------------- documentation
+
+const DOCS = [
+  ['admin-guide', 'Administration guide', 'Installation, configuration, daily operations, troubleshooting.'],
+  ['vendor-repositories', 'Vendor repositories', 'Mirroring repositories that need a login or give partial access.'],
+  ['auth', 'Authentication', 'Roles, the root account, LDAP, OIDC, API tokens.'],
+  ['security', 'Security', 'Threat model, TLS, keys, hardening.'],
+  ['migration', 'Migration', 'Coming from reposync, createrepo_c, debmirror, apt-mirror or rsync.'],
+  ['api', 'REST API', 'Endpoints, authentication, examples.'],
+];
+
+async function docText(name) {
+  if (!state.docs[name]) {
+    const r = await fetch(`docs/${name}.md`, { credentials: 'same-origin' });
+    if (!r.ok) throw new Error(`The document ${name} could not be loaded (${r.status}).`);
+    // Markers for tools are not part of the text.
+    state.docs[name] = (await r.text()).replace(/^<!--.*-->\n/gm, '');
+  }
+  return state.docs[name];
+}
+
+/** Where a link in a document leads: another chapter, another document, the web. */
+function docHref(doc, target) {
+  if (/^https?:\/\//.test(target)) return { href: target, external: true };
+  if (target.startsWith('#')) return { href: `#/docs/${doc}/${target.slice(1)}` };
+  const m = target.match(/^([a-z-]+)\.md(?:#(.+))?$/);
+  if (m && DOCS.some(([n]) => n === m[1])) return { href: `#/docs/${m[1]}${m[2] ? `/${m[2]}` : ''}` };
+  return null;
+}
+
+/** h() for the Markdown renderer; links to other sites get their real address. */
+function docEl(tag, attrs, ...children) {
+  const a = { ...(attrs || {}) };
+  const external = a['data-external'];
+  delete a['data-external'];
+  const el = h(tag, a, ...children);
+  if (external && /^https?:\/\//.test(external)) el.href = external;
+  return el;
+}
+
+async function pageDocs(el, name, anchor) {
+  const doc = DOCS.find(([n]) => n === name);
+  if (!doc) {
+    const texts = await Promise.all(DOCS.map(([n]) => docText(n)));
+    add(el, h('div', { class: 'head' }, title([], 'Documentation')),
+      h('p', { class: 'muted' }, 'The documentation that was shipped with this version of the program.'),
+      DOCS.map(([n, label, about], i) => panel(null,
+        h('h2', null, link(`#/docs/${n}`, label)),
+        h('p', { class: 'muted small' }, about),
+        h('ul', { class: 'toc' }, docHeadings(texts[i]).filter((x) => x.level === 2).map((x) => h('li', null, link(`#/docs/${n}/${x.slug}`, x.text)))))));
+    return;
+  }
+  const text = await docText(doc[0]);
+  const body = h('article', { class: 'doc panel' });
+  renderMarkdown(body, text, docEl, (t) => docHref(doc[0], t));
+  const chapters = docHeadings(text).filter((x) => x.level === 2);
+  add(el, h('div', { class: 'head' }, title([link('#/docs', 'Documentation')], doc[1])),
+    h('nav', { class: 'tabs' }, DOCS.map(([n, label]) => h('a', { href: `#/docs/${n}`, class: n === doc[0] ? 'active' : '' }, label))),
+    chapters.length ? h('details', { class: 'panel', open: !anchor }, h('summary', null, 'Contents'),
+      h('ul', { class: 'toc' }, chapters.map((x) => h('li', null, link(`#/docs/${doc[0]}/${x.slug}`, x.text))))) : null,
+    body);
+  const target = anchor && document.getElementById(`doc-${anchor}`);
+  if (target) target.scrollIntoView();
+  else if (anchor) add(body, msg('warn', `This document has no chapter “${anchor}”.`));
+  else window.scrollTo(0, 0);
+}
+
 // -------------------------------------------------------------- dashboard
 
 function repoRows(repos) {
@@ -438,7 +652,7 @@ function repoRows(repos) {
     return h('tr', null,
       td(null, repoLink(r.name)),
       td(null, r.format),
-      td(null, r.strategy),
+      td(null, (r.spec || {}).strategy || r.strategy),
       td(null, j ? [stateBadge(j.state), ' ', h('span', { class: 'muted small' }, j.kind, ' ', when(j.finished_at || j.created_at))] : h('span', { class: 'muted' }, 'never')),
       td(null, s ? [snapLink(s.id), h('span', { class: 'muted small' }, ` · ${plural(s.summary.packages, 'package')} · `, when(s.created_at))] : '–'),
       td('mono small', r.spec.schedule || ''),
@@ -467,7 +681,7 @@ async function pageDashboard(el) {
     h('button', { type: 'button', onclick: (ev) => startJob(ev.target, '/maintenance/gc', {}, 'Garbage collection') }, 'Collect garbage'),
   ] : null;
   const body = h('div');
-  add(el, h('div', { class: 'head' }, h('h1', null, 'Dashboard'), spacer(), maint), body);
+  add(el, h('div', { class: 'head' }, title([], 'Dashboard', HELP.dashboard), spacer(), maint), body);
   const refresh = async () => {
     const [st, repos, jobs] = await Promise.all([api('GET', '/status'), repositories(true), api('GET', '/jobs?limit=10')]);
     const disk = st.disk;
@@ -512,7 +726,7 @@ async function pageStorage(el) {
       table(['Repository', ['Snapshots', 'num'], ['Files', 'num'], ['Size', 'num'], ['Only here', 'num']], rows, 'No repositories yet.')));
   };
   const reload = h('button', { type: 'button', onclick: (ev) => load(ev.target) }, 'Refresh');
-  add(el, h('div', { class: 'head' }, h('h1', null, 'Storage'), spacer(),
+  add(el, h('div', { class: 'head' }, title([], 'Storage', HELP.storage), spacer(),
     reload,
     h('button', { type: 'button', onclick: (ev) => startJob(ev.target, '/maintenance/verify', {}, 'Verify pool') }, 'Verify pool'),
     h('button', { type: 'button', onclick: (ev) => startJob(ev.target, '/maintenance/gc', { dry_run: true }, 'Garbage collection dry run') }, 'Dry run'),
@@ -531,7 +745,7 @@ function card(label, value, sub, extra) {
 
 async function pageRepositories(el) {
   const body = h('div');
-  add(el, h('div', { class: 'head' }, h('h1', null, 'Repositories'), spacer(),
+  add(el, h('div', { class: 'head' }, title([], 'Repositories', HELP.repositories), spacer(),
     can('admin') ? link('#/repositories/new', h('span', { class: 'button primary' }, 'New repository')) : null), body);
   const refresh = async () => {
     fill(body, panel(null, table(repoHeaders, repoRows(await repositories(true)), 'No repositories yet.')));
@@ -544,7 +758,7 @@ async function pageRepository(el, name, q) {
   const [detail, all] = await Promise.all([api('GET', `/repositories/${enc(name)}`), repositories(true)]);
   const row = (all.find((r) => r.repository.name === name) || {}).repository || {};
   const spec = detail.spec;
-  const uploads = (spec.sources || []).includes('upload');
+  const uploads = spec.strategy === 'hosted' || (spec.sources || []).includes('upload');
   const tab = q.get('tab') || 'overview';
   const tabs = [['overview', 'Overview'], ['snapshots', 'Snapshots'], uploads ? ['uploads', 'Uploads'] : null, ['deps', 'Dependencies'], ['jobs', 'Jobs']].filter(Boolean);
   const actions = [];
@@ -567,8 +781,7 @@ async function pageRepository(el, name, q) {
   }
   const body = h('div');
   add(el, 
-    h('div', { class: 'crumbs' }, link('#/repositories', 'Repositories'), ' /'),
-    h('div', { class: 'head' }, h('h1', null, name), badge(row.format || spec.type || ''), badge(spec.strategy || 'mirror'), spacer(), actions),
+    h('div', { class: 'head' }, title([link('#/repositories', 'Repositories')], [osIcon(state.os[name]), name], HELP.repository), badge(row.format || spec.type || ''), badge(spec.strategy || 'mirror'), spacer(), actions),
     h('nav', { class: 'tabs' }, tabs.map(([k, label]) => h('a', { href: `#/repositories/${enc(name)}?tab=${k}`, class: k === tab ? 'active' : '' }, label))),
     body);
   if (tab === 'snapshots') await repoSnapshots(body, name, detail);
@@ -623,7 +836,7 @@ function repoOverview(body, name, spec, detail) {
   add(body, 
     panel('Configuration', kv([
       ['Remotes', spec.remotes && spec.remotes.length ? spec.remotes.map((r, i) => [i ? ', ' : '', link(`#/remotes/${enc(r)}`, r)]) : 'none'],
-      ['Uploads', (spec.sources || []).includes('upload') ? 'allowed' : 'no'],
+      ['Uploads', spec.strategy === 'hosted' || (spec.sources || []).includes('upload') ? 'allowed' : 'no'],
       ['Strategy', spec.strategy || 'mirror'],
       spec.resign ? ['Re-signed', 'yes'] : null,
       ['Signing key', spec.signing_key || 'none (upstream signature)'],
@@ -763,7 +976,7 @@ async function repoUploads(body, name) {
 
 // ---------------------------------------------------- repository editing
 
-const REPO_FORM_KEYS = ['name', 'type', 'remotes', 'sources', 'strategy', 'resign', 'signing_key', 'schedule', 'retention', 'filters', 'publications'];
+const REPO_FORM_KEYS = ['name', 'type', 'os', 'remotes', 'sources', 'strategy', 'resign', 'signing_key', 'schedule', 'retention', 'filters', 'publications'];
 const REMOTE_FORM_KEYS = ['name', 'type', 'url', 'mirrors', 'auth', 'gpg_keys', 'on_inaccessible', 'max_inaccessible', 'recheck_inaccessible', 'suites', 'components', 'architectures', 'sources'];
 
 function advancedArea(spec, managed) {
@@ -784,6 +997,7 @@ function parseAdvanced(area) {
 async function applySpec(kind, spec, dryRun) {
   const body = kind === 'remote' ? { remote: [spec] } : { repository: [spec] };
   const r = await api('POST', `/apply${dryRun ? '?dry_run=true' : ''}`, body);
+  if (r.config_warning) toast(r.config_warning, 'warn');
   return r.changes.filter((c) => c.action !== 'unchanged');
 }
 
@@ -827,19 +1041,27 @@ async function pageRepoEdit(el, name) {
     api('GET', '/remotes'),
     api('GET', '/keys'),
   ]);
-  const spec = detail ? detail.spec : { strategy: 'mirror' };
+  const spec = detail ? detail.spec : {};
   const f = spec.filters || {};
+  const remoteType = (n) => (remotes.find((r) => r.name === n) || {}).type;
+  const STRATEGIES = {
+    mirror: 'mirror – copy upstream as it is',
+    prune: 'prune – leave out inaccessible or filtered packages, sign again',
+    rebuild: 'rebuild – generate the metadata (filters, several sources, uploads)',
+    hosted: 'hosted – uploaded packages only',
+  };
   const els = {
     name: input({ value: spec.name || '', required: true, disabled: !!name, pattern: '[A-Za-z0-9_.\\-]+', autocomplete: 'off' }),
-    type: select([['', 'from the remote'], 'rpm', 'deb'], spec.type || ''),
-    remote: select([['', 'none (uploads only)'], ...remotes.map((r) => [r.name, `${r.name} (${r.type})`])], (spec.remotes || [])[0] || ''),
+    remote: select([['', 'none – uploaded packages only'], ...remotes.map((r) => [r.name, `${r.name} (${r.type})`])], (spec.remotes || [])[0] || ''),
+    type: select(['rpm', 'deb'], spec.type || remoteType((spec.remotes || [])[0]) || (detail && detail.format) || 'rpm'),
+    os: select([['', 'detect from names and URLs'], ...OS.map(([id, label]) => [id, label])], spec.os || ''),
+    strategy: h('select'),
     uploads: h('input', { type: 'checkbox', checked: (spec.sources || []).includes('upload') }),
-    strategy: select([['mirror', 'mirror – copy upstream as is'], ['prune', 'prune – drop inaccessible/filtered packages, re-sign'], ['rebuild', 'rebuild – generate metadata (uploads, filters)']], spec.strategy || 'mirror'),
     resign: h('input', { type: 'checkbox', checked: !!spec.resign }),
     key: select([['', 'none'], ...keys.map((k) => k.name)], spec.signing_key || ''),
     schedule: input({ value: spec.schedule || '', placeholder: '0 */6 * * *', class: 'mono' }),
     keep: input({ type: 'number', min: 1, value: spec.retention && spec.retention.snapshots ? spec.retention.snapshots : '' }),
-    arches: input({ value: (f.architectures || []).join(', ') }),
+    arches: multiPick(f.architectures || [], ARCHES.rpm),
     include: input({ value: (f.include || []).join(', ') }),
     exclude: input({ value: (f.exclude || []).join(', ') }),
     newest: input({ type: 'number', min: 1, value: f.keep_newest || '' }),
@@ -847,10 +1069,11 @@ async function pageRepoEdit(el, name) {
     older: input({ type: 'date', value: f.older_than || '' }),
     advanced: advancedArea(spec, REPO_FORM_KEYS),
   };
+  const pubExample = () => (els.type.value === 'deb' ? 'debian/trixie' : 'el9/os/x86_64');
   const pubRows = h('tbody');
   const addPub = (p = {}) => {
     const tr = h('tr', null,
-      td(null, input({ value: p.path || '', placeholder: 'el9/os/x86_64', class: 'mono', 'aria-label': 'publication path' })),
+      td(null, input({ value: p.path || '', placeholder: pubExample(), class: 'mono', 'aria-label': 'publication path' })),
       td(null, h('input', { type: 'checkbox', checked: p.follow === 'latest' || (!p.path && true), 'aria-label': 'follow latest' })),
       td(null, input({ value: ((p.access || {}).allow || []).join(', '), placeholder: 'any address', 'aria-label': 'allowed networks' })),
       td(null, input({ value: ((p.access || {}).users || []).join(', '), placeholder: 'no login', 'aria-label': 'content users' })),
@@ -860,25 +1083,70 @@ async function pageRepoEdit(el, name) {
   (spec.publications || []).forEach(addPub);
   if (!name && !(spec.publications || []).length) addPub();
 
+  // What can be chosen depends on what was chosen before: the source
+  // decides the type and the strategies, the strategy the remaining fields.
+  const typeField = field('Type', els.type);
+  const keyField = field('Signing key', els.key, ' ');
+  const keyHint = keyField.querySelector('.hint');
+  const scheduleField = field('Schedule (cron)', els.schedule, 'Empty: only manual syncs.');
+  const uploadsRow = check('Also accept uploaded packages', els.uploads);
+  const resignRow = check('Replace the upstream signature with ours', els.resign);
+  const filterSet = h('fieldset', null, h('legend', null, 'Filters'),
+    h('div', { class: 'grid3' }, field('Architectures', els.arches.input, 'Empty: all', els.arches.el), field('Include names', els.include, 'Globs, comma separated'), field('Exclude names', els.exclude)),
+    h('div', { class: 'grid3' }, field('Keep newest versions', els.newest, 'Empty: every version'), field('Built after', els.newer), field('Built before', els.older)));
+  const strategyNote = h('div', { class: 'hint' });
+  const sync = () => {
+    const remote = els.remote.value;
+    if (remote) els.type.value = remoteType(remote);
+    els.type.disabled = !!remote;
+    // A repository saved as "rebuild" without a remote keeps that name.
+    const allowed = remote ? ['mirror', 'prune', 'rebuild'] : spec.strategy === 'rebuild' && !(spec.remotes || []).length ? ['hosted', 'rebuild'] : ['hosted'];
+    const before = els.strategy.value || spec.strategy;
+    const st = allowed.includes(before) ? before : allowed[0];
+    fill(els.strategy, allowed.map((x) => h('option', { value: x }, STRATEGIES[x])));
+    els.strategy.value = st;
+    uploadsRow.hidden = !(st === 'rebuild' && remote);
+    resignRow.hidden = st !== 'mirror';
+    filterSet.hidden = st !== 'prune' && st !== 'rebuild';
+    scheduleField.hidden = st === 'hosted';
+    const needsKey = st === 'prune' || (st === 'mirror' && els.resign.checked);
+    keyField.hidden = st === 'mirror' && !els.resign.checked;
+    keyHint.textContent = needsKey ? 'Required: the changed metadata is signed with it.' : 'Signs the generated metadata. Without a key the repository is not signed.';
+    fill(strategyNote, {
+      mirror: 'Packages and metadata are copied unchanged; clients can keep using the upstream key.',
+      prune: 'For repositories that do not let you download everything they list, and for filters.',
+      rebuild: 'New metadata from the package files: combines remotes, filters and uploads.',
+      hosted: 'Your own packages: upload them in the web UI, with the CLI or the API. Every upload publishes a new snapshot; older versions of a package stay installable until you remove them.',
+    }[st]);
+    els.arches.setOptions(ARCHES[els.type.value] || []);
+    pubRows.querySelectorAll('input[aria-label="publication path"]').forEach((i) => { i.placeholder = pubExample(); });
+  };
+  for (const x of [els.remote, els.type, els.strategy, els.resign]) x.addEventListener('change', sync);
+
   const build = () => {
     const s = parseAdvanced(els.advanced);
+    const remote = els.remote.value;
+    const st = els.strategy.value;
     s.name = name || els.name.value.trim();
-    if (els.remote.value) s.remotes = [els.remote.value];
-    else if (els.type.value) s.type = els.type.value;
-    if (!els.remote.value && !els.type.value) throw new Error('Choose a remote or a type.');
-    if (els.uploads.checked) s.sources = ['upload'];
-    s.strategy = els.strategy.value;
-    if (els.resign.checked) s.resign = true;
-    if (els.key.value) s.signing_key = els.key.value;
-    if (els.schedule.value.trim()) s.schedule = els.schedule.value.trim();
+    if (remote) s.remotes = [remote];
+    else s.type = els.type.value;
+    if (els.os.value) s.os = els.os.value;
+    s.strategy = st;
+    if (st === 'rebuild' && (!remote || els.uploads.checked)) s.sources = ['upload'];
+    if (st === 'mirror' && els.resign.checked) s.resign = true;
+    if (els.key.value && !keyField.hidden) s.signing_key = els.key.value;
+    if ((st === 'prune' || s.resign) && !s.signing_key) throw new Error('Choose a signing key (create or import one under “Signing keys”).');
+    if (st !== 'hosted' && els.schedule.value.trim()) s.schedule = els.schedule.value.trim();
     if (els.keep.value) s.retention = { snapshots: Number(els.keep.value) };
     const filters = {};
-    if (words(els.arches.value).length) filters.architectures = words(els.arches.value);
-    if (words(els.include.value).length) filters.include = words(els.include.value);
-    if (words(els.exclude.value).length) filters.exclude = words(els.exclude.value);
-    if (els.newest.value) filters.keep_newest = Number(els.newest.value);
-    if (els.newer.value) filters.newer_than = els.newer.value;
-    if (els.older.value) filters.older_than = els.older.value;
+    if (!filterSet.hidden) {
+      if (els.arches.values().length) filters.architectures = els.arches.values();
+      if (words(els.include.value).length) filters.include = words(els.include.value);
+      if (words(els.exclude.value).length) filters.exclude = words(els.exclude.value);
+      if (els.newest.value) filters.keep_newest = Number(els.newest.value);
+      if (els.newer.value) filters.newer_than = els.newer.value;
+      if (els.older.value) filters.older_than = els.older.value;
+    }
     if (Object.keys(filters).length) s.filters = filters;
     s.publications = [...pubRows.children].map((tr) => {
       const [path, follow, allow, users] = tr.querySelectorAll('input');
@@ -897,15 +1165,13 @@ async function pageRepoEdit(el, name) {
   const form = h('form', { class: 'panel', novalidate: true });
   const [out, buttons] = editActions(form, 'repository', build, (s) => go(`#/repositories/${enc(s.name)}`));
   append(form, [
-    h('div', { class: 'grid2' }, field('Name', els.name, 'Letters, digits, -, _ and .'), field('Remote', els.remote)),
-    h('div', { class: 'grid2' }, field('Strategy', els.strategy), field('Type', els.type, 'Only needed without a remote.')),
-    check('Allow uploads (strategy rebuild)', els.uploads),
-    check('Replace the upstream signature with ours (strategy mirror)', els.resign),
-    h('div', { class: 'grid3' }, field('Signing key', els.key, 'Required for prune, rebuild and re-signing.'),
-      field('Schedule (cron)', els.schedule, 'Empty: only manual syncs.'), field('Snapshots to keep', els.keep, 'Published snapshots are always kept.')),
-    h('fieldset', null, h('legend', null, 'Filters (prune, rebuild)'),
-      h('div', { class: 'grid3' }, field('Architectures', els.arches), field('Include names', els.include, 'Globs, comma separated'), field('Exclude names', els.exclude)),
-      h('div', { class: 'grid3' }, field('Keep newest versions', els.newest), field('Built after', els.newer), field('Built before', els.older))),
+    h('div', { class: 'grid2' }, field('Name', els.name, 'Letters, digits, -, _ and .'), field('Packages come from', els.remote, 'A remote is an upstream repository; create it under “Remotes” first.')),
+    h('div', { class: 'grid2' }, typeField, field('Operating system', els.os, 'Only for the logo next to the name.')),
+    h('div', { class: 'field' }, h('div', { class: 'label-row' }, h('label', { for: (els.strategy.id = 'repo-strategy') }, 'Strategy'), help(HELP.strategies)), els.strategy, strategyNote),
+    uploadsRow,
+    resignRow,
+    h('div', { class: 'grid3' }, keyField, scheduleField, field('Snapshots to keep', els.keep, 'Published snapshots are always kept.')),
+    filterSet,
     h('fieldset', null, h('legend', null, 'Publications'),
       h('table', null, h('thead', null, h('tr', null, h('th', null, 'Path'), h('th', null, 'Follow latest'), h('th', null, 'Allowed networks'), h('th', null, 'Content users'), h('th'))), pubRows),
       h('button', { type: 'button', class: 'small', onclick: () => addPub({ follow: 'latest' }) }, 'Add publication'),
@@ -913,8 +1179,8 @@ async function pageRepoEdit(el, name) {
     field('Advanced settings (JSON)', els.advanced, 'Other fields of the repository, e.g. "apt" or "upload_gpg_keys", as in the configuration files.'),
     out, buttons,
   ]);
-  add(el, h('div', { class: 'crumbs' }, link('#/repositories', 'Repositories'), ' /', name ? [' ', repoLink(name), ' /'] : null),
-    h('div', { class: 'head' }, h('h1', null, name ? `Edit ${name}` : 'New repository')), form);
+  add(el, h('div', { class: 'head' }, title([link('#/repositories', 'Repositories'), name ? repoLink(name) : null].filter(Boolean), name ? 'Edit' : 'New', HELP.repoEdit)), form);
+  sync();
 }
 
 // ---------------------------------------------------------------- remotes
@@ -923,13 +1189,13 @@ async function pageRemotes(el) {
   const [remotes, repos] = await Promise.all([api('GET', '/remotes'), repositories(true)]);
   const usedBy = (n) => repos.filter((r) => (r.repository.spec.remotes || []).includes(n)).map((r) => r.repository.name);
   const rows = remotes.map((r) => h('tr', null,
-    td(null, link(`#/remotes/${enc(r.name)}`, r.name)),
+    td(null, h('a', { href: `#/remotes/${enc(r.name)}`, class: 'named' }, osIcon(state.remoteOs[r.name] || detectOs(null, `${r.name} ${r.url || ''}`)), r.name)),
     td(null, r.type),
     td('mono small', r.url),
     td(null, r.auth ? badge(r.auth.type) : '–'),
     td(null, r.gpg_keys && r.gpg_keys.length ? badge('verified', 'ok') : badge('not checked', 'warn')),
     td(null, usedBy(r.name).map((n, i) => [i ? ', ' : '', repoLink(n)]))));
-  add(el, h('div', { class: 'head' }, h('h1', null, 'Remotes'), spacer(),
+  add(el, h('div', { class: 'head' }, title([], 'Remotes', HELP.remotes), spacer(),
     can('admin') ? link('#/remotes/new', h('span', { class: 'button primary' }, 'New remote')) : null),
   panel(null, table(['Remote', 'Type', 'URL', 'Login', 'Signature', 'Used by'], rows, 'No remotes yet.')));
 }
@@ -981,8 +1247,7 @@ async function pageRemote(el, name) {
     },
   }, 'Ask again at next sync') : null;
   add(el, 
-    h('div', { class: 'crumbs' }, link('#/remotes', 'Remotes'), ' /'),
-    h('div', { class: 'head' }, h('h1', null, name), badge(spec.type), spacer(), actions),
+    h('div', { class: 'head' }, title([link('#/remotes', 'Remotes')], [osIcon(detectOs(null, `${name} ${spec.url}`)), name], HELP.remotes), badge(spec.type), spacer(), actions),
     result,
     panel('Configuration', kv([
       ['URL', h('span', { class: 'mono' }, spec.url)],
@@ -1025,13 +1290,13 @@ async function pageRemoteEdit(el, name) {
     recheck: input({ value: spec.recheck_inaccessible || '', placeholder: '7d' }),
     suites: input({ value: (spec.suites || []).join(', '), placeholder: 'trixie, trixie-updates' }),
     components: input({ value: (spec.components || []).join(', '), placeholder: 'main' }),
-    arches: input({ value: (spec.architectures || []).join(', '), placeholder: 'amd64' }),
+    arches: multiPick(spec.architectures || [], ARCHES.deb),
     sources: h('input', { type: 'checkbox', checked: !!spec.sources }),
     advanced: advancedArea(spec, REMOTE_FORM_KEYS),
   };
   const userField = field('User name', els.user);
   const debFields = h('fieldset', null, h('legend', null, 'APT'),
-    h('div', { class: 'grid3' }, field('Suites', els.suites), field('Components', els.components, 'Empty: all'), field('Architectures', els.arches, 'Empty: all')),
+    h('div', { class: 'grid3' }, field('Suites', els.suites), field('Components', els.components, 'Empty: all'), field('Architectures', els.arches.input, 'Empty: all', els.arches.el)),
     check('Mirror source packages', els.sources));
   const sync = () => {
     userField.hidden = els.authType.value !== 'basic';
@@ -1065,7 +1330,7 @@ async function pageRemoteEdit(el, name) {
     if (s.type === 'deb') {
       s.suites = words(els.suites.value);
       if (words(els.components.value).length) s.components = words(els.components.value);
-      if (words(els.arches.value).length) s.architectures = words(els.arches.value);
+      if (els.arches.values().length) s.architectures = els.arches.values();
       if (els.sources.checked) s.sources = true;
     }
     return s;
@@ -1086,8 +1351,7 @@ async function pageRemoteEdit(el, name) {
     field('Advanced settings (JSON)', els.advanced, 'Other fields as in the configuration files: tls, proxy, downloads, bandwidth_limit, timeout, retries, ssh_key, treeinfo, …'),
     out, buttons,
   ]);
-  add(el, h('div', { class: 'crumbs' }, link('#/remotes', 'Remotes'), ' /', name ? [' ', link(`#/remotes/${enc(name)}`, name), ' /'] : null),
-    h('div', { class: 'head' }, h('h1', null, name ? `Edit ${name}` : 'New remote')), form);
+  add(el, h('div', { class: 'head' }, title([link('#/remotes', 'Remotes'), name ? link(`#/remotes/${enc(name)}`, name) : null].filter(Boolean), name ? 'Edit' : 'New', HELP.remoteEdit)), form);
 }
 
 // -------------------------------------------------------------- snapshots
@@ -1120,8 +1384,7 @@ async function pageSnapshot(el, id, q) {
   }, 'Show files');
   const pkgRows = (list) => list.map((p) => h('tr', null, td(null, p.name), td('mono small', p.version), td('small', p.arch), td('mono small muted', p.path)));
   add(el, 
-    h('div', { class: 'crumbs' }, link('#/repositories', 'Repositories'), ' / ', repo ? [repoLink(repo.name), ' / ', link(`#/repositories/${enc(repo.name)}?tab=snapshots`, 'snapshots'), ' /'] : null),
-    h('div', { class: 'head' }, h('h1', null, `Snapshot #${id}`), spacer(), showFiles),
+    h('div', { class: 'head' }, title([link('#/repositories', 'Repositories'), ...(repo ? [repoLink(repo.name), link(`#/repositories/${enc(repo.name)}?tab=snapshots`, 'Snapshots')] : [])], `#${id}`, HELP.snapshot), spacer(), showFiles),
     panel(null, kv([
       ['Created', fmt.time(s.created_at)],
       ['Job', s.job_id ? jobLink(s.job_id) : '–'],
@@ -1146,7 +1409,7 @@ async function pagePublications(el) {
   const [pubs, repos] = await Promise.all([api('GET', '/publications'), repositories(true)]);
   const names = {};
   repos.forEach((r) => { names[r.repository.id] = r.repository.name; });
-  add(el, h('div', { class: 'head' }, h('h1', null, 'Publications')),
+  add(el, h('div', { class: 'head' }, title([], 'Publications', HELP.publications)),
     panel(null, h('p', { class: 'muted small' }, 'Paths on the content listener. “Follows latest” publications move with every sync; pinned ones only by promotion.'),
       publicationsTable(pubs.sort((a, b) => a.path.localeCompare(b.path)), names, false)));
 }
@@ -1166,7 +1429,7 @@ async function pageJobs(el, q) {
   repo.addEventListener('change', apply);
   st.addEventListener('change', apply);
   const body = h('div');
-  add(el, h('div', { class: 'head' }, h('h1', null, 'Jobs'), spacer(), h('div', { class: 'inline' }, repo, st)), body);
+  add(el, h('div', { class: 'head' }, title([], 'Jobs', HELP.jobs), spacer(), h('div', { class: 'inline' }, repo, st)), body);
   const refresh = async () => {
     const p = new URLSearchParams({ limit: '200' });
     if (q.get('repository')) p.set('repository', q.get('repository'));
@@ -1190,8 +1453,7 @@ async function pageJob(el, id) {
         if (await busy(ev.target, () => api('POST', `/jobs/${id}/cancel`, {}))) toast(`Job #${id} cancelled.`);
       },
     }, 'Cancel job') : null;
-    fill(head, h('div', { class: 'crumbs' }, link('#/jobs', 'Jobs'), ' /'),
-      h('div', { class: 'head' }, h('h1', null, `Job #${id}`), stateBadge(j.state), spacer(), cancel));
+    fill(head, h('div', { class: 'head' }, title([link('#/jobs', 'Jobs')], `#${id}`, HELP.jobs), stateBadge(j.state), spacer(), cancel));
     const stats = j.stats && Object.keys(j.stats).length ? j.stats : null;
     fill(info, 
       j.error ? msg('error', j.error) : null,
@@ -1246,7 +1508,7 @@ async function pageKeys(el) {
           if (await busy(ev.target, () => api('DELETE', `/keys/${enc(k.name)}`)) !== undefined) { toast(`Key ${k.name} deleted.`); render(); }
         },
       }, 'Delete')] : null)));
-  add(el, h('div', { class: 'head' }, h('h1', null, 'Signing keys')),
+  add(el, h('div', { class: 'head' }, title([], 'Signing keys', HELP.keys)),
     panel(null, table(['Name', 'Fingerprint', 'Kind', 'Created', ''], rows, 'No signing keys.')));
   if (can('admin')) {
     const name = input({ required: true, autocomplete: 'off' });
@@ -1351,7 +1613,7 @@ async function pageAccess(el) {
   const cuPass = input({ type: 'password', required: true, autocomplete: 'new-password', minlength: 8 });
   const cuSubmit = h('button', { type: 'submit', class: 'primary' }, 'Set password');
   add(el, 
-    h('div', { class: 'head' }, h('h1', null, 'Access')),
+    h('div', { class: 'head' }, title([], 'Access', HELP.access)),
     panel('Service accounts', h('p', { class: 'muted small' }, 'API tokens for automation (CI, scripts). Each has a role and may be limited to repositories.'),
       table(tokenHeaders, tokenRows(service, (t) => `/tokens/${t.id}`), 'No service tokens.'),
       h('h3', null, 'New service token'), tokenForm('/tokens', ['viewer', 'operator', 'admin'], true)),
@@ -1388,7 +1650,7 @@ async function pageAccess(el) {
 
 async function pageAccount(el) {
   const me = state.me;
-  add(el, h('div', { class: 'head' }, h('h1', null, 'My account')),
+  add(el, h('div', { class: 'head' }, title([], 'My account', HELP.account)),
     panel(null, kv([
       ['Signed in as', me.principal],
       ['Via', me.kind],
@@ -1417,7 +1679,7 @@ async function pageAudit(el, q) {
     td('small', a.target || ''),
     td('small mono', a.source || ''),
     td('small mono muted', a.details && Object.keys(a.details).length ? JSON.stringify(a.details) : '')));
-  add(el, h('div', { class: 'head' }, h('h1', null, 'Audit log'), spacer(), h('form', {
+  add(el, h('div', { class: 'head' }, title([], 'Audit log', HELP.audit), spacer(), h('form', {
     class: 'inline',
     onsubmit: (ev) => {
       ev.preventDefault();

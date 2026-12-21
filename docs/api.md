@@ -343,9 +343,14 @@ curl -fsS "${auth[@]}" "$RR/api/v1/export?format=toml"     # TOML
 The response lists a change per object (`action` is `create`, `update` or
 `unchanged`, with `kind` and `name`). `signing_keys` are refused with `400`:
 their files are paths on the server, so they belong in the server's
-configuration. Remotes and repositories that are declared in the server's
-configuration directory are applied again at every reload of the daemon,
-which overwrites changes made through this endpoint.
+configuration. When the daemon runs with a configuration directory, the
+definitions changed through this endpoint are also written to
+`zz-rustyrepo-managed.yaml` in that directory, so that a reload keeps them
+(see the administration guide,
+[Changes made in the web UI or through the API](admin-guide.md#changes-made-in-the-web-ui-or-through-the-api)).
+If that file cannot be written, the response carries a `config_warning`.
+Deleting a remote or repository that another configuration file declares
+is refused with `409`.
 
 ### Import a signing key
 
@@ -367,7 +372,8 @@ as `key.import`.
 
 ### Upload packages
 
-The repository needs `sources: [upload]` and strategy `rebuild` (see
+The repository needs strategy `hosted`, or strategy `rebuild` with
+`sources: [upload]` (see
 [vendor-repositories.md](vendor-repositories.md#strategy-rebuild)). Every
 multipart part with a file name ending in `.rpm` or `.deb` is a package; the
 field name does not matter. There is no request size limit.

@@ -13,11 +13,14 @@ scripts and createrepo_c with one program: a CLI and a daemon that mirror,
 filter, re-sign, rebuild and serve RPM and APT repositories.
 
 ### Repositories
-- RPM (rpm-md) and APT repositories with three strategies: `mirror`
+- RPM (rpm-md) and APT repositories with four strategies: `mirror`
   (byte-identical, optionally re-signed), `prune` (keep only the packages we
-  may and want to download, regenerate and re-sign the metadata) and
+  may and want to download, regenerate and re-sign the metadata),
   `rebuild` (metadata generated from package headers, from several remotes
-  and uploads).
+  and uploads) and `hosted` (your own uploaded packages only).
+- Hosted repositories keep every uploaded version of a package in the
+  metadata, so clients can install or go back to an older version
+  (`apt install foo=1.0-1`, `dnf downgrade foo`) until it is removed.
 - Upstreams over HTTP(S) (retries, mirror failover, resume, rate limit,
   proxy, basic/bearer auth, client certificates, mirrorlist/metalink),
   rsync (two-stage fetch, hardlink ingest, password file and SSH keys) and
@@ -61,6 +64,11 @@ filter, re-sign, rebuild and serve RPM and APT repositories.
   scheduler and sync settings and the declarations. It checks the
   configuration first, leaves the daemon untouched if it is invalid, and
   exits with 0 only on success. Paths and listeners need a restart.
+- Remotes and repositories that are created or changed in the web UI or
+  through the API are written to the daemon's own file in the configuration
+  directory (`zz-rustyrepo-managed.yaml`), whose definitions replace those
+  of the other files; a reload therefore keeps them. Deleting an object that
+  another file declares is refused with the name of that file.
 
 ### Daemon
 - Job queue with per-repository locking, cancellation and restart recovery;
@@ -76,11 +84,19 @@ filter, re-sign, rebuild and serve RPM and APT repositories.
   reports, snapshot diffs, uploads, publications, jobs, keys, access,
   storage, dependencies).
 - Three colour schemes, chosen in the UI and remembered by the browser:
-  "Fancy" (default; rusty metal plates, bolts and welds), "Boring bright"
+  "Fancy" (default; bolted rusty metal plates), "Boring bright"
   and "Boring dark". All use the font Alte DIN 1451 Mittelschrift, which is
   part of the binary like the textures (see `NOTICE` for their licences).
 - Notices for the whole session (break-glass login as root) are a bar at
   the bottom of the window.
+- The documentation is part of the program: a "Documentation" menu shows
+  the guides, and "?" links next to headlines open the matching chapter.
+- The repository form offers only the strategies and fields that fit the
+  choices made before; architectures are picked from a list or typed.
+- Repositories and remotes carry the logo of the operating system they are
+  for (set with `os`, otherwise guessed from names and URLs).
+- Headlines show where a page belongs ("Repositories / el9", "Jobs / #13");
+  the footer links to the source and credits font, texture, Rust and Claude.
 
 ### Authentication
 - Roles `viewer`, `operator` and `admin` on every route; server-side
@@ -100,6 +116,10 @@ filter, re-sign, rebuild and serve RPM and APT repositories.
 - Static binaries for x86_64 and aarch64 (musl, mimalloc), `.deb` and
   `.rpm` packages with a hardened systemd unit, multi-arch container image
   on ghcr.io. Artefacts are signed with Sigstore and carry build provenance.
+- A Docker Compose project with Traefik as reverse proxy
+  (`packaging/compose`): UI and repositories on ports 443/80, Traefik's
+  dashboard on 10443. Behind a proxy named in `auth.trusted_proxies`, the
+  content listener uses the forwarded client address for `access.allow`.
 - TLS with rustls and aws-lc-rs (post-quantum hybrid key exchange
   X25519MLKEM768 offered first).
 
@@ -107,6 +127,8 @@ filter, re-sign, rebuild and serve RPM and APT repositories.
 - Not generated: sqlite metadata databases and zchunk files (dnf and zypper
   use the XML metadata).
 - `xml:base` locations in upstream RPM metadata are refused.
-- APT `rebuild` works from uploads only; use `prune` to filter an APT
-  upstream.
+- APT repositories are generated from uploads only (`hosted`); use `prune`
+  to filter an APT upstream.
+- With a single configuration file instead of a directory, changes made in
+  the web UI are not written back and a reload overwrites declared objects.
 - No S3 storage backend yet; no rsync serving.

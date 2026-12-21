@@ -14,7 +14,7 @@ one tool that has a CLI, a REST API and a web UI.
 - **Prune and re-sign** vendor repositories that list packages you may not download
 - Filter repositories (architecture, names, newest N versions, build dates) and sign the result
 - Combine several upstreams and your own uploads into one repository (`rebuild`)
-- Host your own packages; `rustyrepo createrepo` replaces `createrepo_c`
+- Host your own packages (`hosted`): older versions stay installable; `rustyrepo createrepo` replaces `createrepo_c`
 - Dependency closure checks with lookaside repositories (like `dnf repoclosure`)
 - Scheduler, REST API, web UI with live job logs, Prometheus metrics
 - Login via LDAP (Active Directory, Samba AD, OpenLDAP), OIDC, and a break-glass `root` account
@@ -91,8 +91,7 @@ repositories:
   # Our own packages.
   internal:
     type: rpm
-    strategy: rebuild
-    sources: [upload]
+    strategy: hosted
     signing_key: repo
     publications:
       - path: internal/el9
@@ -145,8 +144,7 @@ repositories:
   # Our own .deb packages; apt.suite/component/architectures describe the result.
   internal-deb:
     type: deb
-    strategy: rebuild
-    sources: [upload]
+    strategy: hosted
     signing_key: repo
     apt:
       suite: stable
@@ -228,7 +226,10 @@ as root. The UI covers the daily work:
 - **Snapshots**: list, compare two snapshots (packages added, updated,
   removed, skipped), delete; **publications**: promote a snapshot to a pinned
   publication.
-- **Uploads** for `rebuild` repositories (drag and drop) and package removal.
+- **Uploads** for `hosted` and `rebuild` repositories (drag and drop) and
+  package removal.
+- **Documentation**: the guides are part of the program; a "?" next to a
+  headline opens the matching chapter.
 - **Jobs**: filter, live log, cancel. **Signing keys**: generate, download the
   public key, import an existing key. **Access** (admins): service tokens,
   content users, sessions; **audit log** with filters. Users of LDAP and
@@ -239,6 +240,13 @@ and remembered by the browser: **Fancy** (the default: rusty metal plates),
 **Boring bright** and **Boring dark** (plain, in the same browns). Notices
 that concern the whole session, such as the break-glass login as root, are
 shown in a bar at the bottom of the window.
+
+What you create or change in the UI is also written to the configuration
+directory (`zz-rustyrepo-managed.yaml`), so it survives a reload next to
+files managed by Puppet or Ansible. The repository form only offers what
+fits the choices made before (for example the strategy `hosted` for a
+repository of uploaded packages), and repositories carry the logo of the
+operating system they are for.
 
 The UI is a set of static files in the binary that uses the REST API with the
 session cookie, so it can do exactly what the API allows for your role. It
@@ -306,6 +314,11 @@ docker exec -i rustyrepo rustyrepo root reset-password    # or RUSTYREPO_ROOT_PA
 docker exec rustyrepo rustyrepo token create ci --role operator
 ```
 
+[`packaging/compose`](packaging/compose) is a Docker Compose project that
+puts the image behind Traefik: web UI and repositories on ports 443 and 80
+with TLS, Traefik's dashboard on 10443 (see the
+[administration guide](docs/admin-guide.md#docker-compose-with-traefik)).
+
 In the image the master key lives in the volume (`secrets/master.key`); back
 the volume up. Build everything locally with `packaging/build-packages.sh` and
 test install/upgrade/remove on all distributions with
@@ -315,7 +328,8 @@ test install/upgrade/remove on all distributions with
 
 BSD 3-Clause, see [LICENSE](LICENSE).
 
-The font and the rust textures of the web UI have their own licences (SIL
-Open Font License 1.1; Magnific free licence with attribution: "designed by
-ArthurHidden - Magnific.com"). See [NOTICE](NOTICE) and
+The font, the rust textures and the operating system logos of the web UI
+have their own licences (SIL Open Font License 1.1; Magnific free licence
+with attribution: "designed by ArthurHidden - Magnific.com"; CC0 for the
+logo files from Simple Icons, whose logos are trademarks of their owners). See [NOTICE](NOTICE) and
 [crates/rr-web/ui/assets/README.md](crates/rr-web/ui/assets/README.md).

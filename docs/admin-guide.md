@@ -190,6 +190,77 @@ docker exec rustyrepo rustyrepo reload      # after a change of a mounted file
 - Files referenced by the configuration (`gpg_keys`, `password_file`,
   `ssh_key`, `secret_key_file`, ...) must be visible inside the container:
   mount them read-only.
+- Changes made in the web UI or through the API are written to
+  `/etc/rustyrepo/conf.d/zz-rustyrepo-managed.yaml`
+  ([section 6](#changes-made-in-the-web-ui-or-through-the-api)). In the
+  image that file is a link to `/var/lib/rustyrepo/config/` in the volume,
+  so the other configuration files can stay mounted read-only.
+
+### Docker Compose with Traefik
+
+`packaging/compose/` in the source repository holds a Compose project that
+runs the image behind [Traefik](https://traefik.io/traefik/) as reverse
+proxy, so that everything is reachable on the standard ports with TLS:
+
+| Address | What |
+|---|---|
+| `https://<host>/` | Web UI and REST API (`/ui`, `/api`; `/` leads to the UI). Plain HTTP requests for them are redirected to HTTPS. |
+| `http://<host>/<publication>` and `https://<host>/<publication>` | The published repositories, for `dnf` and `apt`. |
+| `https://<host>:10443/` | Traefik's own dashboard, behind a login of its own. |
+
+Files:
+
+| File | Purpose |
+|---|---|
+| `docker-compose.yml` | The two services, their network and the routing rules (labels). |
+| `conf.d/50-compose.yaml` | Rustyrepo settings of this setup; mounted into `/etc/rustyrepo/conf.d`. |
+| `traefik/dynamic/tls.yaml` | The certificate Traefik uses. |
+| `certs/tls.crt`, `certs/tls.key` | Your certificate (with its chain) and key. You provide them. |
+| `traefik/dashboard-users` | Logins for the Traefik dashboard (htpasswd format). You create it. |
+
+```sh
+cd packaging/compose                              # or a copy of this directory
+htpasswd -nB admin > traefik/dashboard-users      # asks for the dashboard password
+cp /path/to/fullchain.pem certs/tls.crt
+cp /path/to/privkey.pem   certs/tls.key
+$EDITOR conf.d/50-compose.yaml                    # who may log in as root
+docker compose up -d
+docker compose exec -T rustyrepo rustyrepo root reset-password    # reads the password from standard input
+docker compose exec rustyrepo rustyrepo key generate repo --uid "Example Repo Signing <repo@example.com>"
+```
+
+Notes:
+
+- `traefik/dashboard-users` must exist before the first start; otherwise
+  Docker creates a directory with that name and the dashboard stays locked.
+  `htpasswd` is in the package `apache2-utils` (Debian, Ubuntu) or
+  `httpd-tools` (EL).
+- Without `certs/tls.crt` and `certs/tls.key` Traefik answers with a
+  self-signed certificate, which is enough for a first look. For
+  certificates from Let's Encrypt, configure a certificate resolver as
+  described in the Traefik documentation instead of `tls.yaml`.
+- The UI and the repositories share one host name. Requests for `/`, `/ui`
+  and `/api/` go to the admin listener, everything else to the content
+  listener, so publications must not be called `ui` or `api`. To use two
+  host names instead, replace the path rules in `docker-compose.yml` by
+  `Host(...)` rules.
+- The ports 8080 and 8081 of the container are not published; `/metrics`,
+  `/healthz` and `/readyz` of the admin listener are not routed and stay
+  reachable only inside the Compose network.
+- `conf.d/50-compose.yaml` names Traefik's network in
+  `auth.trusted_proxies`. Rustyrepo then takes the client address from the
+  `X-Forwarded-For` header that Traefik sets: for `auth.root.allow`, login
+  rate limits, the audit log and for publications with `access.allow`. Keep
+  the subnet there and in `docker-compose.yml` the same.
+- The break-glass account `root` is limited to the networks in
+  `auth.root.allow`; the file starts with the private IPv4 ranges. Narrow
+  it down.
+- Traefik reads the container labels through the Docker socket (mounted
+  read-only). Access to that socket is equivalent to root on the host; use a
+  socket proxy if Traefik should not have it.
+- Apply changes of the configuration with
+  `docker compose exec rustyrepo rustyrepo reload`. Upgrade with
+  `docker compose pull && docker compose up -d`.
 
 ## 3. File layout and the systemd unit
 
@@ -735,11 +806,12 @@ How declarations are applied (at daemon start, on reload, and by
   deleted because it is absent from the files: delete with
   `rustyrepo repo delete` and `rustyrepo remote delete` (or the API or web
   UI), and remove the declaration, otherwise the object comes back.
-- The declarations are applied again at every start and reload. A change
-  made to a declared remote or repository through the web UI, the API or
-  `apply -f` is therefore overwritten at the next reload or start: change
-  declared objects in the files. Objects that are not declared are left
-  alone.
+- The declarations are applied again at every start and reload. Changes
+  made in the web UI or through the API are written to the configuration
+  directory as well, so that they stay (next section). A change made with
+  `rustyrepo apply -f` on the server, without the daemon, is not: it is
+  overwritten at the next reload or start if the object is declared.
+  Objects that are not declared are left alone.
 - A repository's publications are replaced by the declared list:
   publications that are no longer listed are unpublished.
 - Signing keys named in `signing_key` must exist (`rustyrepo key generate`,
@@ -759,6 +831,59 @@ How declarations are applied (at daemon start, on reload, and by
   key file is missing), the error is logged and the daemon starts anyway
   with what is in the database. On `rustyrepo reload` the error is reported
   and the exit code is non-zero.
+
+### Changes made in the web UI or through the API
+
+When the daemon runs with a configuration directory, it keeps one file in
+it for itself: `zz-rustyrepo-managed.yaml`. Whenever a remote or repository
+is created or changed in the web UI or through the API (`POST /api/v1/apply`,
+also `rustyrepo apply --server`), its definition is written there. The
+configuration directory therefore stays the complete description of the
+system, and a reload does not undo what was done in the UI.
+
+```yaml
+# /etc/rustyrepo/conf.d/zz-rustyrepo-managed.yaml (written by rustyrepo)
+repositories:
+  rocky9-baseos:
+    remotes: [rocky9-baseos]
+    strategy: mirror
+    schedule: 30 5 * * *
+    publications:
+      - path: rocky/9/BaseOS/x86_64/os
+        follow: latest
+```
+
+- The file is read last, whatever the other files are called, and a
+  definition in it replaces the definition of the same name in the other
+  files **as a whole** (it is not merged key by key). After a repository was
+  edited in the UI, later changes to its definition in, say, a file managed
+  by Puppet have no effect; the daemon logs which definitions are replaced
+  at every start and reload.
+- To hand an object back to the other files, move the change into them,
+  delete its entry from `zz-rustyrepo-managed.yaml` and run
+  `rustyrepo reload`. With Puppet or Ansible, do not let the tool purge or
+  manage this file.
+- The file may only contain `remotes` and `repositories`. Settings in it are
+  rejected, so that the daemon cannot change its own settings (listeners,
+  authentication).
+- Passwords and tokens are not written to the file: they stay encrypted in
+  the database and the file says `<redacted>`.
+- Deleting in the UI or through the API removes the entry from the file. An
+  object that another file declares cannot be deleted there (the next reload
+  would create it again): the request is refused with the name of the file.
+  Remove the declaration, reload, then delete.
+- Unpublishing a path in the UI is temporary by design: the publication
+  comes back when its repository is saved or the configuration is reloaded.
+  To remove a publication for good, remove it from the repository.
+- The daemon's user must be able to write the file. The packages create it
+  with the right owner and allow the unit to write it (and nothing else
+  below `/etc`). In a container, mount the configuration directory writable
+  or mount a writable file at that path. If the file cannot be written, the
+  change still takes effect and the UI shows a warning; it is then lost at
+  the next reload if the object is declared in another file.
+- With a single configuration file (`-c file.yaml` or the legacy TOML file)
+  nothing is written back; declared objects are then overwritten by the
+  file at every reload.
 
 ### `rustyrepo apply` and `rustyrepo export`
 
@@ -817,25 +942,42 @@ rustyrepo export > /etc/rustyrepo/conf.d/60-repos.yaml
 |---|---|---|
 | (name) | required | The key of the mapping: the repository name. |
 | `type` | from the remotes | `rpm` or `deb`; required without remotes. All remotes must have the same type. |
-| `remotes` | `[]` | Remote names. `mirror` and `prune` take exactly one; RPM `rebuild` takes several in priority order. |
-| `sources` | `[]` | `[upload]` accepts uploaded packages (strategy `rebuild`). |
-| `strategy` | `mirror` | `mirror`, `prune` or `rebuild` (below). |
+| `os` | guessed | Operating system the packages are for, e.g. `debian`, `ubuntu`, `almalinux`, `rockylinux`, `redhat`, `centos`, `fedora`, `opensuse`, `suse`. Only used for the logo next to the name in the web UI, which otherwise guesses from the names, the upstream URL and the publication paths. |
+| `remotes` | `[]` | Remote names. `mirror` and `prune` take exactly one; RPM `rebuild` takes several in priority order; `hosted` takes none. |
+| `sources` | `[]` | `[upload]` lets a `rebuild` repository accept uploaded packages as well. Not needed for `hosted`. |
+| `strategy` | `mirror` | `mirror`, `prune`, `rebuild` or `hosted` ([below](#strategies)). |
 | `resign` | `false` | `mirror` only: replace the upstream metadata signature with ours. Needs `signing_key`. |
-| `signing_key` | none | Signing key name. Required for `prune`, `resign`; used by `rebuild`. |
+| `signing_key` | none | Signing key name. Required for `prune`, `resign`; used by `rebuild` and `hosted` (without it their metadata is not signed). |
 | `filters` | none | Package selection (below). `prune` and `rebuild` only. |
 | `schedule` | none | Cron expression; the daemon syncs the repository at these times. |
 | `retention` | `snapshots: 10` | Snapshots to keep. Older ones are deleted after a sync; published snapshots are always kept. |
 | `publications` | `[]` | Publications (below). |
 | `upload_gpg_keys` | `[]` | RPM uploads must be signed by one of these keys. Not supported for APT. |
-| `apt` | see below | APT `rebuild`: properties of the generated repository. |
+| `apt` | see below | APT `rebuild` and `hosted`: properties of the generated repository. |
 
-Strategies:
+#### Strategies
+
+Which strategy fits depends on where the packages come from:
+
+| Packages come from | Strategies |
+|---|---|
+| one remote | `mirror`, `prune`, `rebuild` (RPM) |
+| several remotes, or remotes and uploads (RPM) | `rebuild` |
+| uploads only | `hosted` |
+
+The web UI offers only the strategies and fields that fit the choices made
+before.
 
 | Strategy | What it does | Constraints |
 |---|---|---|
 | `mirror` | Byte-identical copy of the upstream repository with its metadata and signature. With `resign: true` the metadata signature is replaced by ours. | One remote, no uploads, no filters. Any inaccessible package fails the sync. |
 | `prune` | Keeps the packages that pass the filters and that upstream lets us download; rewrites the metadata for exactly that set and signs it with our key. RPM: primary, filelists, other, updateinfo and modules are pruned; sqlite databases, zchunk files and delta RPM metadata are dropped. APT: `Contents`, `dep11` and `cnf` indices are dropped. | One remote, no uploads, `signing_key` required. |
-| `rebuild` | Generates the metadata from the package headers. RPM: from several remotes (a package is taken from the first remote that has it; updateinfo, comps and modules are merged) and/or uploads. APT: from uploads only. | APT `rebuild` cannot have remotes; use `prune` to filter an APT upstream. |
+| `rebuild` | Generates the metadata from the package headers. RPM: from several remotes (a package is taken from the first remote that has it; updateinfo, comps and modules are merged) and/or uploads. | APT `rebuild` cannot have remotes; use `prune` to filter an APT upstream and `hosted` for your own packages. |
+| `hosted` | A repository of your own packages: no upstream, the metadata is generated from the uploaded files (RPM and APT). Every upload or removal creates a snapshot at once. All uploaded versions of a package stay in the repository until they are removed, so clients can install or go back to an older version ([Upload and remove packages](#upload-and-remove-packages)). | No remotes; `type` is required. |
+
+A repository without remotes that was defined as `strategy: rebuild` with
+`sources: [upload]` (the spelling before `hosted` existed) keeps working
+and behaves the same.
 
 `filters`:
 
@@ -856,7 +998,7 @@ Strategies:
 | `follow` | `latest`: follows the newest snapshot after every sync. Omitted: pinned; it stays empty until a snapshot is promoted with `rustyrepo publish`. |
 | `access` | A mapping with `allow` (client networks, e.g. `[10.0.0.0/8, 2001:db8::/32]`) and/or `users` (content users, HTTP basic auth, `rustyrepo content-user set`). If both are given, a client must pass both. |
 
-`apt` (APT `rebuild`):
+`apt` (APT `hosted`):
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -925,8 +1067,7 @@ repositories:
   # Internal RPM packages, uploaded by CI, signed with our key.
   internal-el9:
     type: rpm
-    strategy: rebuild
-    sources: [upload]
+    strategy: hosted
     signing_key: repo
     publications:
       - path: internal/el9
@@ -1088,18 +1229,35 @@ rustyrepo unpublish rocky/9/BaseOS/x86_64/prod
 
 ### Upload and remove packages
 
-For repositories with `strategy: rebuild` and `sources: [upload]`:
+For repositories with `strategy: hosted`, or `strategy: rebuild` with
+`sources: [upload]`:
 
 ```sh
 rustyrepo upload internal-el9 ./build/*.rpm
 rustyrepo upload --replace internal-el9 ./build/foo-1.0-1.el9.x86_64.rpm   # same file name, new content
 rustyrepo repo uploads internal-el9
-rustyrepo remove internal-el9 'foo-debuginfo*'      # path, NEVRA or name glob
+rustyrepo remove internal-el9 'foo-debuginfo*'      # path, or glob for file name, NEVRA or package name
 ```
 
 Each upload or removal rebuilds the metadata and creates a snapshot right
 away. Uploading an identical file is a no-op; a different file with the same
 name needs `--replace`. With `--server`, the files are sent to the daemon.
+
+Uploading a new version does not remove the older ones. The metadata lists
+every uploaded version, so clients install the newest by default and can
+still ask for another one:
+
+```sh
+apt list -a foo                  # every version the repository has
+apt install foo=1.0-1            # install or go back to this version
+dnf --showduplicates list foo
+dnf install foo-1.0-1.el9        # or: dnf downgrade foo
+```
+
+(Tools like reprepro keep one version of a package per distribution, which
+is why older versions disappear there.) Versions leave the repository only
+when you remove them: `rustyrepo remove internal-debian 'foo_1.0-1_amd64.deb'`
+or the "Uploads" tab of the repository in the web UI.
 
 ### Garbage collection
 
@@ -1182,7 +1340,9 @@ rustyrepo remote delete epel9
 ```
 
 Delete the repositories that use a remote before deleting the remote; the
-CLI does not check this.
+CLI does not check this. If the object is declared in a configuration file,
+remove the declaration as well, or it is created again at the next reload
+(the web UI and the API refuse such a deletion and name the file).
 
 ### Access to the content listener
 

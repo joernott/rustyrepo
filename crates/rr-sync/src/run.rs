@@ -27,10 +27,12 @@ pub async fn sync_repository(ctx: &Context, name: &str, opts: &SyncOptions) -> R
         let format = format_of(&row)?;
         if spec.remotes.is_empty() {
             return match (format, spec.strategy) {
-                (Format::Rpm, Strategy::Rebuild) => {
+                (Format::Rpm, Strategy::Rebuild | Strategy::Hosted) => {
                     crate::rpm_rebuild::sync_rebuild(ctx, &row, &spec, Vec::new(), opts.force, opts.job_id).await
                 }
-                (Format::Deb, Strategy::Rebuild) => crate::deb::sync_rebuild(ctx, &row, &spec, opts.job_id).await,
+                (Format::Deb, Strategy::Rebuild | Strategy::Hosted) => {
+                    crate::deb::sync_rebuild(ctx, &row, &spec, opts.job_id).await
+                }
                 _ => Err(SyncError::Config(format!("repository {name} has no remote to sync from"))),
             };
         }

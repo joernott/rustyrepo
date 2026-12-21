@@ -78,6 +78,15 @@ fn now_ms() -> i64 {
 
 /// Applies the declarations of the configuration files.
 async fn apply_declared(ctx: &rr_sync::Context, loaded: &Loaded) -> Result<Vec<(String, String, String)>, String> {
+    for (collection, name, file) in &loaded.overridden {
+        info!(
+            collection,
+            name,
+            file = %file.display(),
+            "the definition in this file is replaced by a change made through the UI or API ({})",
+            rr_core::config_load::MANAGED_FILE
+        );
+    }
     if loaded.declared.is_empty() {
         return Ok(Vec::new());
     }
@@ -148,6 +157,7 @@ impl Reloader {
 
         self.log.apply(new.log.format, &new.log.level, &rr_core::logging::daemon_target(&new.log))?;
         self.ctx.set_config(new);
+        self.state.set_managed_config(loaded.managed.clone());
         if let Err(e) = self.state.reload_config() {
             // E.g. an unreadable LDAP CA file: keep the old settings as a whole.
             self.ctx.set_config((*old).clone());
@@ -219,6 +229,7 @@ pub async fn serve(loaded: Loaded, given: Option<PathBuf>, logs: JobLogs, log: L
     let runner = JobRunner::new(ctx.clone(), logs);
     runner.recover().await.context("recovering interrupted jobs")?;
     let state = AppState::new(runner.clone()).await?;
+    state.set_managed_config(loaded.managed.clone());
     // LDAP/OIDC problems do not stop the daemon: root and tokens still work.
     if let Some(l) = &state.auth().ldap
         && let Err(e) = l.ready().await

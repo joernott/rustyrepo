@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use rr_core::model::{Format, Strategy};
+use rr_core::model::Format;
 use rr_db::UploadRow;
 use rr_pgp::Keyring;
 use rr_rpm::vercmp::glob_match;
@@ -29,9 +29,9 @@ async fn check_repo(
     name: &str,
 ) -> Result<(rr_db::RepositoryRow, rr_core::model::RepositorySpec, Format)> {
     let (row, spec) = ctx.repository_spec(name).await?;
-    if spec.strategy != Strategy::Rebuild || !spec.sources.iter().any(|s| s == "upload") {
+    if !spec.accepts_uploads() {
         return Err(SyncError::Config(format!(
-            "repository {name} does not accept uploads (needs strategy = \"rebuild\" and sources = [\"upload\"])"
+            "repository {name} does not accept uploads (needs strategy hosted, or strategy rebuild with sources: [upload])"
         )));
     }
     let format = format_of(&row)?;
@@ -169,7 +169,8 @@ pub async fn upload(
     Ok(report)
 }
 
-/// Removes uploaded packages matching a path, NEVRA or name glob.
+/// Removes uploaded packages matching a path, or a glob for the file name,
+/// the NEVRA (`name_version_arch` for APT) or the package name.
 pub async fn remove(ctx: &Context, repo: &str, patterns: &[String], opts: &SyncOptions) -> Result<UploadReport> {
     let (row, _, format) = check_repo(ctx, repo).await?;
     let mut report = UploadReport::default();
@@ -182,9 +183,10 @@ pub async fn remove(ctx: &Context, repo: &str, patterns: &[String], opts: &SyncO
             } else {
                 u.nevra.rsplitn(3, '-').nth(2).unwrap_or(&u.nevra).to_string()
             };
-            let hit = patterns
-                .iter()
-                .any(|p| *p == u.path || *p == u.nevra || glob_match(p, &name) || glob_match(p, &u.nevra));
+            let file = u.path.rsplit('/').next().unwrap_or(&u.path);
+            let hit = patterns.iter().any(|p| {
+                *p == u.path || *p == u.nevra || glob_match(p, &name) || glob_match(p, &u.nevra) || glob_match(p, file)
+            });
             if hit {
                 ctx.db.delete_upload(row.id, &u.path).await?;
                 report.removed.push(u.path);

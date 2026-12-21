@@ -19,6 +19,10 @@ for (const scheme of ['fancy', 'bright', 'dark']) {
       ['remote', '#/remotes/fixtures'],
       ['remote-edit', '#/remotes/fixtures/edit'],
       ['repository-edit', '#/repositories/el9/edit'],
+      ['repository-new', '#/repositories/new'],
+      ['repositories', '#/repositories'],
+      ['docs', '#/docs'],
+      ['docs-guide', '#/docs/admin-guide/strategies'],
       ['publications', '#/publications'],
       ['keys', '#/keys'],
       ['jobs', '#/jobs'],
@@ -28,7 +32,7 @@ for (const scheme of ['fancy', 'bright', 'dark']) {
     for (const [name, hash] of pages) {
       await page.goto(`/ui/${hash}`);
       await page.waitForLoadState('networkidle');
-      await page.screenshot({ path: `results/screenshots/${scheme}-${name}.png`, fullPage: true });
+      await page.screenshot({ path: `results/screenshots/${scheme}-${name}.png`, fullPage: !name.startsWith('docs-') });
     }
     await page.goto('/ui/#/jobs');
     await page.locator('tbody a').first().click();

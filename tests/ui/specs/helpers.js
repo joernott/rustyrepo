@@ -29,7 +29,7 @@ export async function logout(page) {
 
 /** Waits on the job page until the job has finished; returns its state. */
 export async function finishedJob(page) {
-  await expect(page.getByRole('heading', { name: /^Job #\d+$/ })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /^Jobs \/ #\d+$/ })).toBeVisible();
   const badge = page.locator('.head .badge');
   await expect(badge).toHaveText(/succeeded|warning|failed|cancelled/, { timeout: 60_000 });
   return badge.textContent();
