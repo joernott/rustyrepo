@@ -2462,6 +2462,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "rr-jobs"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "rr-core",
+ "rr-db",
+ "rr-store",
+ "rr-sync",
+ "rr-testkit",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "rr-pgp"
 version = "0.1.0"
 dependencies = [
