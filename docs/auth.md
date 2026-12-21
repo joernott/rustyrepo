@@ -2,9 +2,11 @@
 
 This guide covers who can log in to the admin listener (web UI and REST API)
 and to the content listener, and what each identity may do. Settings live in
-the `[auth]` section of the bootstrap configuration
-(`/etc/rustyrepo/rustyrepo.toml`). The [admin guide](admin-guide.md) covers
-installation and the rest of the configuration. The [API reference](api.md)
+the `auth` mapping of the configuration, a directory of YAML files
+(`/etc/rustyrepo/conf.d`); put them into a file of their own, for example
+`20-auth.yaml`. They take effect with `rustyrepo reload`, without a restart.
+The [admin guide](admin-guide.md) covers installation, the configuration
+directory and the rest of the configuration. The [API reference](api.md)
 lists every route with its required role. [Security notes](security.md)
 describes the threat model.
 
@@ -55,27 +57,42 @@ do no more than the user's role allows.
 
 ## Common settings
 
-```toml
-[auth]
-public_url = "https://rustyrepo.example.com"  # the admin listener as browsers see it; needed for OIDC
-session_lifetime = "12h"       # absolute lifetime of a web session
-session_idle = "1h"            # a session ends after this long without a request
-secure_cookies = true          # set false only for plain HTTP on a host other than localhost
-max_token_lifetime = "90d"     # the longest lifetime of a personal token
-max_failures = 5               # failed password logins before a lockout
-lockout = "15m"                # the longest lockout; the lockout doubles with every further failure
-trusted_proxies = ["10.0.0.5/32"]  # reverse proxies whose X-Forwarded-For is used
+```yaml
+# /etc/rustyrepo/conf.d/20-auth.yaml
+auth:
+  public_url: https://rustyrepo.example.com  # the admin listener as browsers see it; needed for OIDC
+  session_idle: 8h               # a login ends after this long without a request
+  session_lifetime: 12h          # absolute lifetime of a web session
+  secure_cookies: true           # set false only for plain HTTP on a host other than localhost
+  max_token_lifetime: 90d        # the longest lifetime of a personal token
+  max_failures: 5                # failed password logins before a lockout
+  lockout: 15m                   # the longest lockout; the lockout doubles with every further failure
+  trusted_proxies: [10.0.0.5/32] # reverse proxies whose X-Forwarded-For is used
 ```
 
-Durations take a number and a unit, for example `90s`, `15m`, `12h` or `90d`.
+The values shown are the defaults, except `public_url` and
+`trusted_proxies`. Durations take a number and a unit (`s`, `m` or `min`,
+`h`, `d`, `w`), for example `90s`, `15m`, `480min`, `12h` or `90d`.
 `rustyrepo config check` rejects invalid values.
+
+**Staying logged in.** `session_idle` decides how long a user stays logged
+in without using the web UI: the default `8h` (480 minutes) covers a working
+day. `session_lifetime` is the upper limit whatever the activity. See
+[Web UI sessions](#web-ui-sessions).
+
+**Applying changes.** After a change run `rustyrepo reload` (or
+`systemctl reload rustyrepo`). It validates the configuration first and
+leaves the daemon alone if it is invalid. All `auth` settings, including
+LDAP and OIDC, take effect without a restart; sessions, failed-login
+counters and logins in progress are kept.
 
 **Lockout.** Failed password logins (root and LDAP) are counted per user name
 and per source address. After `max_failures` failures the key is locked for
 1 s, and each further failure doubles the lockout, up to `lockout`. A
 successful login clears the count. The counters are kept in memory, so a
-restart clears them. A locked login gets HTTP 429 with `Retry-After`, and the
-attempt is written to the audit log as `auth.login.locked`.
+restart clears them (a reload does not). A locked login gets HTTP 429 with
+`Retry-After`, and the attempt is written to the audit log as
+`auth.login.locked`.
 
 **Reverse proxies.** If the admin listener is behind a proxy, list the proxy
 in `trusted_proxies`. Without it, every client appears to come from the
@@ -108,8 +125,10 @@ token or role mapping.
   `127.0.0.0/8` and `::1/128`). The check runs at login and again on every
   request of a root session. `GET /api/v1/auth/providers` tells the login page
   whether to offer root to this client.
-- **Sessions.** Root sessions last `auth.root.session_lifetime` (default
-  `15m`). `session_idle` also applies.
+- **Sessions.** Root sessions follow `auth.session_lifetime` and
+  `auth.session_idle` like every other session. Set
+  `auth.root.session_lifetime` to give root a shorter absolute lifetime, for
+  example `15m`; [security.md](security.md) recommends that for production.
 - **No tokens.** Root cannot create personal tokens. `rustyrepo login -u root`
   is refused.
 - **Alerts.** Every attempt, successful or not, is logged at WARN level and
@@ -119,11 +138,13 @@ token or role mapping.
   `{"event": "root_login", "success": …, "reason": …, "ip": …, "at": <unix
   time>, "host": <admin listen address>}`.
 
-```toml
-[auth.root]
-allow = ["127.0.0.0/8", "::1/128", "192.0.2.0/28"]   # loopback plus an admin network
-session_lifetime = "15m"
-webhook = "https://alerts.example.com/hooks/rustyrepo"
+```yaml
+# /etc/rustyrepo/conf.d/20-auth.yaml
+auth:
+  root:
+    allow: [127.0.0.0/8, "::1/128", 192.0.2.0/28]   # loopback plus an admin network
+    session_lifetime: 15m
+    webhook: https://alerts.example.com/hooks/rustyrepo
 ```
 
 If you reach the admin listener through an SSH tunnel, the client address is
@@ -173,7 +194,7 @@ in. The principal name is the user's `sAMAccountName` (AD) or `uid`
   memberships only. OpenLDAP needs the `memberof` overlay for it.
 - `search` searches `group_base` with `group_filter`. Use it for
   `groupOfNames`, `groupOfUniqueNames` and `posixGroup` without the overlay.
-- `nested` works with `kind = "active-directory"` only. It finds all groups,
+- `nested` works with `kind: active-directory` only. It finds all groups,
   nested ones included, with the AD matching rule `LDAP_MATCHING_RULE_IN_CHAIN`
   (`member:1.2.840.113556.1.4.1941:=`). Only groups below `group_base` are
   found, so in large directories point `group_base` at the OU that holds the
@@ -191,10 +212,10 @@ The highest matching role wins. Plain names are shorter but also match a
 group with the same CN in any other OU. Use full DNs if people you do not
 fully trust can create groups in your directory.
 
-**TLS.** Use `ldaps://` or `starttls = true`. A plain `ldap://` URL without
+**TLS.** Use `ldaps://` or `starttls: true`. A plain `ldap://` URL without
 StartTLS sends the service account password and user passwords unencrypted;
 rustyrepo refuses it unless the host is a loopback address or you set
-`allow_plaintext = true`.
+`allow_plaintext: true`.
 Certificates are verified with rustls:
 
 - The certificate must name the host in `subjectAltName`. rustls does not
@@ -213,16 +234,21 @@ printf '%s\n' 'S3rvice-Pa55word' > /etc/rustyrepo/ldap.pw
 
 ### Samba AD
 
-```toml
-[auth.ldap]
-kind = "active-directory"
-urls = ["ldaps://dc1.example.com", "ldaps://dc2.example.com"]
-ca_file = "/etc/rustyrepo/samba-ca.pem"
-bind_dn = "CN=svc-rustyrepo,CN=Users,DC=example,DC=com"
-bind_password_file = "/etc/rustyrepo/ldap.pw"
-user_base = "DC=example,DC=com"
-# group_lookup defaults to "nested"
-roles = { admin = ["CN=rr-admins,OU=Groups,DC=example,DC=com"], operator = ["CN=rr-operators,OU=Groups,DC=example,DC=com"], viewer = ["CN=rr-viewers,OU=Groups,DC=example,DC=com"] }
+```yaml
+# /etc/rustyrepo/conf.d/20-auth.yaml
+auth:
+  ldap:
+    kind: active-directory
+    urls: [ldaps://dc1.example.com, ldaps://dc2.example.com]
+    ca_file: /etc/rustyrepo/samba-ca.pem
+    bind_dn: CN=svc-rustyrepo,CN=Users,DC=example,DC=com
+    bind_password_file: /etc/rustyrepo/ldap.pw
+    user_base: DC=example,DC=com
+    # group_lookup defaults to nested
+    roles:
+      admin: ["CN=rr-admins,OU=Groups,DC=example,DC=com"]
+      operator: ["CN=rr-operators,OU=Groups,DC=example,DC=com"]
+      viewer: ["CN=rr-viewers,OU=Groups,DC=example,DC=com"]
 ```
 
 By default (`ldap server require strong auth = yes`), Samba refuses simple
@@ -236,23 +262,28 @@ groups, a disabled account and a wrong service password
 
 ### Windows Active Directory
 
-```toml
-[auth.ldap]
-kind = "active-directory"
-urls = ["ldaps://dc1.example.com:636", "ldaps://dc2.example.com:636"]
-ca_file = "/etc/rustyrepo/example-root-ca.pem"   # the enterprise root CA, Base-64 (PEM) export
-bind_dn = "CN=svc-rustyrepo,OU=Service Accounts,DC=example,DC=com"
-bind_password_file = "/etc/rustyrepo/ldap.pw"
-user_base = "OU=Staff,DC=example,DC=com"
-user_filter = "(&(objectCategory=person)(objectClass=user)(sAMAccountName={username}))"
-group_lookup = "nested"
-group_base = "OU=Groups,DC=example,DC=com"
-timeout = "5s"
-roles = { admin = ["CN=rustyrepo-admins,OU=Groups,DC=example,DC=com"], operator = ["CN=rustyrepo-operators,OU=Groups,DC=example,DC=com"], viewer = ["CN=rustyrepo-viewers,OU=Groups,DC=example,DC=com"] }
+```yaml
+# /etc/rustyrepo/conf.d/20-auth.yaml
+auth:
+  ldap:
+    kind: active-directory
+    urls: ["ldaps://dc1.example.com:636", "ldaps://dc2.example.com:636"]
+    ca_file: /etc/rustyrepo/example-root-ca.pem   # the enterprise root CA, Base-64 (PEM) export
+    bind_dn: CN=svc-rustyrepo,OU=Service Accounts,DC=example,DC=com
+    bind_password_file: /etc/rustyrepo/ldap.pw
+    user_base: OU=Staff,DC=example,DC=com
+    user_filter: "(&(objectCategory=person)(objectClass=user)(sAMAccountName={username}))"
+    group_lookup: nested
+    group_base: OU=Groups,DC=example,DC=com
+    timeout: 5s
+    roles:
+      admin: ["CN=rustyrepo-admins,OU=Groups,DC=example,DC=com"]
+      operator: ["CN=rustyrepo-operators,OU=Groups,DC=example,DC=com"]
+      viewer: ["CN=rustyrepo-viewers,OU=Groups,DC=example,DC=com"]
 ```
 
 - Users log in with their `sAMAccountName` (`alice`), not `EXAMPLE\alice`. To
-  also accept the UPN, use `user_filter = "(&(objectCategory=person)(objectClass=user)(|(sAMAccountName={username})(userPrincipalName={username})))"`.
+  also accept the UPN, use `user_filter: "(&(objectCategory=person)(objectClass=user)(|(sAMAccountName={username})(userPrincipalName={username})))"`.
   The principal is always the lower-case `sAMAccountName`.
 - LDAPS needs a domain controller certificate, for example from AD Certificate
   Services. Export the issuing root CA as "Base-64 encoded X.509" for
@@ -272,30 +303,38 @@ before 1.0.
 
 With the `memberof` overlay:
 
-```toml
-[auth.ldap]
-kind = "openldap"
-urls = ["ldap://ldap1.example.org", "ldap://ldap2.example.org"]
-starttls = true
-ca_file = "/etc/rustyrepo/ldap-ca.pem"
-bind_dn = "cn=rustyrepo,ou=services,dc=example,dc=org"
-bind_password_file = "/etc/rustyrepo/ldap.pw"
-user_base = "ou=people,dc=example,dc=org"
-# group_lookup defaults to "member-of"
-roles = { admin = ["cn=rr-admins,ou=groups,dc=example,dc=org"], operator = ["cn=rr-operators,ou=groups,dc=example,dc=org"], viewer = ["cn=staff,ou=groups,dc=example,dc=org"] }
+```yaml
+# /etc/rustyrepo/conf.d/20-auth.yaml
+auth:
+  ldap:
+    kind: openldap
+    urls: [ldap://ldap1.example.org, ldap://ldap2.example.org]
+    starttls: true
+    ca_file: /etc/rustyrepo/ldap-ca.pem
+    bind_dn: cn=rustyrepo,ou=services,dc=example,dc=org
+    bind_password_file: /etc/rustyrepo/ldap.pw
+    user_base: ou=people,dc=example,dc=org
+    # group_lookup defaults to member-of
+    roles:
+      admin: ["cn=rr-admins,ou=groups,dc=example,dc=org"]
+      operator: ["cn=rr-operators,ou=groups,dc=example,dc=org"]
+      viewer: ["cn=staff,ou=groups,dc=example,dc=org"]
 ```
 
 Without the overlay, search the groups instead. For `groupOfNames`:
 
-```toml
-group_lookup = "search"
-group_base = "ou=groups,dc=example,dc=org"
-group_filter = "(&(objectClass=groupOfNames)(member={dn}))"
+```yaml
+auth:
+  ldap:
+    # ... as above, plus:
+    group_lookup: search
+    group_base: ou=groups,dc=example,dc=org
+    group_filter: "(&(objectClass=groupOfNames)(member={dn}))"
 ```
 
-For `posixGroup` (members listed by `memberUid`), use `group_filter =
+For `posixGroup` (members listed by `memberUid`), use `group_filter:
 "(&(objectClass=posixGroup)(memberUid={username}))"`. Nested groups are not
-resolved for OpenLDAP. `group_lookup = "nested"` is refused there.
+resolved for OpenLDAP. `group_lookup: nested` is refused there.
 
 ## OIDC
 
@@ -319,7 +358,7 @@ reached, OIDC logins fail with HTTP 503. Root, LDAP and tokens keep working.
 | `issuer` | required | issuer URL; must equal the `issuer` in the discovery document (a trailing `/` is ignored) |
 | `client_id` | required | |
 | `client_secret_file` | none | for confidential clients; without it the client is public and relies on PKCE |
-| `scopes` | `["openid", "profile", "email"]` | must contain `openid` |
+| `scopes` | `[openid, profile, email]` | must contain `openid` |
 | `username_claim` | `preferred_username` | the principal becomes `oidc:<value>`; falls back to `sub` |
 | `roles_claim` | `groups` | claim with group or role names; dotted paths reach into objects (`realm_access.roles`) |
 | `roles` | required | `admin`, `operator`, `viewer`: lists of claim values |
@@ -367,22 +406,25 @@ Client settings (Keycloak 26):
   token claim name `groups` and "Add to ID token" on. With "Full group path"
   on, the values look like `/rr-admins`.
 
-```toml
-[auth]
-public_url = "https://rustyrepo.example.com"
-
-[auth.oidc]
-issuer = "https://sso.example.com/realms/example"
-client_id = "rustyrepo"
-client_secret_file = "/etc/rustyrepo/oidc.secret"
-roles_claim = "groups"
-roles = { admin = ["/rr-admins"], operator = ["/rr-operators"], viewer = ["/rr-viewers"] }
-display_name = "Example SSO"
+```yaml
+# /etc/rustyrepo/conf.d/20-auth.yaml
+auth:
+  public_url: https://rustyrepo.example.com
+  oidc:
+    issuer: https://sso.example.com/realms/example
+    client_id: rustyrepo
+    client_secret_file: /etc/rustyrepo/oidc.secret
+    roles_claim: groups
+    roles:
+      admin: [/rr-admins]
+      operator: [/rr-operators]
+      viewer: [/rr-viewers]
+    display_name: Example SSO
 ```
 
-To use realm roles instead of groups, set `roles_claim =
-"realm_access.roles"`. For client roles, use
-`"resource_access.rustyrepo.roles"`. Make sure the roles mapper adds the claim
+To use realm roles instead of groups, set `roles_claim:
+realm_access.roles`. For client roles, use
+`resource_access.rustyrepo.roles`. Make sure the roles mapper adds the claim
 to the ID token or to userinfo. This configuration runs in the test suite
 against Keycloak 26: browser login through the real login form, device login,
 and logout (`tests/compat/auth/keycloak/rustyrepo-realm.json`,
@@ -406,24 +448,27 @@ App registration:
   not return groups either, so that user gets no role.
 - For `rustyrepo login --oidc`, set "Allow public client flows" to yes.
 
-```toml
-[auth]
-public_url = "https://rustyrepo.example.com"
-
-[auth.oidc]
-issuer = "https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0"
-client_id = "11111111-1111-1111-1111-111111111111"
-client_secret_file = "/etc/rustyrepo/oidc.secret"
-roles_claim = "roles"
-roles = { admin = ["Rustyrepo.Admin"], operator = ["Rustyrepo.Operator"], viewer = ["Rustyrepo.Viewer"] }
-display_name = "Microsoft"
+```yaml
+# /etc/rustyrepo/conf.d/20-auth.yaml
+auth:
+  public_url: https://rustyrepo.example.com
+  oidc:
+    issuer: https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0
+    client_id: 11111111-1111-1111-1111-111111111111
+    client_secret_file: /etc/rustyrepo/oidc.secret
+    roles_claim: roles
+    roles:
+      admin: [Rustyrepo.Admin]
+      operator: [Rustyrepo.Operator]
+      viewer: [Rustyrepo.Viewer]
+    display_name: Microsoft
 ```
 
 Use the tenant ID in `issuer`. The multi-tenant endpoints (`common`,
 `organizations`) publish an issuer template that never equals the configured
 URL, so discovery fails with "provider issuer … differs from the configured
 …". To use object IDs from the groups claim instead of app roles, set
-`roles_claim = "groups"` and list the object IDs under `roles`.
+`roles_claim: groups` and list the object IDs under `roles`.
 
 Entra ID is not part of the automated tests. The settings above follow the
 OIDC standard features that rustyrepo uses. Check them with `rustyrepo auth
@@ -537,10 +582,14 @@ logs in:
 A login in the browser (root, LDAP or OIDC) creates a server-side session:
 
 - The `rr_session` cookie is `HttpOnly`, `SameSite=Lax`, `Path=/` and
-  `Secure` (unless `secure_cookies = false`). Only a SHA-256 hash of the
+  `Secure` (unless `secure_cookies: false`). Only a SHA-256 hash of the
   session ID is stored.
-- A session ends after `session_lifetime` (root: `auth.root.session_lifetime`),
-  or after `session_idle` without a request.
+- A session ends after `auth.session_idle` without a request (default `8h`),
+  and at the latest `auth.session_lifetime` after the login (default `12h`;
+  for root `auth.root.session_lifetime`, if that is set).
+- Both can be changed with `rustyrepo reload`. Sessions that exist at that
+  moment keep the absolute end they got at login; the idle timeout applies
+  to them as newly configured.
 - Requests with a session cookie that change state (anything except GET, HEAD
   and OPTIONS) must send the session's CSRF token in the `X-CSRF-Token`
   header. The token is in the login response and in `GET /api/v1/auth/me`.
@@ -562,13 +611,17 @@ The API has `GET /api/v1/sessions` and `DELETE /api/v1/sessions?principal=…`
 The content listener has no login of its own. A publication can be limited
 to client networks, to content users (HTTP basic auth), or to both:
 
-```toml
-[[repository]]
-name = "vendor-el9"
-# …
-publications = [
-  { path = "vendor/el9", follow = "latest", access = { allow = ["10.0.0.0/8", "2001:db8::/32"], users = ["build", "qa"] } },
-]
+```yaml
+# /etc/rustyrepo/conf.d/60-vendor-el9.yaml
+repositories:
+  vendor-el9:
+    # …
+    publications:
+      - path: vendor/el9
+        follow: latest
+        access:
+          allow: [10.0.0.0/8, "2001:db8::/32"]
+          users: [build, qa]
 ```
 
 If both lists are set, a client must pass both checks. The rule of the
@@ -591,7 +644,7 @@ in their own credential files (dnf `username`/`password`, apt `auth.conf`).
 See [vendor repositories](vendor-repositories.md) for client configuration.
 
 - Basic auth sends the password with every request. Enable TLS on the
-  content listener (`[content] tls`) or put it behind a TLS proxy.
+  content listener (`content.tls`) or put it behind a TLS proxy.
 - `allow` checks the TCP peer address. The content listener ignores
   `X-Forwarded-For` and `trusted_proxies`, so behind a reverse proxy every
   client appears to come from the proxy. Enforce network limits at the
@@ -600,7 +653,7 @@ See [vendor repositories](vendor-repositories.md) for client configuration.
 ## Checking a configuration
 
 ```sh
-rustyrepo config check                  # parses and validates rustyrepo.toml, prints the effective settings
+rustyrepo config check                  # validates the files in conf.d, prints the merged configuration
 rustyrepo auth test-ldap alice          # looks alice up: DN, groups, resulting role
 rustyrepo auth test-ldap alice --password   # also checks her password (prompted)
 rustyrepo auth test-oidc                # loads the discovery document, prints the redirect URI and an authorization URL
@@ -614,13 +667,14 @@ rustyrepo auth test-oidc                # loads the discovery document, prints t
 - `bind_dn` without `bind_password_file`;
 - a `user_filter` without `{username}`;
 - `nested` outside Active Directory;
-- an OIDC section without `public_url`;
+- an `oidc` mapping without `public_url`;
 - `scopes` without `openid`;
-- a `roles` table that maps nothing.
+- a `roles` mapping that maps nothing.
 
-The `auth` commands read the configuration given with `-c` and talk to the
-directory or provider directly. The daemon does not need to run. Run them as
-a user who can read `bind_password_file` and `client_secret_file`.
+The `auth` commands read the configuration (the directory given with `-c`,
+default `/etc/rustyrepo/conf.d`) and talk to the directory or provider
+directly. The daemon does not need to run. Run them as a user who can read
+`bind_password_file` and `client_secret_file`.
 
 Common errors:
 

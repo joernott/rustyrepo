@@ -552,12 +552,14 @@ pub async fn dispatch(api: &Api, cmd: Command, out: &Output) -> Result<ExitCode>
         }
         Command::Publication { command: PublicationCommand::List } => print_json(&api.get("/publications").await?),
         Command::Apply(a) => {
-            let text = std::fs::read_to_string(&a.file).with_context(|| format!("reading {}", a.file.display()))?;
+            let Some(file) = &a.file else { bail!("apply --server needs -f FILE") };
+            // Sent as JSON, so that a directory of YAML files works too.
+            let declared = rr_core::config_load::load(file)?.declared;
             let r = api
                 .send(
                     api.req(Method::POST, &format!("/apply?dry_run={}", a.dry_run))
-                        .header("content-type", "application/toml")
-                        .body(text),
+                        .header("content-type", "application/json")
+                        .body(serde_json::to_string(&declared)?),
                 )
                 .await?
                 .json::<Value>()
@@ -580,7 +582,9 @@ pub async fn dispatch(api: &Api, cmd: Command, out: &Output) -> Result<ExitCode>
                 println!("{n} changes{}", if a.dry_run { " (dry run)" } else { "" });
             }
         }
-        Command::Export => print!("{}", api.text("/export").await?),
+        Command::Export { toml } => {
+            print!("{}", api.text(if toml { "/export?format=toml" } else { "/export" }).await?)
+        }
         Command::Repo { command } => match command {
             RepoCommand::List => {
                 let repos = api.get("/repositories").await?;

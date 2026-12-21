@@ -46,12 +46,22 @@ pub fn table(headers: &[&str], rows: Vec<Vec<String>>) {
     }
 }
 
-pub async fn dispatch(ctx: &Context, cmd: Command, out: &Output, logs: &JobLogs) -> Result<ExitCode> {
+pub async fn dispatch(
+    ctx: &Context,
+    cmd: Command,
+    declared: &ApplyFile,
+    out: &Output,
+    logs: &JobLogs,
+) -> Result<ExitCode> {
     match cmd {
-        Command::Apply(a) => apply(ctx, a, out).await?,
-        Command::Export => {
+        Command::Apply(a) => apply(ctx, a, declared, out).await?,
+        Command::Export { toml } => {
             let f = rr_sync::apply::export(ctx).await?;
-            print!("{}", toml::to_string_pretty(&f)?);
+            if toml {
+                print!("{}", toml::to_string_pretty(&f)?);
+            } else {
+                print!("{}", rr_core::config_load::to_yaml(None, &f).map_err(|e| anyhow!(e))?);
+            }
         }
         Command::Remote { command } => remote(ctx, command, out).await?,
         Command::Repo { command } => repo(ctx, command, out).await?,
@@ -171,6 +181,7 @@ pub async fn dispatch(ctx: &Context, cmd: Command, out: &Output, logs: &JobLogs)
         | Command::Version
         | Command::Createrepo(_)
         | Command::Serve
+        | Command::Reload
         | Command::Health
         | Command::Login(_)
         | Command::Logout
@@ -217,13 +228,39 @@ async fn key(ctx: &Context, cmd: KeyCommand, out: &Output) -> Result<()> {
                 .await?;
             out.print(&k, || show(&k));
         }
-        KeyCommand::Import { name, file } => {
-            let text = if file.as_os_str() == "-" {
-                std::io::read_to_string(std::io::stdin())?
+        KeyCommand::Import { name, file, passphrase_file } => {
+            use std::io::{IsTerminal, Read};
+            let data = if file.as_os_str() == "-" {
+                let mut buf = Vec::new();
+                std::io::stdin().read_to_end(&mut buf)?;
+                buf
             } else {
-                std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?
+                std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?
             };
-            let k = rr_sync::keys::import(ctx, &name, &text).await?;
+            let mut pass = match &passphrase_file {
+                Some(p) => Some(
+                    std::fs::read_to_string(p)
+                        .with_context(|| format!("reading {}", p.display()))?
+                        .trim_end_matches(['\n', '\r'])
+                        .to_string(),
+                ),
+                None => None,
+            };
+            let k = loop {
+                match rr_sync::keys::import(ctx, &name, &data, pass.as_deref()).await {
+                    // Ask once on a terminal (not when the key itself comes
+                    // from standard input).
+                    Err(e)
+                        if pass.is_none()
+                            && e.to_string().contains("protected by a passphrase")
+                            && file.as_os_str() != "-"
+                            && std::io::stdin().is_terminal() =>
+                    {
+                        pass = Some(read_secret("passphrase of the key", 0)?);
+                    }
+                    r => break r?,
+                }
+            };
             ctx.db
                 .audit(
                     "cli",
@@ -328,9 +365,11 @@ async fn upload_job<'a>(
     Ok(code)
 }
 
-async fn apply(ctx: &Context, a: ApplyArgs, out: &Output) -> Result<()> {
-    let text = std::fs::read_to_string(&a.file).with_context(|| format!("reading {}", a.file.display()))?;
-    let file = ApplyFile::parse(&text).map_err(|e| anyhow!("{}: {e}", a.file.display()))?;
+async fn apply(ctx: &Context, a: ApplyArgs, declared: &ApplyFile, out: &Output) -> Result<()> {
+    let file = match &a.file {
+        Some(f) => rr_core::config_load::load(f)?.declared,
+        None => declared.clone(),
+    };
     let r = rr_sync::apply::apply(ctx, &file, a.dry_run).await?;
     out.print(&r, || {
         for c in &r.changes {

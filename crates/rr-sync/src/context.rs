@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use rr_core::config::{Config, DataPaths};
 use rr_core::model::{Format, RemoteSpec, RepositorySpec};
@@ -11,7 +11,8 @@ use crate::{Result, SyncError};
 /// Everything a sync, publish or maintenance operation needs.
 #[derive(Clone)]
 pub struct Context {
-    pub config: Arc<Config>,
+    /// Replaced as a whole when the daemon reloads its configuration.
+    config: Arc<RwLock<Arc<Config>>>,
     pub paths: DataPaths,
     pub db: Db,
     pub store: Arc<LocalStore>,
@@ -29,7 +30,18 @@ impl Context {
         } else {
             None
         };
-        Ok(Self { config: Arc::new(config), paths, db, store, master_key })
+        Ok(Self { config: Arc::new(RwLock::new(Arc::new(config))), paths, db, store, master_key })
+    }
+
+    /// The current configuration.
+    pub fn config(&self) -> Arc<Config> {
+        self.config.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Replaces the configuration (reload). `data_dir`, the database and the
+    /// master key of the running process do not change.
+    pub fn set_config(&self, config: Config) {
+        *self.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(config);
     }
 
     pub fn blob_store(&self) -> Arc<dyn BlobStore> {
@@ -40,7 +52,7 @@ impl Context {
         self.master_key.as_ref().ok_or_else(|| {
             SyncError::Config(format!(
                 "master key {} not found; run `rustyrepo init`",
-                self.config.master_key.display()
+                self.config().master_key.display()
             ))
         })
     }

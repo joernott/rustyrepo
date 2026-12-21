@@ -7,7 +7,8 @@ if [ "$1" = "purge" ]; then
     # The master key goes with the configuration. Mirrored data can be large
     # and expensive to fetch again, so it is kept.
     rm -f /etc/rustyrepo/master.key
-    rmdir /etc/rustyrepo 2>/dev/null || true
+    rmdir /etc/rustyrepo/conf.d /etc/rustyrepo 2>/dev/null || true
+    rm -rf /var/log/rustyrepo
     if [ -d /var/lib/rustyrepo ]; then
         echo "rustyrepo: /var/lib/rustyrepo was kept; remove it manually if it is no longer needed."
     fi

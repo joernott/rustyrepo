@@ -59,7 +59,7 @@ async fn start(auth_toml: &str) -> Daemon {
     let runner = JobRunner::new(ctx.clone(), logs);
     let state = AppState::new(runner.clone()).await.unwrap();
     let stop = CancellationToken::new();
-    let a = Listener::bind("admin", &ctx.config.admin).await.unwrap();
+    let a = Listener::bind("admin", &ctx.config().admin).await.unwrap();
     let admin = format!("http://{}", a.local_addr());
     tokio::spawn(a.serve(rr_web::admin_router(state), stop.clone()));
     Daemon { _dir: dir, admin, stop }

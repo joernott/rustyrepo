@@ -226,7 +226,7 @@ pub async fn fetch_with_safeguards(
         if remote.on_inaccessible == OnInaccessible::Fail {
             let s = &report.skipped[0];
             return Err(SyncError::Upstream(format!(
-                "{} packages are not accessible, e.g. {} ({}); set on_inaccessible = \"skip\" on remote {} to publish the accessible subset",
+                "{} packages are not accessible, e.g. {} ({}); set `on_inaccessible: skip` on remote {} to publish the accessible subset",
                 report.skipped.len(),
                 s.path,
                 s.reason,

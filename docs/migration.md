@@ -29,7 +29,7 @@ What changes compared with script-based mirrors:
   Rustyrepo fetches what the metadata references, not whole directory trees.
   Files outside the repository metadata (ISO images, `README`s, other
   repositories in the same tree) are not copied; installer images listed in
-  `.treeinfo` can be included with `treeinfo = true`.
+  `.treeinfo` can be included with `treeinfo: true`.
 - **Snapshots and atomic publication.** Clients never see a half-updated
   tree. Old states remain available as snapshots for rollback.
 - **No separate metadata step.** Mirrors keep the upstream metadata
@@ -44,8 +44,12 @@ Recommended order:
 
 1. Install Rustyrepo on the new or existing host ([admin guide,
    section 2](admin-guide.md#2-installation)).
-2. Translate the existing jobs into a `repos.toml` (sections 2 to 6), with
-   publication paths that match the old URL layout.
+2. Translate the existing jobs into declarations of remotes and
+   repositories (sections 2 to 6), with publication paths that match the old
+   URL layout. Put them into YAML files in `/etc/rustyrepo/conf.d`, for
+   example one file per repository; the daemon applies them at start and on
+   `rustyrepo reload` ([admin guide,
+   section 6](admin-guide.md#6-remotes-repositories-and-signing-keys)).
 3. Optionally import the existing trees, so the first sync does not download
    everything again (section 7).
 4. Sync, compare with the old mirror, test with a few clients (section 8).
@@ -53,11 +57,30 @@ Recommended order:
    (section 10).
 
 Throughout this guide a signing key named `repo` is assumed where one is
-needed:
+needed. If the old mirror already signs metadata with a key that clients
+trust (for example a `gpg --detach-sign` step after `createrepo_c`, or a
+re-signing script), import that key: the fingerprint stays the same, and
+clients need no new key.
 
 ```sh
+# the key the old setup signs with: clients keep their trust
+install -d -o root -g rustyrepo -m 0750 /etc/rustyrepo/keys
+gpg --armor --export-secret-keys ABCD1234 > /etc/rustyrepo/keys/repo.asc
+chown root:rustyrepo /etc/rustyrepo/keys/repo.asc && chmod 0640 /etc/rustyrepo/keys/repo.asc
+rustyrepo key import repo /etc/rustyrepo/keys/repo.asc    # asks for the passphrase, or --passphrase-file
+shred -u /etc/rustyrepo/keys/repo.asc
+
+# or a new key
 rustyrepo key generate repo --uid "Example Repo Signing <repo@example.com>"
 ```
+
+Keys with a passphrase and keys that sign with a subkey (the usual `gpg`
+layout) can be imported; the key is then stored in the database, sealed with
+the master key, and the passphrase is no longer needed. The key can also be
+declared in the configuration (`signing_keys`), which suits configuration
+management. See the
+[admin guide](admin-guide.md#importing-an-existing-key) and
+[security.md](security.md#signing-keys).
 
 ## 2. From dnf reposync
 
@@ -72,47 +95,58 @@ with the repository defined in `/etc/yum.repos.d/epel.repo`. Mapping:
 
 | reposync / `.repo` setting | Rustyrepo |
 |---|---|
-| `baseurl=` | `[[remote]] url` (expand `$releasever` and `$basearch` yourself; Rustyrepo does not substitute dnf variables) |
+| `baseurl=` | `url` of the remote (expand `$releasever` and `$basearch` yourself; Rustyrepo does not substitute dnf variables) |
 | `mirrorlist=` | `mirrorlist` (`url` is still required; it is tried first, the list entries are fallbacks) |
 | `metalink=` | `metalink` (same) |
-| `username=`/`password=` | `auth = { type = "basic", username = "...", password_file = "..." }` |
-| `sslclientcert=`/`sslclientkey=`/`sslcacert=` (e.g. RHEL CDN entitlements) | `tls = { client_cert = "...", client_key = "...", ca_cert = "..." }` |
+| `username=`/`password=` | `auth` with `type: basic`, `username` and `password_file` |
+| `sslclientcert=`/`sslclientkey=`/`sslcacert=` (e.g. RHEL CDN entitlements) | `tls` with `client_cert`, `client_key` and `ca_cert` |
 | `proxy=` | `proxy` |
-| `gpgkey=` + `repo_gpgcheck=1` | `gpg_keys = ["/etc/pki/rpm-gpg/..."]`: the `repomd.xml` signature must be valid |
+| `gpgkey=` + `repo_gpgcheck=1` | `gpg_keys: [/etc/pki/rpm-gpg/...]`: the `repomd.xml` signature must be valid |
 | `--gpgcheck` (package signatures) | Not done by Rustyrepo; packages are verified against the checksums in the signed metadata. Clients keep `gpgcheck=1`. |
 | `max_parallel_downloads=` | `downloads` |
-| `throttle=` | `bandwidth_limit` (bytes per second, e.g. `"20M"`) |
-| `timeout=`, `retries=` | `timeout` (e.g. `"5m"`), `retries` |
-| `excludepkgs=`/`includepkgs=` | `filters = { exclude = [...], include = [...] }` with `strategy = "prune"` |
-| `--arch` | `filters = { architectures = ["x86_64"] }` with `strategy = "prune"` (`noarch` is always kept) |
-| `--newest-only` | `filters = { keep_newest = 1 }` with `strategy = "prune"` |
+| `throttle=` | `bandwidth_limit` (bytes per second, e.g. `20M`) |
+| `timeout=`, `retries=` | `timeout` (e.g. `5m`), `retries` |
+| `excludepkgs=`/`includepkgs=` | `filters` with `exclude` and `include` lists, and `strategy: prune` |
+| `--arch` | `filters.architectures: [x86_64]` with `strategy: prune` (`noarch` is always kept) |
+| `--newest-only` | `filters.keep_newest: 1` with `strategy: prune` |
 | `--download-metadata` | Default: strategy `mirror` keeps the upstream metadata, including updateinfo, comps and modules. |
 | `--downloadcomps` | Included in `mirror`; `prune` keeps comps as well. |
 | `--delete` | Automatic: each snapshot contains exactly the current upstream state; `gc` removes unused files. |
 | `-p`/`--download-path`, `--norepopath` | Publication `path`, e.g. `epel/9/x86_64` |
 | `--source` | Source repositories are separate upstream repositories: add another remote for the `SRPMS` URL. |
 | `--remote-time` | Not needed; clients use metadata checksums, and the content listener sends `ETag`/`Last-Modified`. |
-| cron entry | `schedule = "0 3 * * *"` (needs the daemon) |
+| cron entry | `schedule: "0 3 * * *"` (needs the daemon) |
 | `createrepo_c --update` after reposync | Not needed: `prune` rewrites and signs the metadata. |
 
 The example above as Rustyrepo configuration:
 
-```toml
-[[remote]]
-name = "epel9"
-type = "rpm"
-url = "https://dl.fedoraproject.org/pub/epel/9/Everything/x86_64/"
-metalink = "https://mirrors.fedoraproject.org/metalink?repo=epel-9&arch=x86_64"
-gpg_keys = ["/etc/pki/rpm-gpg/RPM-GPG-KEY-EPEL-9"]
+```yaml
+# /etc/rustyrepo/conf.d/60-epel9.yaml
+remotes:
+  epel9:
+    type: rpm
+    url: https://dl.fedoraproject.org/pub/epel/9/Everything/x86_64/
+    metalink: https://mirrors.fedoraproject.org/metalink?repo=epel-9&arch=x86_64
+    gpg_keys: [/etc/pki/rpm-gpg/RPM-GPG-KEY-EPEL-9]
 
-[[repository]]
-name = "epel9"
-remotes = ["epel9"]
-strategy = "prune"
-signing_key = "repo"
-filters = { architectures = ["x86_64"], keep_newest = 1 }
-schedule = "0 3 * * *"
-publications = [{ path = "epel/9/x86_64", follow = "latest" }]
+repositories:
+  epel9:
+    remotes: [epel9]
+    strategy: prune
+    signing_key: repo
+    filters:
+      architectures: [x86_64]
+      keep_newest: 1
+    schedule: "0 3 * * *"
+    publications:
+      - path: epel/9/x86_64
+        follow: latest
+```
+
+```sh
+rustyrepo config check          # validates all files in conf.d
+rustyrepo apply --dry-run       # what would be created or updated
+rustyrepo reload                # the running daemon applies it (or: rustyrepo apply)
 ```
 
 Without filters, use the default strategy `mirror`, which keeps the upstream
@@ -120,8 +154,8 @@ metadata and signature: clients need no new key. With `prune`, the metadata
 is signed with your key; see [section 9](#9-switching-clients).
 
 A vendor repository whose metadata lists packages your subscription may not
-download (reposync fails or leaves holes) needs `strategy = "prune"` with
-`on_inaccessible = "skip"`; see [vendor-repositories.md](vendor-repositories.md).
+download (reposync fails or leaves holes) needs `strategy: prune` with
+`on_inaccessible: skip`; see [vendor-repositories.md](vendor-repositories.md).
 
 ## 3. From createrepo_c
 
@@ -161,7 +195,8 @@ Behaviour:
 - The exit code is non-zero if a package could not be read; such packages
   are listed and left out.
 - Metadata is not signed. Keep your signing step, for example
-  `gpg --detach-sign --armor repodata/repomd.xml`.
+  `gpg --detach-sign --armor repodata/repomd.xml`, or move to an upload
+  repository (below) and import the same key, so clients keep their trust.
 
 ### Managed alternative: an upload repository
 
@@ -169,15 +204,18 @@ Instead of a directory plus `createrepo_c` plus `gpg`, a `rebuild`
 repository with uploads keeps every state as a snapshot, signs the metadata
 and publishes atomically:
 
-```toml
-[[repository]]
-name = "internal-el9"
-type = "rpm"
-strategy = "rebuild"
-sources = ["upload"]
-signing_key = "repo"
-upload_gpg_keys = ["/etc/rustyrepo/keys/build-signing.asc"]   # optional: require signed packages
-publications = [{ path = "internal/el9", follow = "latest" }]
+```yaml
+# /etc/rustyrepo/conf.d/60-internal-el9.yaml
+repositories:
+  internal-el9:
+    type: rpm
+    strategy: rebuild
+    sources: [upload]
+    signing_key: repo
+    upload_gpg_keys: [/etc/rustyrepo/keys/build-signing.asc]   # optional: require signed packages
+    publications:
+      - path: internal/el9
+        follow: latest
 ```
 
 ```sh
@@ -203,38 +241,41 @@ debmirror --host=deb.debian.org --root=debian --method=https \
 
 | debmirror option | Rustyrepo |
 |---|---|
-| `--host`, `--root`, `--method=http\|https` | `url = "https://deb.debian.org/debian/"` |
-| `--method=rsync` | `url = "rsync://ftp.de.debian.org/debian/"` |
+| `--host`, `--root`, `--method=http\|https` | `url: https://deb.debian.org/debian/` |
+| `--method=rsync` | `url: rsync://ftp.de.debian.org/debian/` |
 | `--method=ftp` | Not supported; use HTTP(S) or rsync. |
-| `--dist` | `suites = ["bookworm", "bookworm-updates"]` |
-| `--section` | `components = ["main", "contrib"]` (default: all in `Release`) |
-| `--arch` | `architectures = ["amd64"]` (default: all in `Release`; `all` is always included) |
-| `--source` / `--nosource` | `sources = true` / `false` (default `false`) |
-| `--keyring` | `gpg_keys = ["/usr/share/keyrings/debian-archive-keyring.gpg"]` |
+| `--dist` | `suites: [bookworm, bookworm-updates]` |
+| `--section` | `components: [main, contrib]` (default: all in `Release`) |
+| `--arch` | `architectures: [amd64]` (default: all in `Release`; `all` is always included) |
+| `--source` / `--nosource` | `sources: true` / `false` (default `false`) |
+| `--keyring` | `gpg_keys: [/usr/share/keyrings/debian-archive-keyring.gpg]` |
 | `--ignore-release-gpg`, `--no-check-gpg` | Leave `gpg_keys` empty (not recommended). |
-| `--user`, `--passwd` | `auth = { type = "basic", ... }` |
+| `--user`, `--passwd` | `auth` with `type: basic`, ... |
 | `--proxy` | `proxy` |
 | `--timeout` | `timeout` |
-| `--exclude`, `--include` (regular expressions on paths) | `filters = { include = [...], exclude = [...] }` (globs on package names) with `strategy = "prune"` and a `signing_key`. The indices are rewritten for the kept packages and re-signed. |
+| `--exclude`, `--include` (regular expressions on paths) | `filters` with `include` and `exclude` lists (globs on package names), `strategy: prune` and a `signing_key`. The indices are rewritten for the kept packages and re-signed. |
 | `--postcleanup`, `--cleanup` | Automatic (snapshots and `gc`). |
 | `--rsync-extra=trace` | Not needed; no `project/trace` files are mirrored. |
 | mirror directory | Publication `path`, e.g. `debian` |
 
-```toml
-[[remote]]
-name = "debian"
-type = "deb"
-url = "https://deb.debian.org/debian/"
-suites = ["bookworm", "bookworm-updates"]
-components = ["main", "contrib"]
-architectures = ["amd64"]
-gpg_keys = ["/usr/share/keyrings/debian-archive-keyring.gpg"]
+```yaml
+# /etc/rustyrepo/conf.d/60-debian.yaml
+remotes:
+  debian:
+    type: deb
+    url: https://deb.debian.org/debian/
+    suites: [bookworm, bookworm-updates]
+    components: [main, contrib]
+    architectures: [amd64]
+    gpg_keys: [/usr/share/keyrings/debian-archive-keyring.gpg]
 
-[[repository]]
-name = "debian"
-remotes = ["debian"]
-schedule = "0 4 * * *"
-publications = [{ path = "debian", follow = "latest" }]
+repositories:
+  debian:
+    remotes: [debian]
+    schedule: "0 4 * * *"
+    publications:
+      - path: debian
+        follow: latest
 ```
 
 Security updates come from another archive (`security.debian.org`, suite
@@ -265,46 +306,49 @@ clean http://archive.ubuntu.com/ubuntu
 |---|---|
 | `deb URL suite... component...` | One remote per URL: `url`, `suites`, `components`. Lines with the same URL and components can be combined into one remote with several suites. |
 | `deb [arch=...]` | `architectures` (apt-mirror defaults to the host architecture; Rustyrepo to all architectures in `Release`) |
-| `deb-src` | `sources = true` on the remote |
-| `set nthreads` | `downloads` on the remote, or `[sync] downloads_per_sync` |
+| `deb-src` | `sources: true` on the remote |
+| `set nthreads` | `downloads` on the remote, or `sync.downloads_per_sync` |
 | `set limit_rate` | `bandwidth_limit` (shared by all downloads of the remote's sync) |
 | `set base_path`, `mirror_path` | `data_dir` and publication `path` |
 | `clean` + `clean.sh` | Automatic (snapshots and `gc`) |
 | `postmirror.sh` | No hook; run follow-up steps from your scheduler after `rustyrepo sync`, or watch the job state through the [API](api.md). |
 | cron entry | `schedule` |
 
-```toml
-[[remote]]
-name = "ubuntu"
-type = "deb"
-url = "http://archive.ubuntu.com/ubuntu/"
-suites = ["noble", "noble-updates"]
-components = ["main", "universe"]
-architectures = ["amd64"]
-sources = true
-bandwidth_limit = "10M"
-gpg_keys = ["/usr/share/keyrings/ubuntu-archive-keyring.gpg"]
+```yaml
+# /etc/rustyrepo/conf.d/60-ubuntu.yaml
+remotes:
+  ubuntu:
+    type: deb
+    url: http://archive.ubuntu.com/ubuntu/
+    suites: [noble, noble-updates]
+    components: [main, universe]
+    architectures: [amd64]
+    sources: true
+    bandwidth_limit: 10M
+    gpg_keys: [/usr/share/keyrings/ubuntu-archive-keyring.gpg]
 
-[[repository]]
-name = "ubuntu"
-remotes = ["ubuntu"]
-schedule = "0 1 * * *"
-publications = [{ path = "ubuntu", follow = "latest" }]
+  ubuntu-ports:
+    type: deb
+    url: http://ports.ubuntu.com/ubuntu-ports/
+    suites: [noble]
+    components: [main]
+    architectures: [arm64]
+    gpg_keys: [/usr/share/keyrings/ubuntu-archive-keyring.gpg]
 
-[[remote]]
-name = "ubuntu-ports"
-type = "deb"
-url = "http://ports.ubuntu.com/ubuntu-ports/"
-suites = ["noble"]
-components = ["main"]
-architectures = ["arm64"]
-gpg_keys = ["/usr/share/keyrings/ubuntu-archive-keyring.gpg"]
+repositories:
+  ubuntu:
+    remotes: [ubuntu]
+    schedule: "0 1 * * *"
+    publications:
+      - path: ubuntu
+        follow: latest
 
-[[repository]]
-name = "ubuntu-ports"
-remotes = ["ubuntu-ports"]
-schedule = "0 1 * * *"
-publications = [{ path = "ubuntu-ports", follow = "latest" }]
+  ubuntu-ports:
+    remotes: [ubuntu-ports]
+    schedule: "0 1 * * *"
+    publications:
+      - path: ubuntu-ports
+        follow: latest
 ```
 
 apt-mirror's `deb-src` line above names fewer suites than the `deb` line. A
@@ -324,38 +368,41 @@ rsync -avSH --delete --bwlimit=20000 \
 
 | Script element | Rustyrepo |
 |---|---|
-| `rsync://host/module/path/` | `url = "rsync://host/module/path/"`, one remote per repository root |
-| rsync over SSH (`user@host:/path`, `-e "ssh -i key"`) | `url = "ssh://user@host/path/"`, `ssh_key`, optionally `ssh_known_hosts` (default: pin the host key on first use) |
-| `RSYNC_PASSWORD`, `--password-file` | `auth = { type = "basic", username = "...", password_file = "..." }` |
+| `rsync://host/module/path/` | `url: rsync://host/module/path/`, one remote per repository root |
+| rsync over SSH (`user@host:/path`, `-e "ssh -i key"`) | `url: ssh://user@host/path/`, `ssh_key`, optionally `ssh_known_hosts` (default: pin the host key on first use) |
+| `RSYNC_PASSWORD`, `--password-file` | `auth` with `type: basic`, `username` and `password_file` |
 | `--bwlimit` | `bandwidth_limit` |
 | `--delete`, `--delete-after`, `--delay-updates` | Automatic: snapshots are complete before they are published. |
 | `flock` | Built in: one sync per repository, across CLI and daemon. |
-| `--exclude` patterns | `filters` with `strategy = "prune"` (package names, not paths) |
+| `--exclude` patterns | `filters` with `strategy: prune` (package names, not paths) |
 | several repositories in one rsync call | One remote and repository each |
-| ISO images, other files | Not mirrored; `treeinfo = true` mirrors the installer images listed in `.treeinfo`. Keep a separate rsync job for anything else. |
-| A tree updated by another tool | `url = "file:///srv/incoming/repo/"` |
+| ISO images, other files | Not mirrored; `treeinfo: true` mirrors the installer images listed in `.treeinfo`. Keep a separate rsync job for anything else. |
+| A tree updated by another tool | `url: file:///srv/incoming/repo/` |
 | cron entry | `schedule` |
 
-```toml
-[[remote]]
-name = "rocky9-baseos"
-type = "rpm"
-url = "rsync://mirror.example.org/rocky/9/BaseOS/x86_64/os/"
-gpg_keys = ["/etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-9"]
-bandwidth_limit = "20M"
-treeinfo = true
+```yaml
+# /etc/rustyrepo/conf.d/60-rocky9-baseos.yaml
+remotes:
+  rocky9-baseos:
+    type: rpm
+    url: rsync://mirror.example.org/rocky/9/BaseOS/x86_64/os/
+    gpg_keys: [/etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-9]
+    bandwidth_limit: 20M
+    treeinfo: true
 
-[[repository]]
-name = "rocky9-baseos"
-remotes = ["rocky9-baseos"]
-schedule = "0 2 * * *"
-publications = [{ path = "rocky/9/BaseOS/x86_64/os", follow = "latest" }]
+repositories:
+  rocky9-baseos:
+    remotes: [rocky9-baseos]
+    schedule: "0 2 * * *"
+    publications:
+      - path: rocky/9/BaseOS/x86_64/os
+        follow: latest
 ```
 
 rsync remotes first fetch the metadata, then exactly the files it lists
 (`--files-from`) into a staging directory below `data_dir/staging/`, which
 is kept between runs so that rsync's quick check and delta transfer work.
-`rsync` must be installed (`[sync] rsync_binary`).
+`rsync` must be installed (`sync.rsync_binary`).
 
 ## 7. Importing existing trees
 
@@ -363,7 +410,7 @@ is kept between runs so that rsync's quick check and delta transfer work.
 the next sync finds them by checksum instead of downloading them:
 
 ```sh
-rustyrepo apply -f repos.toml
+rustyrepo apply                       # the declarations in conf.d (or: rustyrepo reload)
 rustyrepo import /srv/mirror/rocky/9/BaseOS/x86_64/os
 rustyrepo sync rocky9-baseos          # right away, see below
 ```
@@ -394,7 +441,7 @@ Rustyrepo does not touch the old trees, so old and new can run in parallel
 until you trust the new setup.
 
 - Run Rustyrepo on the same host or another host. Its content listener
-  defaults to port 8080; set `[content] listen` if that port is in use.
+  defaults to port 8080; set `content.listen` if that port is in use.
 - Choose publication paths that equal the old URL paths below the document
   root. The switch is then a change of host name or port only.
 - Compare the result with the old tree:
@@ -441,7 +488,7 @@ Options, from least to most client work:
 | Strategy | Metadata signed by | Client change |
 |---|---|---|
 | `mirror` | upstream | None besides the URL. |
-| `mirror` with `resign = true`, `prune`, `rebuild` | your key | Trust your key for the metadata. |
+| `mirror` with `resign: true`, `prune`, `rebuild` | your key | Trust your key for the metadata. None if you imported the key the old mirror signed with. |
 
 RPM clients keep the vendor key for packages and add your key for the
 metadata, which every signed publication contains as
@@ -476,7 +523,7 @@ client. Details for vendor repositories: [vendor-repositories.md](vendor-reposit
 
 Staged rollouts that used to copy or hardlink trees (`testing` to
 `production`) map to two publications of one repository: one with
-`follow = "latest"`, one pinned and promoted:
+`follow: latest`, one pinned and promoted:
 
 ```sh
 rustyrepo publish rocky/9/BaseOS/x86_64/prod rocky/9/BaseOS/x86_64/os

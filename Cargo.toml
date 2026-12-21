@@ -6,7 +6,7 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2024"
 license = "BSD-3-Clause"
-repository = "https://github.com/OWNER/rustyrepo"
+repository = "https://github.com/joernott/rustyrepo"
 rust-version = "1.94"
 
 [workspace.lints.rust]

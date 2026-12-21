@@ -205,7 +205,7 @@ impl JobRunner {
 
     /// Runs the dispatcher until [`JobRunner::shutdown`] is called.
     pub async fn run(&self) {
-        let max = self.inner.ctx.config.sync.max_parallel_jobs.max(1);
+        let max = self.inner.ctx.config().sync.max_parallel_jobs.max(1);
         loop {
             if self.inner.stopping.is_cancelled() {
                 return;

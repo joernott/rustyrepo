@@ -1,14 +1,18 @@
-//! Bootstrap configuration (`/etc/rustyrepo/rustyrepo.toml`).
+//! Daemon configuration (`/etc/rustyrepo/conf.d/*.yaml`).
 //!
-//! Only settings needed to start the process live here. Remotes,
-//! repositories and publications are stored in the database.
+//! The settings of the process live here. Remotes, repositories and
+//! publications are stored in the database; the configuration files may
+//! declare them too (see [`crate::config_load`]).
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_CONFIG_PATH: &str = "/etc/rustyrepo/rustyrepo.toml";
+/// Directory of YAML files, merged in the order of their names.
+pub const DEFAULT_CONFIG_PATH: &str = "/etc/rustyrepo/conf.d";
+/// Single file of installations older than the configuration directory.
+pub const LEGACY_CONFIG_PATH: &str = "/etc/rustyrepo/rustyrepo.toml";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -47,16 +51,20 @@ impl Default for Config {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct LogConfig {
+    /// Format of the daemon's log: `json` (one object per line) or `text`.
     pub format: LogFormat,
     /// `tracing` filter directive, e.g. `info` or `rustyrepo=debug,info`.
     pub level: String,
+    /// Log file of the daemon; standard output when not set. The file is
+    /// reopened on reload (for log rotation).
+    pub file: Option<PathBuf>,
     /// Days to keep per-job log files.
     pub job_log_retention_days: u32,
 }
 
 impl Default for LogConfig {
     fn default() -> Self {
-        Self { format: LogFormat::Text, level: "info".into(), job_log_retention_days: 90 }
+        Self { format: LogFormat::Json, level: "info".into(), file: None, job_log_retention_days: 90 }
     }
 }
 
@@ -151,18 +159,29 @@ impl Default for SchedulerConfig {
 pub enum ConfigError {
     #[error("cannot read {path}: {source}")]
     Read { path: PathBuf, source: std::io::Error },
-    #[error("invalid configuration in {path}: {source}")]
-    Parse { path: PathBuf, source: toml::de::Error },
     #[error("invalid configuration in {path}: {msg}")]
     Invalid { path: PathBuf, msg: String },
 }
 
 impl Config {
+    /// Loads the daemon settings from a directory of YAML files or a single
+    /// YAML/TOML file; see [`crate::config_load::load`] for the declarations.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
-        let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read { path: path.into(), source })?;
-        let c = Self::parse(&text).map_err(|source| ConfigError::Parse { path: path.into(), source })?;
-        c.validate().map_err(|msg| ConfigError::Invalid { path: path.into(), msg })?;
-        Ok(c)
+        crate::config_load::load(path).map(|l| l.config)
+    }
+
+    /// Settings that only take effect when the daemon starts, with their
+    /// values: a reload reports the ones that differ.
+    pub fn restart_only(&self) -> Vec<(&'static str, String)> {
+        let listener =
+            |l: &ListenerConfig| format!("{} {:?}", l.listen, l.tls.as_ref().map(|t| (t.cert.clone(), t.key.clone())));
+        vec![
+            ("data_dir", self.data_dir.display().to_string()),
+            ("database", self.database_path().display().to_string()),
+            ("master_key", self.master_key.display().to_string()),
+            ("content.listen/tls", listener(&self.content)),
+            ("admin.listen/tls", listener(&self.admin)),
+        ]
     }
 
     /// Checks values serde cannot (durations, networks, combinations).
@@ -229,7 +248,7 @@ mod tests {
         assert_eq!(c.database_path(), PathBuf::from("/srv/rr/rustyrepo.db"));
         assert_eq!(c.admin.listen.port(), 9000);
         assert_eq!(c.content.listen.port(), 8080);
-        assert_eq!(c.log.format, LogFormat::Text);
+        assert_eq!(c.log.format, LogFormat::Json);
     }
 
     #[test]

@@ -1,0 +1,14 @@
+# Only used when log.file is set (default: standard output, the journal).
+/var/log/rustyrepo/*.log {
+    su rustyrepo rustyrepo
+    weekly
+    rotate 8
+    compress
+    delaycompress
+    missingok
+    notifempty
+    postrotate
+        # The daemon reopens its log file on reload.
+        systemctl reload rustyrepo.service >/dev/null 2>&1 || true
+    endscript
+}

@@ -263,7 +263,7 @@ async fn serve(state: &AppState, addr: SocketAddr, method: &Method, uri: &Uri, h
             let loc = format!("{}/", uri.path());
             return (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, loc)]).into_response();
         }
-        if !state.listing {
+        if !state.listing() {
             return StatusCode::NOT_FOUND.into_response();
         }
         return listing(&full, uri.path(), method).await;

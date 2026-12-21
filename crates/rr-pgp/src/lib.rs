@@ -19,6 +19,10 @@ pub enum PgpError {
     NoSignature,
     #[error("signature verification failed: {0}")]
     BadSignature(String),
+    #[error("signing key: {0}")]
+    Key(String),
+    #[error("{0}")]
+    Passphrase(String),
 }
 
 pub type Result<T, E = PgpError> = std::result::Result<T, E>;
