@@ -129,8 +129,10 @@ for img in debian:12 debian:13 ubuntu:22.04 ubuntu:24.04; do run "docker.io/libr
 for img in almalinux:8 almalinux:9 almalinux:10; do run "docker.io/library/$img" rpm; done
 
 # Container image: first start initialises the volume, data survives a restart.
-IMAGE=${IMAGE:-rustyrepo:$VERSION}
-printf '%-34s ' "$IMAGE"
+# TEST_IMAGE, not IMAGE: the release workflow uses that name for the image to
+# publish, which does not exist yet when these tests run.
+TEST_IMAGE=${TEST_IMAGE:-rustyrepo:$VERSION}
+printf '%-34s ' "$TEST_IMAGE"
 C=rr-pkgtest-$$
 # Whether the output of a command contains a text. Not `command | grep -q`:
 # grep stops reading at the first match, the command may then die of SIGPIPE,
@@ -148,7 +150,7 @@ ready() {
     return 1
 }
 exec 9>"$WORK/trace"; BASH_XTRACEFD=9; set -x
-if $ENGINE run -d --name $C -v $C:/var/lib/rustyrepo "$IMAGE" >/dev/null \
+if $ENGINE run -d --name $C -v $C:/var/lib/rustyrepo "$TEST_IMAGE" >/dev/null \
     && ready \
     && $ENGINE exec $C rustyrepo token create pkgtest --role viewer >/dev/null 2>&1 \
     && $ENGINE restart $C >/dev/null && ready \
@@ -163,10 +165,11 @@ if $ENGINE run -d --name $C -v $C:/var/lib/rustyrepo "$IMAGE" >/dev/null \
 else
     set +x
     # The last command of the trace is the one that failed.
-    { $ENGINE logs $C 2>&1 | tail -20; tail -4 "$WORK/trace"; } >"$WORK/log"
+    { $ENGINE logs $C 2>&1 | tail -20 || true; tail -4 "$WORK/trace"; } >"$WORK/log"
     echo FAILED; sed 's/^/    /' "$WORK/log"; FAILED=1
     annotate "container test" "$WORK/log"
 fi
 set +x
-$ENGINE rm -f $C >/dev/null; $ENGINE volume rm $C >/dev/null
+$ENGINE rm -f $C >/dev/null 2>&1 || true
+$ENGINE volume rm $C >/dev/null 2>&1 || true
 exit $FAILED
