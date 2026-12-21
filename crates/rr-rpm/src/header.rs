@@ -230,10 +230,18 @@ impl Header {
         if n * 16 + dsize > MAX_HEADER {
             return Err(RpmError::Invalid("RPM header too large".into()));
         }
-        let mut index = vec![0u8; (n * 16) as usize];
-        r.read_exact(&mut index).map_err(io)?;
-        let mut data = vec![0u8; dsize as usize];
-        r.read_exact(&mut data).map_err(io)?;
+        // Read instead of allocating the declared sizes up front: a few bytes
+        // claiming a 256 MiB header must not cost 256 MiB.
+        let read_n = |r: &mut dyn Read, len: u64| -> Result<Vec<u8>> {
+            let mut buf = Vec::new();
+            r.take(len).read_to_end(&mut buf).map_err(io)?;
+            if buf.len() as u64 != len {
+                return Err(RpmError::Invalid("truncated RPM header".into()));
+            }
+            Ok(buf)
+        };
+        let index = read_n(r, n * 16)?;
+        let data = read_n(r, dsize)?;
         let entries = index
             .as_chunks::<16>()
             .0
@@ -261,7 +269,8 @@ impl Header {
             5 => Value::Ints(d.get(..count * 8)?.as_chunks::<8>().0.iter().map(|c| u64::from_be_bytes(*c)).collect()),
             6 | 8 | 9 => {
                 let count = if ty == 6 { 1 } else { count };
-                let mut out = Vec::with_capacity(count);
+                // `count` is untrusted; every string takes at least one byte.
+                let mut out = Vec::with_capacity(count.min(d.len()));
                 let mut rest = d;
                 for _ in 0..count {
                     let end = rest.iter().position(|&b| b == 0)?;
@@ -562,6 +571,39 @@ mod tests {
         let mut data = std::fs::read(rr_testkit::fixture("rpm/v2/Packages/world-2.0-1.noarch.rpm")).unwrap();
         data.truncate(500);
         assert!(read_package(&data[..]).is_err());
+    }
+
+    /// Lead, empty signature header and a main header with the given
+    /// (tag, type, offset, count) entries and data.
+    fn crafted(entries: &[(u32, u32, u32, u32)], data: &[u8], declared_data: u32) -> Vec<u8> {
+        let mut v = vec![0u8; LEAD_SIZE];
+        v[..4].copy_from_slice(&[0xed, 0xab, 0xee, 0xdb]);
+        v.extend(HEADER_MAGIC);
+        v.extend([0u8; 8]);
+        v.extend(HEADER_MAGIC);
+        v.extend((entries.len() as u32).to_be_bytes());
+        v.extend(declared_data.to_be_bytes());
+        for &(t, ty, off, n) in entries {
+            for x in [t, ty, off, n] {
+                v.extend(x.to_be_bytes());
+            }
+        }
+        v.extend(data);
+        v
+    }
+
+    /// Found by fuzzing: counts and sizes in a header are untrusted and
+    /// must not decide how much memory is allocated.
+    #[test]
+    fn hostile_counts_and_sizes() {
+        let name = (tag::NAME, 6, 0, 1);
+        let ok = crafted(&[name, (tag::BASENAMES, 8, 0, u32::MAX)], b"x\0", 2);
+        let p = read_package(&ok[..]).unwrap();
+        assert_eq!(p.name, "x");
+        assert!(p.files.is_empty());
+        // Declares 200 MiB of data but has two bytes.
+        let short = crafted(&[name], b"x\0", 200 << 20);
+        assert!(read_package(&short[..]).unwrap_err().to_string().contains("truncated"));
     }
 
     #[test]

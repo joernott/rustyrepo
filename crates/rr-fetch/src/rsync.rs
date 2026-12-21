@@ -222,6 +222,14 @@ fn first_error_line(stderr: &str) -> String {
         .to_string()
 }
 
+/// Entry point for the fuzzer: parses rsync's error output.
+#[doc(hidden)]
+pub fn fuzz_stderr(stderr: &str, paths: &[RelPath]) -> usize {
+    let refs: Vec<&RelPath> = paths.iter().collect();
+    RsyncTransport::missing_from_stderr(stderr, &refs).len()
+        + usize::from(RsyncTransport::fatal_error(stderr).is_some())
+}
+
 impl RsyncTransport {
     /// Whether rsync left a regular file at `local`. Links are refused, also
     /// in parent directories: `--copy-links` never creates them, so one here
