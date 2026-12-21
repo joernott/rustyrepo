@@ -1,13 +1,13 @@
 import { test } from '@playwright/test';
 import { ldapLogin, users } from './helpers.js';
 
-// Screenshots of the main pages (light and dark) into results/screenshots,
+// Screenshots of the main pages (in all colour schemes) into results/screenshots,
 // for reviews and documentation. Only with RR_UI_SCREENSHOTS=1.
 test.skip(!process.env.RR_UI_SCREENSHOTS, 'set RR_UI_SCREENSHOTS=1');
 
-for (const scheme of ['light', 'dark']) {
+for (const scheme of ['fancy', 'bright', 'dark']) {
   test(`screenshots (${scheme})`, async ({ page }) => {
-    await page.emulateMedia({ colorScheme: scheme });
+    await page.addInitScript((t) => localStorage.setItem('rr-theme', t), scheme);
     await page.setViewportSize({ width: 1360, height: 860 });
     await page.goto('/ui/#/login');
     await page.screenshot({ path: `results/screenshots/${scheme}-login.png` });
@@ -20,6 +20,7 @@ for (const scheme of ['light', 'dark']) {
       ['remote-edit', '#/remotes/fixtures/edit'],
       ['repository-edit', '#/repositories/el9/edit'],
       ['publications', '#/publications'],
+      ['keys', '#/keys'],
       ['jobs', '#/jobs'],
       ['access', '#/access'],
       ['storage', '#/storage'],

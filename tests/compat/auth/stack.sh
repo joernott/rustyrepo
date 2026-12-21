@@ -9,7 +9,8 @@
 # Needs ENGINE (container command) and WORK (a scratch directory). Exports
 # RR_TEST_OPENLDAP_PORT, RR_TEST_OPENLDAP_LDAPS_PORT, RR_TEST_OPENLDAP_CA,
 # RR_TEST_SAMBA_LDAPS_PORT, RR_TEST_SAMBA_CA and RR_TEST_KEYCLOAK for the
-# services started.
+# services started. The Keycloak test realm allows redirects to
+# http://127.0.0.1:18480; AUTH_STACK_REDIRECT_PORT changes that port.
 
 AUTH_STACK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 AUTH_STACK_PREFIX=rr-compat-$$
@@ -52,6 +53,9 @@ auth_stack_start() {
             # Copied: some container engines cannot see the home directory.
             mkdir -m 0755 "$WORK/realm"
             cp "$AUTH_STACK_DIR"/keycloak/*.json "$WORK/realm/"
+            if [ -n "${AUTH_STACK_REDIRECT_PORT:-}" ]; then
+                sed -i "s|http://127.0.0.1:18480/|http://127.0.0.1:$AUTH_STACK_REDIRECT_PORT/|g" "$WORK"/realm/*.json
+            fi
             chmod 0755 "$WORK"
             chmod 0644 "$WORK"/realm/*
             $ENGINE run -d --name $p-keycloak -p 127.0.0.1::8080 \

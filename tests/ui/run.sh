@@ -1,16 +1,20 @@
 #!/bin/bash
 # Browser tests of the web UI: starts OpenLDAP and Keycloak (see
 # tests/compat/auth/stack.sh), a daemon with LDAP and OIDC login on
-# 127.0.0.1:18480 (the Keycloak test realm allows this redirect URI) and runs
-# the Playwright tests in tests/ui/specs against it.
+# 127.0.0.1:18480 (content: 18481) and runs the Playwright tests in
+# tests/ui/specs against it.
 #   tests/ui/run.sh [playwright options, e.g. a spec file or --headed]
+# RR_UI_PORT and RR_UI_CONTENT_PORT choose other ports.
 # ENGINE=podman|docker|"sudo docker" (default: podman, else docker).
 # Needs Node.js; installs Playwright and Chromium on the first run.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 ENGINE=${ENGINE:-$(command -v podman || command -v docker)}
-PORT=18480
+PORT=${RR_UI_PORT:-18480}
+CONTENT_PORT=${RR_UI_CONTENT_PORT:-18481}
+# The Keycloak test realm must allow the redirect back to this port.
+export AUTH_STACK_REDIRECT_PORT=$PORT
 WORK=$(mktemp -d)
 SERVE_PID=
 # shellcheck source=tests/compat/auth/stack.sh
@@ -26,10 +30,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if curl -s -o /dev/null "http://127.0.0.1:$PORT/"; then
-    echo "port $PORT is in use" >&2
-    exit 1
-fi
+for p in "$PORT" "$CONTENT_PORT"; do
+    if curl -s -o /dev/null "http://127.0.0.1:$p/"; then
+        echo "port $p is in use (set RR_UI_PORT and RR_UI_CONTENT_PORT)" >&2
+        exit 1
+    fi
+done
 
 cargo build -q -p rustyrepo
 RR=$ROOT/target/debug/rustyrepo
@@ -46,7 +52,7 @@ data_dir = "$WORK/data"
 master_key = "$WORK/master.key"
 
 [content]
-listen = "127.0.0.1:18481"
+listen = "127.0.0.1:$CONTENT_PORT"
 
 [admin]
 listen = "127.0.0.1:$PORT"
@@ -86,7 +92,7 @@ done
 cd tests/ui
 [ -d node_modules/@playwright/test ] || npm ci --no-audit --no-fund
 npx playwright install chromium >/dev/null
-export RR_UI_BASE=http://127.0.0.1:$PORT RR_UI_UPSTREAM=$WORK/upstream RR_UI_ROOT_PASSWORD=root-password-for-ui-tests
+export RR_UI_BASE=http://127.0.0.1:$PORT RR_UI_CONTENT=http://127.0.0.1:$CONTENT_PORT RR_UI_UPSTREAM=$WORK/upstream RR_UI_ROOT_PASSWORD=root-password-for-ui-tests
 export RR_UI_GPG_KEY=$ROOT/tests/fixtures/keys/test-key.pub.asc RR_UI_FIXTURES=$ROOT/tests/fixtures
 status=0
 npx playwright test "$@" || status=$?

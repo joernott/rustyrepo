@@ -1,1 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#b7472a"/><path d="M8 9h16v4H8zm0 5.5h16v4H8zM8 20h16v4H8z" fill="#fff" opacity=".92"/><circle cx="11" cy="11" r="1.1" fill="#b7472a"/><circle cx="11" cy="16.5" r="1.1" fill="#b7472a"/><circle cx="11" cy="22" r="1.1" fill="#b7472a"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<!-- Rustyrepo logo: two R back to back, embossed like licence plate characters.
+     Outline of "R" from Alte DIN 1451 Mittelschrift (Peter Wiegel, SIL OFL 1.1). -->
+<defs>
+<linearGradient id="p" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#d9a066"/><stop offset=".55" stop-color="#b9783f"/><stop offset="1" stop-color="#98592b"/></linearGradient>
+<path id="r" d="M399 1218V839H698Q808 839 859 898Q913 959 913 1038Q913 1086 897.0 1121.0Q881 1156 852 1179Q826 1199 789.5 1208.5Q753 1218 710 1218ZM161 -1Q151 -1 144.0 6.0Q137 13 137 23V1432Q137 1442 144.0 1449.0Q151 1456 161 1456H712Q804 1456 881.0 1429.5Q958 1403 1014 1357Q1044 1330 1071.0 1295.5Q1098 1261 1119.0 1220.0Q1140 1179 1152.0 1133.0Q1164 1087 1164 1038Q1164 897 1086 783H1087Q1053 734 1004.5 696.5Q956 659 900 635L1214 35Q1221 21 1214.0 10.0Q1207 -1 1193 -1H940Q934 -1 926.5 3.5Q919 8 917 13L633 600H399V23Q399 13 392.0 6.0Q385 -1 375 -1Z"/>
+</defs>
+<rect x="1" y="1" width="62" height="62" rx="11" fill="#2a170c"/>
+<rect x="2" y="2" width="60" height="60" rx="10" fill="url(#p)"/>
+<rect x="5.5" y="5.5" width="53" height="53" rx="7" fill="none" stroke="#3a2010" stroke-opacity=".75" stroke-width="1.6"/>
+<rect x="6.3" y="6.3" width="53" height="53" rx="7" fill="none" stroke="#e9b98c" stroke-opacity=".45" stroke-width=".8"/>
+<g transform="translate(1.1 1.4)" fill="#1b0d05" fill-opacity=".7"><use href="#r" transform="translate(34.01 49.5) scale(-0.0234 -0.0234)"/><use href="#r" transform="translate(29.99 49.5) scale(0.0234 -0.0234)"/></g>
+<g transform="translate(-.8 -.8)" fill="#f6cfa6" fill-opacity=".6"><use href="#r" transform="translate(34.01 49.5) scale(-0.0234 -0.0234)"/><use href="#r" transform="translate(29.99 49.5) scale(0.0234 -0.0234)"/></g>
+<use href="#r" transform="translate(34.01 49.5) scale(-0.0234 -0.0234)" fill="#14100d"/>
+<use href="#r" transform="translate(29.99 49.5) scale(0.0234 -0.0234)" fill="#f7f3ec"/>
+</svg>

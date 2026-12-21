@@ -20,6 +20,24 @@ test('admin operations', async ({ page, request }) => {
     await expect(row.getByRole('link', { name: 'Public key' })).toHaveAttribute('href', '/api/v1/keys/repo');
   });
 
+  await test.step('import an existing, passphrase-protected key', async () => {
+    const dir = `${env('RR_UI_FIXTURES')}/keys`;
+    // Not a secret key: refused in the browser.
+    await page.getByLabel('Key file').setInputFiles(`${dir}/subkey-protected.pub.asc`);
+    await expect(page.getByText('not an ASCII-armored secret key')).toBeVisible();
+    await page.getByLabel('Key file').setInputFiles(`${dir}/subkey-protected.sec.asc`);
+    await expect(page.getByLabel('Key name')).toHaveValue('subkey-protected.sec');
+    await page.getByLabel('Key name').fill('theirs');
+    // Without the passphrase the server refuses and says why.
+    await page.getByRole('button', { name: 'Import' }).click();
+    await expect(page.getByText('protected by a passphrase')).toBeVisible();
+    await page.getByLabel('Passphrase').fill('fixture-passphrase');
+    await page.getByRole('button', { name: 'Import' }).click();
+    const row = page.getByRole('row').filter({ hasText: 'theirs' });
+    await expect(row).toContainText(/A594F6943F7D154D0F27FAB6AB77302D93D7F683/i);
+    await expect(page.getByLabel('Secret key (ASCII-armored)')).toHaveValue('');
+  });
+
   await test.step('create a remote and test the connection', async () => {
     await page.getByRole('link', { name: 'Remotes' }).click();
     await page.getByRole('link', { name: 'New remote' }).click();
@@ -91,7 +109,7 @@ test('admin operations', async ({ page, request }) => {
     await row.getByRole('button', { name: 'Promote' }).click();
     await expect(page.getByText(`el9/prod now serves snapshot #${first}.`)).toBeVisible();
     await expect(page.getByRole('row').filter({ hasText: 'el9/prod' }).getByRole('link', { name: `#${first}` })).toBeVisible();
-    const content = await request.get('http://127.0.0.1:18481/el9/prod/repodata/repomd.xml');
+    const content = await request.get(`${env('RR_UI_CONTENT')}/el9/prod/repodata/repomd.xml`);
     expect(content.status()).toBe(200);
   });
 
