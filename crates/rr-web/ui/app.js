@@ -16,7 +16,7 @@ const VALUE_LABELS = {
   sync: N_('sync'), upload: N_('upload'), remove: N_('remove'), gc: N_('gc'), verify: N_('verify'),
   viewer: N_('viewer'), operator: N_('operator'), admin: N_('admin'),
   create: N_('create'), update: N_('update'), delete: N_('delete'), unchanged: N_('unchanged'),
-  remote: N_('remote'), repository: N_('repository'), signing_key: N_('signing key'),
+  remote: N_('remote'), repository: N_('repository'), 'signing-key': N_('signing key'),
 };
 const valueLabel = (v) => (Object.hasOwn(VALUE_LABELS, v) ? T(VALUE_LABELS[v]) : v);
 
