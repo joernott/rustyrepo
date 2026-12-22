@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod models;
+pub mod monitors;
 
 use std::path::Path;
 use std::str::FromStr;
@@ -12,6 +13,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 
 pub use auth::*;
 pub use models::*;
+pub use monitors::*;
 
 pub type Result<T, E = DbError> = std::result::Result<T, E>;
 

@@ -7,12 +7,12 @@
 //! (scalars, lists) is replaced by the later file.
 //!
 //! Besides the daemon settings ([`Config`]) the document may declare
-//! `remotes`, `repositories` and `signing_keys`. Each is a mapping from the
+//! `remotes`, `repositories`, `signing_keys` and `monitors`. Each is a mapping from the
 //! name to the definition (or a list of definitions with a `name`), so that
 //! one file per remote or repository works.
 //!
 //! One file of the directory belongs to the daemon: [`MANAGED_FILE`]. It
-//! holds the remotes and repositories that were created or changed through
+//! holds the remotes, repositories and monitors that were created or changed through
 //! the web UI or the API, is read last, and its definitions replace those of
 //! the other files as a whole.
 
@@ -25,15 +25,15 @@ use crate::config::{Config, ConfigError};
 use crate::model::ApplyFile;
 
 /// Top-level keys that hold named definitions: (canonical key, alias).
-const COLLECTIONS: [(&str, &str); 3] =
-    [("remotes", "remote"), ("repositories", "repository"), ("signing_keys", "signing_key")];
+const COLLECTIONS: [(&str, &str); 4] =
+    [("remotes", "remote"), ("repositories", "repository"), ("signing_keys", "signing_key"), ("monitors", "monitor")];
 
 /// The file of a configuration directory that the daemon writes: changes
 /// made through the web UI or the API.
 pub const MANAGED_FILE: &str = "zz-rustyrepo-managed.yaml";
 
 const MANAGED_HEADER: &str = "\
-# Written by rustyrepo: remotes and repositories that were created or changed
+# Written by rustyrepo: remotes, repositories and monitors created or changed
 # through the web UI or the API. A definition here replaces the definition of
 # the same name in the other files of this directory as a whole.
 # To hand an object back to those files, delete its entry here and run
@@ -375,7 +375,10 @@ fn build(sources: Sources) -> Result<Loaded, ConfigError> {
             let Value::Object(top) = v else { continue };
             for (key, items) in top {
                 if !COLLECTIONS.iter().any(|(k, _)| k == key) {
-                    return Err(invalid(path, format!("{key}: this file may only hold remotes and repositories")));
+                    return Err(invalid(
+                        path,
+                        format!("{key}: this file may only hold remotes, repositories and monitors"),
+                    ));
                 }
                 let (Value::Object(items), Some(Value::Object(before))) = (items, merged.get_mut(key)) else {
                     continue;
@@ -405,6 +408,7 @@ fn build(sources: Sources) -> Result<Loaded, ConfigError> {
             match key {
                 "remotes" => declared.remotes.push(sources.typed(&at, def)?),
                 "repositories" => declared.repositories.push(sources.typed(&at, def)?),
+                "monitors" => declared.monitors.push(sources.typed(&at, def)?),
                 _ => declared.signing_keys.push(sources.typed(&at, def)?),
             }
         }
@@ -582,6 +586,35 @@ mod tests {
         w(MANAGED_FILE, "auth:\n  session_idle: 1h\n");
         let e = load(d.path()).unwrap_err().to_string();
         assert!(e.contains(MANAGED_FILE) && e.contains("auth"), "{e}");
+    }
+
+    #[test]
+    fn monitors_load_and_write_back() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("20-monitors.yaml"),
+            "repositories:\n  tools:\n    type: rpm\n    strategy: hosted\n\
+             monitors:\n  rr:\n    repository: tools\n    package: rustyrepo\n    notify: false\n\
+             \x20   source:\n      type: github-release\n      url: https://github.com/o/rustyrepo\n\
+             \x20   action:\n      type: download\n      assets: 'x86_64\\.rpm$'\n",
+        )
+        .unwrap();
+        let l = load(d.path()).unwrap();
+        let m = &l.declared.monitors[0];
+        assert_eq!((m.name.as_str(), m.notify), ("rr", false));
+        let managed = l.managed.clone().unwrap();
+        assert!(managed.declared_elsewhere("monitors", "rr").unwrap().is_some());
+        // Written back by the API: keyed by name, read again.
+        let mut other = m.clone();
+        other.name = "other".into();
+        let set = ApplyFile { monitors: vec![other], ..Default::default() };
+        managed.update(&set, &[]).unwrap();
+        let text = std::fs::read_to_string(&managed.path).unwrap();
+        assert!(text.contains("monitors:\n  other:"), "{text}");
+        let l = load(d.path()).unwrap();
+        assert_eq!(l.declared.monitors.len(), 2);
+        managed.update(&ApplyFile::default(), &[("monitors", "other")]).unwrap();
+        assert_eq!(load(d.path()).unwrap().declared.monitors.len(), 1);
     }
 
     #[test]

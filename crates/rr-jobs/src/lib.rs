@@ -1,6 +1,7 @@
 //! Job queue, workers and scheduler of the Rustyrepo daemon.
 
 pub mod cron;
+pub mod monitor;
 pub mod runner;
 pub mod scheduler;
 

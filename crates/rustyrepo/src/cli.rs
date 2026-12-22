@@ -66,6 +66,11 @@ pub enum Command {
         #[command(subcommand)]
         command: RemoteCommand,
     },
+    /// Show or delete release monitors (checks and actions: web UI or API).
+    Monitor {
+        #[command(subcommand)]
+        command: MonitorCommand,
+    },
     /// Show or delete repositories.
     Repo {
         #[command(subcommand)]
@@ -297,6 +302,18 @@ pub enum RemoteCommand {
     },
     /// Connection test: fetch and verify the upstream metadata (no snapshot).
     Test {
+        name: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum MonitorCommand {
+    /// Monitors with the newest version found upstream.
+    List,
+    Show {
+        name: String,
+    },
+    Delete {
         name: String,
     },
 }

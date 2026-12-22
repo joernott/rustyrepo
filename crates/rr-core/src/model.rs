@@ -661,6 +661,8 @@ pub struct ApplyFile {
     pub repositories: Vec<RepositorySpec>,
     #[serde(default, rename = "signing_key", alias = "signing_keys", skip_serializing_if = "Vec::is_empty")]
     pub signing_keys: Vec<SigningKeySpec>,
+    #[serde(default, rename = "monitor", alias = "monitors", skip_serializing_if = "Vec::is_empty")]
+    pub monitors: Vec<crate::monitor::MonitorSpec>,
 }
 
 impl ApplyFile {
@@ -672,7 +674,10 @@ impl ApplyFile {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.remotes.is_empty() && self.repositories.is_empty() && self.signing_keys.is_empty()
+        self.remotes.is_empty()
+            && self.repositories.is_empty()
+            && self.signing_keys.is_empty()
+            && self.monitors.is_empty()
     }
 
     /// Validation across documents: references, duplicates, publication overlaps.
@@ -705,6 +710,13 @@ impl ApplyFile {
                     }
                 }
                 pubs.push((&p.path, &r.name));
+            }
+        }
+        let mut monitors = std::collections::HashSet::new();
+        for m in &self.monitors {
+            m.validate()?;
+            if !monitors.insert(&m.name) {
+                return Err(format!("duplicate monitor {}", m.name));
             }
         }
         Ok(())

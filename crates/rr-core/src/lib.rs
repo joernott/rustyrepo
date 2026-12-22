@@ -7,6 +7,7 @@ pub mod config;
 pub mod config_load;
 pub mod logging;
 pub mod model;
+pub mod monitor;
 pub mod relpath;
 pub mod secrets;
 pub mod time;

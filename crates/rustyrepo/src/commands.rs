@@ -64,6 +64,7 @@ pub async fn dispatch(
             }
         }
         Command::Remote { command } => remote(ctx, command, out).await?,
+        Command::Monitor { command } => monitor(ctx, command, out).await?,
         Command::Repo { command } => repo(ctx, command, out).await?,
         Command::Key { command } => key(ctx, command, out).await?,
         Command::Upload { repo, files, replace } => {
@@ -450,6 +451,74 @@ async fn remote(ctx: &Context, cmd: RemoteCommand, out: &Output) -> Result<()> {
             ctx.db.delete_remote(&name).await?;
             ctx.db.audit("cli", "remote.delete", Some(&name), Some("cli"), &serde_json::json!({})).await?;
             println!("deleted remote {name}");
+        }
+    }
+    Ok(())
+}
+
+async fn monitor(ctx: &Context, cmd: MonitorCommand, out: &Output) -> Result<()> {
+    let ts = |t: Option<i64>| t.map_or("-".to_string(), rr_core::time::to_rfc3339);
+    match cmd {
+        MonitorCommand::List => {
+            let mut rows = Vec::new();
+            for m in ctx.db.monitors().await? {
+                let spec = rr_jobs::monitor::spec_of(&m).map_err(|e| anyhow!(e))?;
+                let st = rr_jobs::monitor::status(ctx, &m).await;
+                rows.push(serde_json::json!({
+                    "name": m.name, "repository": spec.repository, "package": spec.package,
+                    "source": spec.source.kind.as_str(), "current_version": st.current,
+                    "latest_version": m.latest_version, "pending": st.pending,
+                    "checked_at": m.checked_at, "error": m.error,
+                }));
+            }
+            out.print(&rows, || {
+                table(
+                    &["NAME", "REPOSITORY", "PACKAGE", "SOURCE", "CURRENT", "UPSTREAM", "CHECKED", "STATE"],
+                    rows.iter()
+                        .map(|r| {
+                            let s = |k: &str| r[k].as_str().unwrap_or("-").to_string();
+                            let state = if !r["error"].is_null() {
+                                "error"
+                            } else if r["pending"] == true {
+                                "new version"
+                            } else {
+                                "ok"
+                            };
+                            vec![
+                                s("name"),
+                                s("repository"),
+                                s("package"),
+                                s("source"),
+                                s("current_version"),
+                                s("latest_version"),
+                                ts(r["checked_at"].as_i64()),
+                                state.into(),
+                            ]
+                        })
+                        .collect(),
+                )
+            });
+        }
+        MonitorCommand::Show { name } => {
+            let m = ctx.db.monitor(&name).await?;
+            let spec = rr_jobs::monitor::spec_of(&m).map_err(|e| anyhow!(e))?.redacted();
+            out.print(&spec, || {
+                print!("{}", toml::to_string_pretty(&spec).unwrap_or_default());
+                println!(
+                    "\nupstream: {} (checked {}), handled: {}",
+                    m.latest_version.as_deref().unwrap_or("-"),
+                    ts(m.checked_at),
+                    m.handled_version.as_deref().unwrap_or("-")
+                );
+                if let Some(e) = &m.error {
+                    println!("error: {e}");
+                }
+            });
+        }
+        MonitorCommand::Delete { name } => {
+            ctx.db.delete_monitor(&name).await?;
+            ctx.db.audit("cli", "monitor.delete", Some(&name), Some("cli"), &serde_json::json!({})).await?;
+            println!("deleted monitor {name}");
         }
     }
     Ok(())

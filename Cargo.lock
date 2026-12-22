@@ -2679,6 +2679,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "regex"
+version = "1.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "regex-automata"
 version = "0.4.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2813,6 +2825,7 @@ dependencies = [
  "hex",
  "jiff",
  "md-5",
+ "regex",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -2877,9 +2890,17 @@ dependencies = [
 name = "rr-jobs"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
+ "getrandom 0.4.4",
  "jiff",
+ "percent-encoding",
+ "regex",
+ "reqwest",
  "rr-core",
  "rr-db",
+ "rr-deb",
+ "rr-fetch",
+ "rr-rpm",
  "rr-store",
  "rr-sync",
  "rr-testkit",

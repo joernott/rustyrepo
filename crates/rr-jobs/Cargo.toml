@@ -8,9 +8,17 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+futures-util = "0.3.34"
+getrandom = "0.4.4"
 jiff = "1.1.1"
+percent-encoding = "2.3.2"
+regex = "1.13.2"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json", "form", "stream"] }
 rr-core = { version = "0.1.0", path = "../rr-core" }
 rr-db = { version = "0.1.0", path = "../rr-db" }
+rr-deb = { version = "0.1.0", path = "../rr-deb" }
+rr-fetch = { version = "0.1.0", path = "../rr-fetch" }
+rr-rpm = { version = "0.1.0", path = "../rr-rpm" }
 rr-store = { version = "0.1.0", path = "../rr-store" }
 rr-sync = { version = "0.1.0", path = "../rr-sync" }
 serde = { version = "1.0.230", features = ["derive"] }

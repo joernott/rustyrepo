@@ -1,9 +1,10 @@
 //! `rustyrepo apply` and the declarations in the configuration files:
-//! signing keys, remotes and repositories.
+//! signing keys, remotes, repositories and release monitors.
 
 use std::collections::HashMap;
 
 use rr_core::model::{ApplyFile, Auth, Format, RemoteSpec, RepositorySpec, Secret, publication_paths_overlap};
+use rr_core::monitor::MonitorSpec;
 use serde::Serialize;
 
 use crate::context::repo_spec;
@@ -161,6 +162,36 @@ pub async fn apply(ctx: &Context, file: &ApplyFile, dry_run: bool) -> Result<App
         repos_to_store.push((r.clone(), format, action));
     }
 
+    // Release monitors: of a repository in the file or the database.
+    let existing_monitors: HashMap<String, MonitorSpec> = ctx
+        .db
+        .monitors()
+        .await?
+        .into_iter()
+        .filter_map(|m| serde_json::from_value(m.spec).ok().map(|s: MonitorSpec| (s.name.clone(), s)))
+        .collect();
+    let mut monitors_to_store = Vec::new();
+    for m in &file.monitors {
+        if !existing_repos.contains_key(&m.repository) && !file.repositories.iter().any(|r| r.name == m.repository) {
+            return Err(SyncError::Config(format!("monitor {}: unknown repository {}", m.name, m.repository)));
+        }
+        let mut spec = m.clone();
+        let old = existing_monitors.get(&m.name);
+        spec.keep_secrets(old, ctx.master_key.as_ref()).map_err(SyncError::Config)?;
+        if spec.has_inline_secrets() {
+            spec.seal_secrets(ctx.require_master_key()?).map_err(|e| SyncError::Config(e.to_string()))?;
+        }
+        let action = match old {
+            None => Action::Create,
+            Some(o) if *o == spec => Action::Unchanged,
+            Some(_) => Action::Update,
+        };
+        report.push("monitor", &spec.name, action);
+        if action != Action::Unchanged {
+            monitors_to_store.push(spec);
+        }
+    }
+
     // Publications must not overlap with those of repositories not in the file.
     let repo_ids: HashMap<i64, String> = ctx.db.repositories().await?.into_iter().map(|r| (r.id, r.name)).collect();
     let in_file: std::collections::HashSet<&str> = file.repositories.iter().map(|r| r.name.as_str()).collect();
@@ -207,6 +238,10 @@ pub async fn apply(ctx: &Context, file: &ApplyFile, dry_run: bool) -> Result<App
             ctx.db.upsert_publication(id, &p.path, p.follow.is_some()).await?;
         }
     }
+    for spec in monitors_to_store {
+        let v = serde_json::to_value(&spec).map_err(|e| SyncError::Other(e.to_string()))?;
+        ctx.db.upsert_monitor(&spec.name, &v).await?;
+    }
     ctx.db.audit("cli", "apply", None, Some("cli"), &serde_json::to_value(&report).unwrap_or_default()).await?;
     Ok(report)
 }
@@ -220,6 +255,10 @@ pub async fn export(ctx: &Context) -> Result<ApplyFile> {
     }
     for r in ctx.db.repositories().await? {
         f.repositories.push(repo_spec(&r)?);
+    }
+    for m in ctx.db.monitors().await? {
+        let s: MonitorSpec = serde_json::from_value(m.spec).map_err(|e| SyncError::Config(e.to_string()))?;
+        f.monitors.push(s.redacted());
     }
     Ok(f)
 }
