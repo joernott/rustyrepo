@@ -120,6 +120,7 @@ jobs:
           cache-dependency-path: tests/ui/package-lock.json
       - run: node --check crates/rr-web/ui/app.js
       - run: node --check crates/rr-web/ui/theme.js
+      - run: node --check crates/rr-web/ui/i18n.js && node --check crates/rr-web/ui/i18n/de.js
       - run: cd tests/ui && npm ci --no-audit --no-fund && npx playwright install --with-deps chromium
       - run: ENGINE=docker tests/ui/run.sh
       - uses: actions/upload-artifact@v7

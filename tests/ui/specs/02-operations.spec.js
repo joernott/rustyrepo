@@ -112,7 +112,7 @@ test('admin operations', async ({ page, request }) => {
   await test.step('check dependencies', async () => {
     await page.goto('/ui/#/repositories/el9?tab=deps');
     await page.getByRole('button', { name: 'Check dependencies' }).click();
-    await expect(page.getByText(/checked \d+ packages?, every dependency is satisfied/)).toBeVisible();
+    await expect(page.getByText(/checked \d+ packages?\. Every dependency is satisfied\./)).toBeVisible();
   });
 
   await test.step('promote the first snapshot to the pinned publication', async () => {

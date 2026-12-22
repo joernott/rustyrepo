@@ -239,8 +239,11 @@ async fn warnings(s: &AppState, disk: Option<(u64, u64)>) -> Result<Vec<Value>, 
         if let Some(j) = db.jobs(&filter).await?.into_iter().next()
             && j.state == JobState::Failed
         {
-            out.push(json!({"kind": "job_failed", "repository": r.name, "job": j.id,
-                "message": format!("{} {} failed: {}", r.name, j.kind, j.error.as_deref().unwrap_or("unknown error"))}));
+            let error = j.error.as_deref().unwrap_or("unknown error");
+            out.push(
+                json!({"kind": "job_failed", "repository": r.name, "job": j.id, "job_kind": j.kind, "error": error,
+                "message": format!("{} {} failed: {error}", r.name, j.kind)}),
+            );
         }
     }
     let last_verify = JobFilter { kind: Some("verify".into()), limit: Some(1), ..Default::default() };
@@ -248,9 +251,9 @@ async fn warnings(s: &AppState, disk: Option<(u64, u64)>) -> Result<Vec<Value>, 
         && j.state == JobState::Failed
     {
         let n = |k: &str| j.stats[k].as_array().map_or(0, Vec::len);
-        out.push(json!({"kind": "verify_failed", "job": j.id,
-            "message": format!("pool verification found {} corrupt and {} missing file(s)",
-                n("corrupt"), n("missing"))}));
+        let (corrupt, missing) = (n("corrupt"), n("missing"));
+        out.push(json!({"kind": "verify_failed", "job": j.id, "corrupt": corrupt, "missing": missing,
+            "message": format!("pool verification found {corrupt} corrupt and {missing} missing file(s)")}));
     }
     for (remote, n) in db.new_skips_since(now - 7 * 86_400).await? {
         out.push(json!({"kind": "newly_inaccessible", "remote": remote, "count": n,
@@ -260,7 +263,8 @@ async fn warnings(s: &AppState, disk: Option<(u64, u64)>) -> Result<Vec<Value>, 
         && total > 0
         && free.saturating_mul(10) < total
     {
-        out.push(json!({"kind": "disk_low", "message": format!("only {} free on the data file system",
+        out.push(json!({"kind": "disk_low", "free_bytes": free, "total_bytes": total,
+            "message": format!("only {} free on the data file system",
             rr_sync::report::human_bytes(free))}));
     }
     Ok(out)

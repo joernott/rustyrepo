@@ -238,8 +238,10 @@ as root. The UI covers the daily work:
   content users, sessions; **audit log** with filters. Users of LDAP and
   OIDC create personal tokens under *My account*.
 
-The UI has three colour schemes, chosen in the header or on the login page
-and remembered by the browser: **Fancy** (the default: rusty metal plates),
+The UI speaks English and German: it follows the browser's language and can
+be switched in the header or on the login page (the guides stay in English).
+It has three colour schemes, chosen the same way and remembered by the
+browser: **Fancy** (the default: rusty metal plates),
 **Boring bright** and **Boring dark** (plain, in the same browns). Notices
 that concern the whole session, such as the break-glass login as root, are
 shown in a bar at the bottom of the window.
