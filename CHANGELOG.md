@@ -26,7 +26,7 @@ section of the tagged version as the release notes.
 - Optional OpenAPI listener (`openapi.listen`): the REST API with Swagger UI
   at `/`, built into the program, and the OpenAPI document with the listener
   as its server, for trying the API in a browser. Off by default.
-- The OpenAPI document is installed as `/usr/share/doc/rustyrepo/openapi.json`
+- The OpenAPI document is installed as `/usr/share/rustyrepo/openapi.json`
   and attached to each release.
 
 ### Operations
