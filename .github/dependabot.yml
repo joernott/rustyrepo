@@ -1,0 +1,43 @@
+# Dependabot: weekly update pull requests; CI (cargo deny, tests, UI and
+# package tests) runs on each. Minor and patch updates of an ecosystem come
+# as one pull request; security updates come at once and on their own.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule: { interval: weekly, day: monday }
+    open-pull-requests-limit: 10
+    groups:
+      cargo-minor:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly, day: monday }
+    groups:
+      actions:
+        update-types: [minor, patch]
+
+  # Playwright for the UI tests.
+  - package-ecosystem: npm
+    directory: /tests/ui
+    schedule: { interval: weekly, day: monday }
+    groups:
+      ui-tests:
+        update-types: [minor, patch]
+
+  # Swagger UI, built into the binary. After an update CI fails until
+  # crates/rr-web/apidocs/update.sh has copied the new files to vendor/.
+  - package-ecosystem: npm
+    directory: /crates/rr-web/apidocs
+    schedule: { interval: weekly, day: monday }
+
+  # Base images of the container image (packaging/container/Containerfile).
+  - package-ecosystem: docker
+    directory: /packaging/container
+    schedule: { interval: weekly, day: monday }
+
+  # Traefik in the example Compose stack.
+  - package-ecosystem: docker-compose
+    directory: /packaging/compose
+    schedule: { interval: weekly, day: monday }

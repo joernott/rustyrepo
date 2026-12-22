@@ -1,0 +1,9 @@
+{
+  "name": "rustyrepo-apidocs",
+  "private": true,
+  "description": "Swagger UI for the OpenAPI listener; vendor/ holds the files built into the binary (update.sh copies them)",
+  "license": "BSD-3-Clause",
+  "dependencies": {
+    "swagger-ui-dist": "5.36.0"
+  }
+}

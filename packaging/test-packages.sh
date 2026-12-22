@@ -48,6 +48,7 @@ CONF=/etc/rustyrepo/conf.d/00-rustyrepo.yaml
 rustyrepo config check >/dev/null 2>/tmp/check.log || { cat /tmp/check.log; fail "config check"; }
 grep -q "00-rustyrepo.yaml" /tmp/check.log || fail "config check did not read conf.d"
 [ -f /usr/lib/systemd/system/rustyrepo.service ] || fail "unit"
+grep -q '"openapi"' /usr/share/doc/rustyrepo/openapi.json || fail "openapi.json"
 rustyrepo version
 
 say daemon

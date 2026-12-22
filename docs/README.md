@@ -21,6 +21,7 @@ Installation, configuration, daily operations, troubleshooting.
 - [12. Upgrades](admin-guide/12.Upgrades.md)
 - [13. Performance](admin-guide/13.Performance.md)
 - [14. Troubleshooting](admin-guide/14.Troubleshooting.md)
+- [15. Air-gapped environments](admin-guide/15.Air-gapped-environments.md)
 
 ## [Vendor repositories](vendor-repositories/00.Overview.md)
 

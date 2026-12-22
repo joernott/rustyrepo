@@ -7,6 +7,7 @@
 //! Both can use TLS (`tls = { cert, key }`, PEM files).
 
 pub mod api;
+pub mod apidocs;
 pub mod auth;
 pub mod auth_api;
 pub mod content;
@@ -137,6 +138,17 @@ impl AppState {
 
 pub fn content_router(state: AppState) -> Router {
     Router::new().fallback(content::handler).with_state(state)
+}
+
+/// The OpenAPI listener (`openapi.listen`): the REST API with Swagger UI
+/// at `/` and the OpenAPI document at `/openapi.json`, for developers.
+pub fn openapi_router(state: AppState) -> Router {
+    Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .merge(api::router(state.clone()))
+        .merge(apidocs::router())
+        .layer(axum::middleware::map_response(apidocs::security_headers))
+        .with_state(state)
 }
 
 pub fn admin_router(state: AppState) -> Router {

@@ -7,3 +7,4 @@
 /tests/ui/node_modules/
 /tests/ui/results/
 /tests/ui/report/
+/crates/rr-web/apidocs/node_modules/

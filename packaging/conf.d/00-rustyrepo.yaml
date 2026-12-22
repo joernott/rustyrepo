@@ -44,6 +44,12 @@ content:
 admin:
   listen: 127.0.0.1:8081
 
+# For developers: the REST API with an interactive explorer (Swagger UI) on
+# a port of its own. Same authentication as the admin listener; off unless
+# set. Changing it needs a restart.
+# openapi:
+#   listen: 127.0.0.1:8082
+
 sync:
   max_parallel_jobs: 2
   downloads_per_sync: 8

@@ -22,7 +22,24 @@ section of the tagged version as the release notes.
   menu; pages no longer show through the gap above the top bar when they
   scroll under it; the headlines of the documentation page are bolted plates.
 
+### API
+- Optional OpenAPI listener (`openapi.listen`): the REST API with Swagger UI
+  at `/`, built into the program, and the OpenAPI document with the listener
+  as its server, for trying the API in a browser. Off by default.
+- The OpenAPI document is installed as `/usr/share/doc/rustyrepo/openapi.json`
+  and attached to each release.
+
+### Operations
+- Documentation for air-gapped environments (admin guide, chapter 15):
+  connections the daemon makes, offline installation, carrying repositories
+  across on media; `tests/airgap/run.sh` checks that procedure.
+- Dependabot keeps Cargo crates, GitHub Actions, npm packages and container
+  images up to date.
+
 ### Fixed
+- A failed signature check of upstream metadata says that the file does not
+  match a trusted key's signature instead of an internal message
+  ("assertion failed").
 - Changes made in the UI or through the API no longer add a `name:` line to
   every other entry of `zz-rustyrepo-managed.yaml`.
 

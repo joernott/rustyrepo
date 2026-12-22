@@ -226,6 +226,10 @@ pub async fn serve(loaded: Loaded, given: Option<PathBuf>, logs: JobLogs, log: L
     // Bind first, so a port conflict fails the start before anything runs.
     let content = Listener::bind("content", &ctx.config().content).await?;
     let admin = Listener::bind("admin", &ctx.config().admin).await?;
+    let openapi = match &ctx.config().openapi {
+        Some(cfg) => Some(Listener::bind("openapi", cfg).await?),
+        None => None,
+    };
     let runner = JobRunner::new(ctx.clone(), logs);
     runner.recover().await.context("recovering interrupted jobs")?;
     let state = AppState::new(runner.clone()).await?;
@@ -256,6 +260,9 @@ pub async fn serve(loaded: Loaded, given: Option<PathBuf>, logs: JobLogs, log: L
     let mut tasks = Vec::new();
     tasks.push(tokio::spawn(content.serve(rr_web::content_router(state.clone()), stop.clone())));
     tasks.push(tokio::spawn(admin.serve(rr_web::admin_router(state.clone()), stop.clone())));
+    if let Some(l) = openapi {
+        tasks.push(tokio::spawn(l.serve(rr_web::openapi_router(state.clone()), stop.clone())));
+    }
     let jobs = tokio::spawn({
         let r = runner.clone();
         async move { r.run().await }
