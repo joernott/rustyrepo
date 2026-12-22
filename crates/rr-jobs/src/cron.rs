@@ -152,6 +152,21 @@ impl Cron {
     }
 }
 
+/// The next `count` times an expression is due in the daemon's (the
+/// system's) time zone, as the scheduler computes them, before jitter.
+pub fn next_runs(text: &str, count: usize) -> Result<Vec<Timestamp>, String> {
+    let cron = Cron::parse(text)?;
+    let tz = TimeZone::system();
+    let mut out = Vec::with_capacity(count);
+    let mut t = Timestamp::now();
+    while out.len() < count {
+        let Some(next) = cron.next_after(t, &tz) else { break };
+        out.push(next);
+        t = next;
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

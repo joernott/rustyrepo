@@ -21,6 +21,14 @@ section of the tagged version as the release notes.
   away until something new happens. API: `key` on each warning of
   `/api/v1/status`, `POST /api/v1/attention/ack`, `/api/v1/monitors`.
 - CLI: `rustyrepo monitor list|show|delete`.
+- Monitors are checked once a day (06:00) unless `schedule` says otherwise
+  (before: every hour).
+- The monitor form checks each field when it is left (address, regular
+  expression, cron expression with the next run times, package in the
+  repository) and marks it, in the fancy scheme with a green or red light.
+  Pattern and API URLs are derived from the project address until *Custom*
+  is ticked; a magnifier button searches the packages of the repository;
+  release assets offer common patterns for the repository's format.
 
 ### Documentation
 - Each guide is now a folder of chapters (`docs/<guide>/NN.Title.md`) with a
@@ -40,7 +48,13 @@ section of the tagged version as the release notes.
   that of the section).
 - Fancy scheme: the selected tab is marked by its glowing light, as in the
   menu; pages no longer show through the gap above the top bar when they
-  scroll under it; the headlines of the documentation page are bolted plates.
+  scroll under it; the headlines of the documentation page are bolted plates;
+  tabs are small plates with a bolt left and right.
+- The *Preview* button of the edit pages is now *Dry run*: it says that
+  nothing was saved, what saving would do, and shows the configuration entry
+  that would be stored.
+- The buttons up, back and forward of the documentation end where the text
+  does, not at the edge of the window.
 
 ### API
 - Optional OpenAPI listener (`openapi.listen`): the REST API with Swagger UI
@@ -48,6 +62,10 @@ section of the tagged version as the release notes.
   as its server, for trying the API in a browser. Off by default.
 - The OpenAPI document is installed as `/usr/share/rustyrepo/openapi.json`
   and attached to each release.
+- `GET /api/v1/repositories/{name}/packages?q=` lists the packages of the
+  latest snapshot whose names contain `q`, with their newest version.
+- `GET /api/v1/schedule?cron=` checks a cron expression and returns the next
+  times it is due.
 
 ### Operations
 - Documentation for air-gapped environments (admin guide, chapter 15):

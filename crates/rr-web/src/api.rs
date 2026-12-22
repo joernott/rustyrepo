@@ -36,6 +36,7 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ("get", "/api/v1/remotes/{name}/skips", VIEWER),
     ("post", "/api/v1/remotes/{name}/recheck", OPERATOR),
     ("post", "/api/v1/remotes/{name}/test", OPERATOR),
+    ("get", "/api/v1/schedule", VIEWER),
     ("get", "/api/v1/monitors", VIEWER),
     ("get", "/api/v1/monitors/{name}", VIEWER),
     ("delete", "/api/v1/monitors/{name}", ADMIN),
@@ -48,6 +49,7 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ("post", "/api/v1/repositories/{name}/sync", OPERATOR),
     ("get", "/api/v1/repositories/{name}/snapshots", VIEWER),
     ("get", "/api/v1/repositories/{name}/closure", VIEWER),
+    ("get", "/api/v1/repositories/{name}/packages", VIEWER),
     ("get", "/api/v1/repositories/{name}/uploads", VIEWER),
     ("post", "/api/v1/repositories/{name}/uploads", OPERATOR),
     ("post", "/api/v1/repositories/{name}/uploads/remove", OPERATOR),
@@ -104,6 +106,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/api/v1/status", get(status))
         .route("/api/v1/apply", post(apply))
         .route("/api/v1/export", get(export))
+        .route("/api/v1/schedule", get(schedule))
         .route("/api/v1/remotes", get(remotes))
         .route("/api/v1/remotes/{name}", get(remote).delete(delete_remote))
         .route("/api/v1/remotes/{name}/skips", get(skips))
@@ -119,6 +122,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/api/v1/repositories/{name}/sync", post(sync))
         .route("/api/v1/repositories/{name}/snapshots", get(snapshots))
         .route("/api/v1/repositories/{name}/closure", get(closure))
+        .route("/api/v1/repositories/{name}/packages", get(repository_packages))
         .route("/api/v1/repositories/{name}/uploads", get(uploads).post(upload).layer(DefaultBodyLimit::disable()))
         .route("/api/v1/repositories/{name}/uploads/remove", post(remove_uploads))
         .route("/api/v1/snapshots/{id}", get(snapshot).delete(delete_snapshot))
@@ -704,6 +708,43 @@ async fn closure(
     }
     let r = rr_sync::closure::closure(s.runner.context(), &name, q.snapshot, &lookaside, q.newest).await?;
     Ok(to_json(&r))
+}
+
+#[derive(Deserialize)]
+struct ScheduleQuery {
+    cron: String,
+    count: Option<usize>,
+}
+
+/// Checks a cron expression and tells when it is due next: the check behind
+/// the schedule fields of the web UI.
+async fn schedule(Query(q): Query<ScheduleQuery>) -> ApiResult {
+    let next = rr_jobs::cron::next_runs(&q.cron, q.count.unwrap_or(3).clamp(1, 20)).map_err(ApiError::bad)?;
+    Ok(Json(json!({"cron": q.cron.trim(), "next": next.iter().map(ToString::to_string).collect::<Vec<_>>()})))
+}
+
+#[derive(Deserialize)]
+struct PackagesQuery {
+    /// Part of the name, case ignored; empty: all.
+    #[serde(default)]
+    q: String,
+    limit: Option<usize>,
+}
+
+/// Package names in the latest snapshot, with their newest version: the
+/// search behind the package field of a monitor.
+async fn repository_packages(
+    State(s): State<AppState>,
+    Path(name): Path<String>,
+    Query(q): Query<PackagesQuery>,
+) -> ApiResult {
+    let ctx = s.runner.context();
+    ctx.db.repository(&name).await?;
+    let limit = q.limit.unwrap_or(50).clamp(1, 500);
+    let found = rr_jobs::monitor::packages(ctx, &name, q.q.trim(), limit)
+        .await
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(Value::Array(found.into_iter().map(|(name, version)| json!({"name": name, "version": version})).collect())))
 }
 
 async fn snapshot_diff(State(s): State<AppState>, Path(id): Path<i64>, Query(q): Query<DiffQuery>) -> ApiResult {

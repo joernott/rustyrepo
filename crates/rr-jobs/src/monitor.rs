@@ -74,18 +74,45 @@ fn upstream_part(v: &str) -> &str {
 
 /// Newest version of `package` in the latest snapshot of the repository.
 pub async fn current_version(ctx: &Context, repository: &str, package: &str) -> Result<Option<String>, String> {
+    Ok(newest_versions(ctx, repository, |name| name == package).await?.remove(package))
+}
+
+/// The packages in the latest snapshot of a repository whose names contain
+/// `query` (case ignored), with the newest version of each, sorted by name.
+pub async fn packages(
+    ctx: &Context,
+    repository: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<(String, String)>, String> {
+    let query = query.to_lowercase();
+    let found = newest_versions(ctx, repository, |name| name.to_lowercase().contains(&query)).await?;
+    Ok(found.into_iter().take(limit).collect())
+}
+
+/// The newest upstream version of each package in the latest snapshot whose
+/// name `wanted` accepts.
+async fn newest_versions(
+    ctx: &Context,
+    repository: &str,
+    wanted: impl Fn(&str) -> bool,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
     let repo = ctx.db.repository(repository).await.map_err(|e| e.to_string())?;
-    let Some(snap) = ctx.db.latest_snapshot(repo.id).await.map_err(|e| e.to_string())? else { return Ok(None) };
+    let mut best = std::collections::BTreeMap::<String, String>::new();
+    let Some(snap) = ctx.db.latest_snapshot(repo.id).await.map_err(|e| e.to_string())? else { return Ok(best) };
     let entries = ctx.db.snapshot_entries(snap.id).await.map_err(|e| e.to_string())?;
-    let mut best: Option<String> = None;
     for e in entries.iter().filter(|e| e.kind == "package") {
         let Some((name, _arch, version)) = rr_sync::diff::package_ident(&e.path) else { continue };
-        if name != package {
+        if !wanted(&name) {
             continue;
         }
         let v = upstream_part(&version).to_string();
-        if best.as_deref().is_none_or(|b| compare(&repo.format, &v, b) == Ordering::Greater) {
-            best = Some(v);
+        match best.get_mut(&name) {
+            Some(b) if compare(&repo.format, &v, b) != Ordering::Greater => {}
+            Some(b) => *b = v,
+            None => {
+                best.insert(name, v);
+            }
         }
     }
     Ok(best)
