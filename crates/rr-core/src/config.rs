@@ -26,6 +26,9 @@ pub struct Config {
     pub log: LogConfig,
     pub content: ListenerConfig,
     pub admin: ListenerConfig,
+    /// Optional third listener for developers: the REST API with an
+    /// interactive OpenAPI explorer (Swagger UI). Off when not set.
+    pub openapi: Option<ListenerConfig>,
     pub sync: SyncConfig,
     pub scheduler: SchedulerConfig,
     /// Sessions, break-glass `root`, LDAP and OIDC.
@@ -41,6 +44,7 @@ impl Default for Config {
             log: LogConfig::default(),
             content: ListenerConfig { listen: "0.0.0.0:8080".parse().unwrap(), tls: None, directory_listing: false },
             admin: ListenerConfig { listen: "127.0.0.1:8081".parse().unwrap(), tls: None, directory_listing: false },
+            openapi: None,
             sync: SyncConfig::default(),
             scheduler: SchedulerConfig::default(),
             auth: Default::default(),
@@ -181,6 +185,7 @@ impl Config {
             ("master_key", self.master_key.display().to_string()),
             ("content.listen/tls", listener(&self.content)),
             ("admin.listen/tls", listener(&self.admin)),
+            ("openapi.listen/tls", self.openapi.as_ref().map(listener).unwrap_or_else(|| "off".into())),
         ]
     }
 

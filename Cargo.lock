@@ -2900,6 +2900,7 @@ dependencies = [
  "rand",
  "tempfile",
  "thiserror",
+ "tracing",
 ]
 
 [[package]]

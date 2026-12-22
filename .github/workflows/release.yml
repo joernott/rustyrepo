@@ -82,6 +82,8 @@ jobs:
           path: dist
           merge-multiple: true
       - uses: sigstore/cosign-installer@v3
+      - name: OpenAPI document
+        run: cp crates/rr-web/openapi.json "dist/rustyrepo-${GITHUB_REF_NAME#v}-openapi.json"
       - name: Checksums and signatures
         working-directory: dist
         run: |

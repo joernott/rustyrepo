@@ -75,6 +75,10 @@ assets = [
     ["../../README.md", "usr/share/doc/rustyrepo/README.md", "644"],
     ["../../NOTICE", "usr/share/doc/rustyrepo/NOTICE", "644"],
     ["../rr-web/ui/assets/OFL.txt", "usr/share/doc/rustyrepo/OFL.txt", "644"],
+    ["../rr-web/openapi.json", "usr/share/rustyrepo/openapi.json", "644"],
+    ["../rr-web/apidocs/vendor/LICENSE", "usr/share/doc/rustyrepo/swagger-ui/LICENSE", "644"],
+    ["../rr-web/apidocs/vendor/NOTICE", "usr/share/doc/rustyrepo/swagger-ui/NOTICE", "644"],
+    ["../rr-web/apidocs/vendor/swagger-ui-bundle.js.LICENSE.txt", "usr/share/doc/rustyrepo/swagger-ui/swagger-ui-bundle.js.LICENSE.txt", "644"],
 ]
 
 [package.metadata.generate-rpm]
@@ -97,6 +101,10 @@ assets = [
     { source = "../../LICENSE", dest = "/usr/share/licenses/rustyrepo/LICENSE", mode = "644", doc = true },
     { source = "../../NOTICE", dest = "/usr/share/licenses/rustyrepo/NOTICE", mode = "644", doc = true },
     { source = "../rr-web/ui/assets/OFL.txt", dest = "/usr/share/licenses/rustyrepo/OFL.txt", mode = "644", doc = true },
+    { source = "../rr-web/openapi.json", dest = "/usr/share/rustyrepo/openapi.json", mode = "644" },
+    { source = "../rr-web/apidocs/vendor/LICENSE", dest = "/usr/share/licenses/rustyrepo/swagger-ui/LICENSE", mode = "644", doc = true },
+    { source = "../rr-web/apidocs/vendor/NOTICE", dest = "/usr/share/licenses/rustyrepo/swagger-ui/NOTICE", mode = "644", doc = true },
+    { source = "../rr-web/apidocs/vendor/swagger-ui-bundle.js.LICENSE.txt", dest = "/usr/share/licenses/rustyrepo/swagger-ui/swagger-ui-bundle.js.LICENSE.txt", mode = "644", doc = true },
 ]
 
 [package.metadata.generate-rpm.requires]

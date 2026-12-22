@@ -26,3 +26,14 @@ compiled into the binary:
   (crates/rr-web/ui/assets/os/CC0-1.0.md); a fill colour was added. The
   logos are trademarks of their respective owners and are used only to name
   the operating system a repository is for.
+
+The OpenAPI listener (openapi.listen) serves Swagger UI, which is compiled
+into the binary as well (crates/rr-web/apidocs/vendor/):
+
+- Swagger UI (swagger-ui-dist), Copyright 2020-2021 SmartBear Software Inc.
+  Apache License 2.0 (crates/rr-web/apidocs/vendor/LICENSE and NOTICE).
+  It bundles libraries under the MIT, BSD-3-Clause and Apache-2.0 licences
+  and DOMPurify (Apache-2.0 or MPL-2.0), listed in
+  crates/rr-web/apidocs/vendor/swagger-ui-bundle.js.LICENSE.txt. The
+  listener serves these files at /vendor/LICENSE, /vendor/NOTICE and
+  /vendor/swagger-ui-bundle.js.LICENSE.txt.

@@ -92,7 +92,6 @@ impl Keyring {
         if sigs.is_empty() {
             return Err(PgpError::NoSignature);
         }
-        let mut last_err = String::from("no trusted key matches the signature");
         for sig in &sigs {
             for key in &self.keys {
                 match sig.verify(&key.primary_key, data) {
@@ -100,7 +99,8 @@ impl Keyring {
                         let f = fpr(&key.primary_key.fingerprint());
                         return Ok(Verified { primary_fingerprint: f.clone(), signer_fingerprint: f });
                     }
-                    Err(e) => last_err = e.to_string(),
+                    // The library's text ("assertion failed: ...") says nothing to an operator.
+                    Err(e) => tracing::debug!("signature check with {}: {e}", fpr(&key.primary_key.fingerprint())),
                 }
                 for sub in &key.public_subkeys {
                     if sig.verify(&sub.key, data).is_ok() {
@@ -112,7 +112,10 @@ impl Keyring {
                 }
             }
         }
-        Err(PgpError::BadSignature(last_err))
+        Err(PgpError::BadSignature(
+            "the signed file does not match a signature of a trusted key (changed after signing, or signed with another key)"
+                .into(),
+        ))
     }
 }
 
