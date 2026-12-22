@@ -4,7 +4,7 @@ Rustyrepo mirrors, filters, re-signs and serves **RPM** and **APT**
 repositories. It replaces `reposync`, `rsync` scripts and `createrepo_c` with
 one tool that has a CLI, a REST API and a web UI.
 
-> Status: 0.1.0, the first MVP release. It has not been tested extensively
+> Status: 0.2.0, an early release. It has not been tested extensively
 > yet; expect changes before 1.0.0. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Features

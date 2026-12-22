@@ -356,7 +356,7 @@ Done:
   repositories on 443/80, Traefik dashboard on 10443); the content listener
   honours `auth.trusted_proxies`.
 
-## Phases 13–16 – Version 0.2.0
+## Phases 13–17 – Version 0.2.0
 
 Done:
 
@@ -373,6 +373,9 @@ Done:
 - Phase 16: release monitors (GitHub/GitLab releases and tags, web pages)
   with the actions download-and-publish, GitHub workflow and GitLab
   pipeline; acknowledgeable entries in *Needs attention*.
+- Phase 17: findings from testing: the monitor form checks fields when they
+  are left, derives pattern and API URLs, searches packages and offers
+  asset patterns; *Dry run* instead of *Preview*; tabs as bolted plates.
 
 ## Cross-cutting testing strategy
 
