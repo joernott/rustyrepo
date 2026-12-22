@@ -7,6 +7,8 @@ section of the tagged version as the release notes.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-22
+
 ### Release monitors
 - New: `monitors` watch a project for new versions of a package in a local
   repository: GitHub releases or tags, GitLab releases or tags, or a web page

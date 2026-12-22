@@ -29,7 +29,7 @@ test.afterAll(() => server && server.close());
 
 test('a release monitor finds a version, publishes it, and entries can be acknowledged', async ({ page }) => {
   // Several steps, one of them waiting for an upload job: slow on CI runners.
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
   await ldapLogin(page, users.admin);
 
   await test.step('create a monitor for a download page', async () => {
@@ -101,7 +101,23 @@ test('a release monitor finds a version, publishes it, and entries can be acknow
     await entry.getByRole('button', { name: 'Run action' }).click();
     await expect(page.locator('.toasts')).toContainText('upload job');
     await expect(entry).toHaveCount(0);
-    // The upload job publishes 1.2; the monitor sees it in the repository.
+    // The upload job publishes 1.2. Wait for it through the API, so that a
+    // failure tells the job's state and log, and what else was running.
+    const jobs = async () => (await page.request.get('/api/v1/jobs?limit=20')).json();
+    let job;
+    await expect.poll(async () => {
+      job = (await jobs()).find((j) => j.requested_by === 'monitor:hello');
+      return job ? job.state : 'not queued';
+    }, { timeout: 90_000, message: 'upload job of the monitor finishes' }).toMatch(/^(succeeded|warning|failed|cancelled)$/)
+      .catch(async (e) => {
+        const all = (await jobs()).map((j) => `#${j.id} ${j.kind} ${j.state} by ${j.requested_by}${j.error ? `: ${j.error}` : ''}`);
+        throw new Error(`${e.message}\njobs:\n${all.join('\n')}`);
+      });
+    if (job.state !== 'succeeded') {
+      const log = await (await page.request.get(`/api/v1/jobs/${job.id}/log`)).text();
+      throw new Error(`upload job #${job.id} ${job.state}: ${job.error}\n${log.slice(-3000)}`);
+    }
+    // The monitor sees 1.2 in the repository.
     await expect.poll(async () => {
       await page.goto('/ui/#/monitors');
       return page.getByRole('row').filter({ hasText: 'hello' }).getByRole('cell').nth(4).textContent();
