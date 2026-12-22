@@ -126,6 +126,10 @@ a.named { white-space: nowrap; }
 .chip button:hover, .chip button:focus-visible { color: var(--bad); outline: 1px solid currentColor; }
 [hidden] { display: none !important; }
 ul.toc { columns: 2 260px; margin: 6px 0 0; padding-left: 20px; }
+.doc-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 14px; }
+.doc-nav .spacer { flex: 1; }
+section.guide { margin-bottom: 18px; }
+section.guide > h2 { margin: 0 0 8px; }
 .doc { max-width: 980px; line-height: 1.55; overflow-wrap: anywhere; }
 .doc [id] { scroll-margin-top: 84px; }
 .doc h2 { font-size: 22px; margin: 6px 0 12px; }
@@ -319,6 +323,20 @@ details summary { cursor: pointer; }
 }
 [data-theme="fancy"] .page { padding: 10px 10px calc(10px + var(--notice-height)); gap: 10px; }
 [data-theme="fancy"] .top { border-radius: 10px; height: 54px; padding: 0 30px; top: 10px; }
+/* Pages scroll under the bar. A strip of the background behind the bar
+   covers the gaps above and below it, so nothing shows through them. */
+[data-theme="fancy"] .page { --bar-gap: 10px; }
+[data-theme="fancy"] .page::before {
+  content: "";
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: calc(2 * var(--bar-gap) + 54px);
+  z-index: 4;
+  background: var(--tex-dark) center / cover fixed, var(--rust-dark) fixed;
+  background-color: #170e08;
+}
 [data-theme="fancy"] .top::before { inset: 0 8px; background: var(--bolt) left center / 13px 13px no-repeat, var(--bolt) right center / 13px 13px no-repeat; }
 [data-theme="fancy"] .brand { font-size: 21px; text-transform: uppercase; letter-spacing: .1em; color: #f8ecd9; text-shadow: var(--emboss); }
 [data-theme="fancy"] .brand:hover { text-decoration: none; }
@@ -463,10 +481,48 @@ details summary { cursor: pointer; }
 [data-theme="fancy"] button:disabled { opacity: .55; filter: grayscale(.4); }
 
 /* Tabs: plates hanging from the edge of the cutout below. */
+/* Headlines of the documentation: small plates with two bolts. */
+[data-theme="fancy"] h2.plate {
+  position: relative;
+  display: inline-block;
+  margin: 0 0 12px;
+  padding: 7px 30px;
+  border-radius: 7px;
+  background: var(--plate-light), linear-gradient(rgb(255 200 150 / .13), rgb(255 200 150 / .13)), var(--tex-plate) 90px 40px, var(--rust-plate);
+  background-color: #7a4e30;
+  box-shadow: var(--raised-small), 0 4px 9px rgb(0 0 0 / .6);
+}
+[data-theme="fancy"] h2.plate::after {
+  content: "";
+  position: absolute;
+  inset: 0 9px;
+  pointer-events: none;
+  background: var(--bolt) left center / 10px 10px no-repeat, var(--bolt) right center / 10px 10px no-repeat;
+}
+[data-theme="fancy"] h2.plate a { color: #f8ecd9; }
+[data-theme="fancy"] h2.plate a:hover { color: var(--link); text-decoration: none; }
 [data-theme="fancy"] .tabs { border-bottom: 0; gap: 8px; margin-bottom: 18px; }
 [data-theme="fancy"] .tabs a { color: var(--text); text-transform: uppercase; letter-spacing: .06em; font-size: 14px; font-weight: 700; text-shadow: var(--emboss); padding: 6px 12px; border-bottom: 3px solid transparent; border-radius: 6px 6px 0 0; }
 [data-theme="fancy"] .tabs a:hover { text-decoration: none; background: rgb(0 0 0 / .18); }
-[data-theme="fancy"] .tabs a.active { border-bottom-color: #e2512f; background: rgb(0 0 0 / .28); box-shadow: inset 1px 2px 4px rgb(0 0 0 / .6); }
+[data-theme="fancy"] .tabs a.active { background: rgb(0 0 0 / .28); box-shadow: inset 1px 2px 4px rgb(0 0 0 / .6); }
+/* The selected tab is marked by its light, as in the menu, not by a line. */
+[data-theme="fancy"] .tabs a::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 8px;
+  border-radius: 50%;
+  vertical-align: baseline;
+  background: var(--led-off);
+  box-shadow: inset 0 1px 1px rgb(0 0 0 / .8), 0 1px 0 rgb(255 220 180 / .35), 0 0 0 1px rgb(0 0 0 / .55);
+  transition: box-shadow .15s, background .15s;
+}
+[data-theme="fancy"] .tabs a.active::before,
+[data-theme="fancy"] .tabs a:focus-visible::before {
+  background: var(--led-on);
+  box-shadow: inset 0 1px 1px rgb(255 255 255 / .25), 0 0 0 1px rgb(0 0 0 / .55), 0 0 7px 2px rgb(196 40 24 / .65), 0 0 14px 4px rgb(150 24 14 / .35);
+}
 
 /* Fields are recessed. */
 [data-theme="fancy"] input,
@@ -497,6 +553,7 @@ details summary { cursor: pointer; }
 @media (max-width: 760px) {
   [data-theme="fancy"] .page { padding: 6px 6px calc(6px + var(--notice-height)); gap: 6px; }
   [data-theme="fancy"] .top { padding: 0 26px; top: 6px; }
+  [data-theme="fancy"] .page { --bar-gap: 6px; }
   [data-theme="fancy"] .shell { grid-template-columns: 1fr; gap: 6px; }
   [data-theme="fancy"] nav.side { position: relative; top: 0; padding: 12px 24px 6px; gap: 0 7px; align-self: stretch; }
   [data-theme="fancy"] nav.side a { padding: 6px 10px; font-size: 13px; }

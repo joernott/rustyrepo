@@ -162,7 +162,7 @@ This covers vendor repositories whose index lists packages the account may not d
 - Private keys are stored encrypted with a master key, held in a file outside the DB (e.g. `/etc/rustyrepo/master.key`).
 - Optionally an external signing command can be used instead (`gpg`, HSM wrapper).
 - Each repository signed by Rustyrepo includes its public key at a well-known path: `repodata/repomd.xml.key` (RPM, where dnf and zypper look for it) and `archive-key.asc` (APT, armored, usable with `Signed-By:`).
-- Key rotation: clients first trust the new key next to the old one, then the repository switches its `signing_key` (one signature at a time; see docs/vendor-repositories.md).
+- Key rotation: clients first trust the new key next to the old one, then the repository switches its `signing_key` (one signature at a time; see docs/vendor-repositories/09.Key-rotation.md).
 
 ### 4.8 Process architecture
 

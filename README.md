@@ -21,12 +21,15 @@ one tool that has a CLI, a REST API and a web UI.
 
 ## Documentation
 
-- [Administration guide](docs/admin-guide.md): installation, configuration reference, operations, backup
-- [Vendor repositories](docs/vendor-repositories.md): prune and re-sign a third-party repository, client configuration
-- [Authentication](docs/auth.md): LDAP, OIDC, roles, tokens, the `root` account
-- [Migration](docs/migration.md) from reposync, createrepo_c, debmirror and rsync scripts
-- [REST API](docs/api.md)
-- [Security notes](docs/security.md)
+[All guides and chapters](docs/README.md); the same documentation is built
+into the program (web UI, **Documentation**).
+
+- [Administration guide](docs/admin-guide/00.Overview.md): installation, configuration reference, operations, backup
+- [Vendor repositories](docs/vendor-repositories/00.Overview.md): prune and re-sign a third-party repository, client configuration
+- [Authentication](docs/auth/00.Overview.md): LDAP, OIDC, roles, tokens, the `root` account
+- [Migration](docs/migration/00.Overview.md) from reposync, createrepo_c, debmirror and rsync scripts
+- [REST API](docs/api/00.Overview.md)
+- [Security notes](docs/security/00.Overview.md)
 - Design: [concept](docs/concept.md), [implementation plan](docs/implementation-plan.md)
 
 ## Building
@@ -317,7 +320,7 @@ docker exec rustyrepo rustyrepo token create ci --role operator
 [`packaging/compose`](packaging/compose) is a Docker Compose project that
 puts the image behind Traefik: web UI and repositories on ports 443 and 80
 with TLS, Traefik's dashboard on 10443 (see the
-[administration guide](docs/admin-guide.md#docker-compose-with-traefik)).
+[administration guide](docs/admin-guide/02.Installation.md#docker-compose-with-traefik)).
 
 In the image the master key lives in the volume (`secrets/master.key`); back
 the volume up. Build everything locally with `packaging/build-packages.sh` and

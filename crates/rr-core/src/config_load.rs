@@ -109,6 +109,16 @@ impl ManagedFile {
                 m.remove(*name);
             }
         }
+        // Reading names each entry (see `named`); the key is its name already.
+        for (key, _) in COLLECTIONS {
+            if let Some(Value::Object(m)) = top.get_mut(key) {
+                for def in m.values_mut() {
+                    if let Value::Object(d) = def {
+                        d.remove("name");
+                    }
+                }
+            }
+        }
         top.retain(|_, v| !matches!(v, Value::Object(m) if m.is_empty()));
         let body = if top.is_empty() {
             String::new()
@@ -555,6 +565,12 @@ mod tests {
         assert_eq!(l.declared.remotes[0].proxy.as_deref(), Some("http://proxy.example:3128"));
         assert_eq!(l.overridden, [("repositories".to_string(), "el9".to_string(), d.path().join("10-site.yaml"))]);
         assert_eq!(l.config.log.level, "warn");
+
+        // A later change leaves the other entries as they were written.
+        managed.update(&ApplyFile::default(), &[("repositories", "nothing")]).unwrap();
+        let again = std::fs::read_to_string(&managed.path).unwrap();
+        assert_eq!(again, text);
+        assert!(!again.contains("name:"), "{again}");
 
         // Removing the entries hands el9 back to the other file.
         managed.update(&ApplyFile::default(), &[("repositories", "el9"), ("repositories", "new")]).unwrap();
