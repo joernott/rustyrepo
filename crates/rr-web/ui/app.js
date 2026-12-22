@@ -3,7 +3,7 @@
 // textContent, never as markup; the server's Content-Security-Policy forbids
 // inline scripts and other origins.
 
-import { render as renderMarkdown, headings as docHeadings } from './markdown.js';
+import { render as renderMarkdown, headings as docHeadings, plain as plainMarkdown } from './markdown.js';
 
 const ROLES = ['viewer', 'operator', 'admin'];
 const state = { me: null, timers: [], streams: [], reposCache: null, os: {}, remoteOs: {}, docs: {} };
@@ -82,34 +82,35 @@ function osIcon(id) {
   return h('img', { class: 'os', src: `assets/os/${known ? id : 'generic'}.svg`, alt: '', 'aria-hidden': 'true', title: known ? known[1] : 'Packages' });
 }
 
-// Chapters of the built-in documentation behind the "?" links: document,
-// anchor. `cargo test -p rr-web` checks that each exists.
+// Chapters of the built-in documentation behind the "?" links: chapter,
+// heading in it (optional). `cargo test -p rr-web` checks that each exists.
 const HELP = {
-  dashboard: ['admin-guide', '7-day-to-day-operations'],
-  repositories: ['admin-guide', 'repositoriesname'],
-  repository: ['admin-guide', 'sync'],
-  repoEdit: ['admin-guide', 'repositoriesname'],
-  strategies: ['admin-guide', 'strategies'],
-  uploads: ['admin-guide', 'upload-and-remove-packages'],
-  deps: ['admin-guide', 'dependency-closure'],
-  remotes: ['admin-guide', 'remotesname'],
-  remoteEdit: ['vendor-repositories', 'defining-the-remote'],
-  snapshot: ['admin-guide', 'snapshots'],
-  publications: ['admin-guide', 'publish-promote-roll-back-unpublish'],
-  jobs: ['admin-guide', 'jobs-and-logs'],
-  keys: ['admin-guide', 'signing-keys'],
-  storage: ['admin-guide', 'garbage-collection'],
-  access: ['auth', 'roles'],
-  tokens: ['auth', 'api-tokens'],
-  account: ['auth', 'web-ui-sessions'],
-  audit: ['security', 'audit-and-logs'],
-  writeBack: ['admin-guide', 'changes-made-in-the-web-ui-or-through-the-api'],
+  dashboard: ['admin-guide/07.Day-to-day-operations'],
+  repositories: ['admin-guide/06.Remotes-repositories-and-signing-keys', 'repositoriesname'],
+  repository: ['admin-guide/05.Configuration', 'sync'],
+  repoEdit: ['admin-guide/06.Remotes-repositories-and-signing-keys', 'repositoriesname'],
+  strategies: ['admin-guide/06.Remotes-repositories-and-signing-keys', 'strategies'],
+  uploads: ['admin-guide/07.Day-to-day-operations', 'upload-and-remove-packages'],
+  deps: ['admin-guide/07.Day-to-day-operations', 'dependency-closure'],
+  remotes: ['admin-guide/06.Remotes-repositories-and-signing-keys', 'remotesname'],
+  remoteEdit: ['vendor-repositories/03.Defining-the-remote'],
+  snapshot: ['admin-guide/07.Day-to-day-operations', 'snapshots'],
+  publications: ['admin-guide/07.Day-to-day-operations', 'publish-promote-roll-back-unpublish'],
+  jobs: ['admin-guide/07.Day-to-day-operations', 'jobs-and-logs'],
+  keys: ['admin-guide/06.Remotes-repositories-and-signing-keys', 'signing-keys'],
+  storage: ['admin-guide/07.Day-to-day-operations', 'garbage-collection'],
+  access: ['auth/02.Roles'],
+  tokens: ['auth/07.API-tokens'],
+  account: ['auth/08.Web-UI-sessions'],
+  audit: ['security/10.Audit-and-logs'],
+  writeBack: ['admin-guide/06.Remotes-repositories-and-signing-keys', 'changes-made-in-the-web-ui-or-through-the-api'],
 };
 
 /** A small "?" that opens a chapter of the documentation in a new tab. */
 function help(ref) {
-  const [doc, anchor] = ref;
-  return h('a', { class: 'help', href: `#/docs/${doc}/${anchor}`, target: '_blank', rel: 'noopener', title: 'Documentation', 'aria-label': `Documentation: ${anchor.replace(/-/g, ' ')}` }, '?');
+  const [chapter, anchor] = ref;
+  const label = (anchor || chapter.replace(/^.*\/\d+\./, '')).replace(/-/g, ' ');
+  return h('a', { class: 'help', href: `#/docs/${chapter}${anchor ? `/${anchor}` : ''}`, target: '_blank', rel: 'noopener', title: 'Documentation', 'aria-label': `Documentation: ${label}` }, '?');
 }
 
 /** The headline of a page: the pages above it, its name, the help link. */
@@ -415,7 +416,7 @@ const routes = [
   [/^\/access$/, pageAccess],
   [/^\/account$/, pageAccount],
   [/^\/audit$/, (el, m, q) => pageAudit(el, q)],
-  [/^\/docs(?:\/([^/]+))?(?:\/([^/]+))?$/, (el, m) => pageDocs(el, m[1], m[2])],
+  [/^\/docs(?:\/([^/]+))?(?:\/([^/]+))?(?:\/([^/]+))?$/, (el, m) => pageDocs(el, m[1], m[2], m[3])],
 ];
 
 function go(hash) {
@@ -576,6 +577,9 @@ function passwordForm(fixedUser, error, label) {
 }
 
 // ---------------------------------------------------------- documentation
+// docs/README.md and docs/<guide>/NN.Title.md, compiled into the program.
+// Pages: #/docs, #/docs/<guide> (00.Overview.md), #/docs/<guide>/<chapter>
+// and #/docs/<guide>/<chapter>/<heading>.
 
 const DOCS = [
   ['admin-guide', 'Administration guide', 'Installation, configuration, daily operations, troubleshooting.'],
@@ -585,24 +589,61 @@ const DOCS = [
   ['migration', 'Migration', 'Coming from reposync, createrepo_c, debmirror, apt-mirror or rsync.'],
   ['api', 'REST API', 'Endpoints, authentication, examples.'],
 ];
+const NAV_LINE = /^\[↑ Overview\]\(.*$/;
 
-async function docText(name) {
-  if (!state.docs[name]) {
-    const r = await fetch(`docs/${name}.md`, { credentials: 'same-origin' });
-    if (!r.ok) throw new Error(`The document ${name} could not be loaded (${r.status}).`);
-    // Markers for tools are not part of the text.
-    state.docs[name] = (await r.text()).replace(/^<!--.*-->\n/gm, '');
+/** [{ path, title }] of all documents, in reading order. */
+async function docIndex() {
+  if (!state.docIndex) {
+    const r = await fetch('docs/index.json', { credentials: 'same-origin' });
+    if (!r.ok) throw new Error(`The documentation could not be loaded (${r.status}).`);
+    state.docIndex = await r.json();
   }
-  return state.docs[name];
+  return state.docIndex;
 }
 
-/** Where a link in a document leads: another chapter, another document, the web. */
-function docHref(doc, target) {
+/** The chapters of a guide: [{ path, stem, title }] without the overview. */
+function docChapters(index, guide) {
+  return index.filter((d) => d.path.startsWith(`${guide}/`) && !d.path.endsWith('/00.Overview.md'))
+    .map((d) => ({ ...d, title: plainMarkdown(d.title), stem: d.path.slice(guide.length + 1, -3) }));
+}
+
+/** The text of a document without tool markers, navigation lines and title. */
+async function docText(path) {
+  if (!state.docs[path]) {
+    const r = await fetch(`docs/${path}`, { credentials: 'same-origin' });
+    if (!r.ok) throw new Error(`The document ${path} could not be loaded (${r.status}).`);
+    let text = (await r.text()).replace(/^<!--.*-->\n/gm, '');
+    const lines = text.split('\n').filter((l) => !NAV_LINE.test(l));
+    while (lines.length && ['', '---'].includes(lines[lines.length - 1].trim())) lines.pop();
+    const first = lines.findIndex((l) => l.trim());
+    if (first >= 0 && /^# /.test(lines[first])) lines.splice(first, 1);
+    text = lines.join('\n');
+    state.docs[path] = text;
+  }
+  return state.docs[path];
+}
+
+/** The page of a document path (`auth/05.LDAP.md`), with a heading. */
+function docRoute(path, anchor) {
+  if (path === 'README.md') return '#/docs';
+  const [guide, file] = path.split('/');
+  const stem = file.replace(/\.md$/, '');
+  if (stem === '00.Overview' && !anchor) return `#/docs/${guide}`;
+  return `#/docs/${guide}/${stem}${anchor ? `/${anchor}` : ''}`;
+}
+
+/** Where a link in document `from` leads: another document, a heading, the web. */
+function docHref(from, target) {
   if (/^https?:\/\//.test(target)) return { href: target, external: true };
-  if (target.startsWith('#')) return { href: `#/docs/${doc}/${target.slice(1)}` };
-  const m = target.match(/^([a-z-]+)\.md(?:#(.+))?$/);
-  if (m && DOCS.some(([n]) => n === m[1])) return { href: `#/docs/${m[1]}${m[2] ? `/${m[2]}` : ''}` };
-  return null;
+  const [file, anchor] = target.split('#');
+  if (!file) return { href: docRoute(from, anchor) };
+  const parts = from.split('/').slice(0, -1);
+  for (const seg of file.split('/')) {
+    if (seg === '..') { if (!parts.length) return null; parts.pop(); } else if (seg && seg !== '.') parts.push(seg);
+  }
+  const path = parts.join('/');
+  if (!(state.docIndex || []).some((d) => d.path === path)) return null;
+  return { href: docRoute(path, anchor) };
 }
 
 /** h() for the Markdown renderer; links to other sites get their real address. */
@@ -615,30 +656,63 @@ function docEl(tag, attrs, ...children) {
   return el;
 }
 
-async function pageDocs(el, name, anchor) {
-  const doc = DOCS.find(([n]) => n === name);
+/** Up, back and forward between the chapters of a guide. */
+function docNav(guide, chapters, i) {
+  const prev = chapters[i - 1];
+  const next = chapters[i + 1];
+  return h('nav', { class: 'doc-nav', 'aria-label': 'Chapters' },
+    h('a', { class: 'button small', href: `#/docs/${guide}`, rel: 'up' }, '↑ Overview'),
+    prev ? h('a', { class: 'button small', href: `#/docs/${guide}/${prev.stem}`, rel: 'prev' }, `← ${prev.title}`) : null,
+    h('span', { class: 'spacer' }),
+    next ? h('a', { class: 'button small', href: `#/docs/${guide}/${next.stem}`, rel: 'next' }, `${next.title} →`) : null);
+}
+
+/** [path, heading] of a heading of an older address (#/docs/<guide>/<heading>). */
+async function findHeading(index, guide, anchor) {
+  for (const c of [{ path: `${guide}/00.Overview.md`, title: '' }, ...docChapters(index, guide)]) {
+    if (c.title && docHeadings(`# ${c.title}`)[0].slug === anchor) return [c.path, ''];
+    if (docHeadings(await docText(c.path)).some((x) => x.slug === anchor)) return [c.path, anchor];
+  }
+  return null;
+}
+
+async function pageDocs(el, guide, chapter, anchor) {
+  const index = await docIndex();
+  const doc = DOCS.find(([n]) => n === guide);
   if (!doc) {
-    const texts = await Promise.all(DOCS.map(([n]) => docText(n)));
     add(el, h('div', { class: 'head' }, title([], 'Documentation')),
       h('p', { class: 'muted' }, 'The documentation that was shipped with this version of the program.'),
-      DOCS.map(([n, label, about], i) => panel(null,
-        h('h2', null, link(`#/docs/${n}`, label)),
-        h('p', { class: 'muted small' }, about),
-        h('ul', { class: 'toc' }, docHeadings(texts[i]).filter((x) => x.level === 2).map((x) => h('li', null, link(`#/docs/${n}/${x.slug}`, x.text)))))));
+      DOCS.map(([n, label, about]) => h('section', { class: 'guide' },
+        h('h2', { class: 'plate' }, link(`#/docs/${n}`, label)),
+        panel(null, h('p', { class: 'muted small' }, about),
+          h('ul', { class: 'toc' }, docChapters(index, n).map((c) => h('li', null, link(`#/docs/${n}/${c.stem}`, c.title))))))));
     return;
   }
-  const text = await docText(doc[0]);
+  const chapters = docChapters(index, guide);
+  let i = chapters.findIndex((c) => c.stem === chapter);
+  if (chapter && chapter !== '00.Overview' && i < 0) {
+    // An address from before the documents were split: a heading of the guide.
+    const found = await findHeading(index, guide, chapter);
+    if (found) { location.replace(docRoute(...found)); return; }
+  }
+  const path = i >= 0 ? chapters[i].path : `${guide}/00.Overview.md`;
+  const text = await docText(path);
   const body = h('article', { class: 'doc panel' });
-  renderMarkdown(body, text, docEl, (t) => docHref(doc[0], t));
-  const chapters = docHeadings(text).filter((x) => x.level === 2);
-  add(el, h('div', { class: 'head' }, title([link('#/docs', 'Documentation')], doc[1])),
-    h('nav', { class: 'tabs' }, DOCS.map(([n, label]) => h('a', { href: `#/docs/${n}`, class: n === doc[0] ? 'active' : '' }, label))),
-    chapters.length ? h('details', { class: 'panel', open: !anchor }, h('summary', null, 'Contents'),
-      h('ul', { class: 'toc' }, chapters.map((x) => h('li', null, link(`#/docs/${doc[0]}/${x.slug}`, x.text))))) : null,
-    body);
+  renderMarkdown(body, text, docEl, (t) => docHref(path, t));
+  const sections = i >= 0 ? docHeadings(text).filter((x) => x.level === 2) : [];
+  const crumbs = [link('#/docs', 'Documentation')];
+  if (i >= 0) crumbs.push(link(`#/docs/${guide}`, doc[1]));
+  add(el, h('div', { class: 'head' }, title(crumbs, i >= 0 ? chapters[i].title : doc[1])),
+    h('nav', { class: 'tabs' }, DOCS.map(([n, label]) => h('a', { href: `#/docs/${n}`, class: n === guide ? 'active' : '' }, label))),
+    i >= 0 ? docNav(guide, chapters, i) : null,
+    sections.length > 1 ? h('details', { class: 'panel', open: !anchor }, h('summary', null, 'Contents'),
+      h('ul', { class: 'toc' }, sections.map((x) => h('li', null, link(docRoute(path, x.slug), x.text))))) : null,
+    body,
+    i >= 0 ? docNav(guide, chapters, i) : null);
+  if (chapter && chapter !== '00.Overview' && i < 0) add(body, msg('warn', `This guide has no chapter “${chapter}”.`));
   const target = anchor && document.getElementById(`doc-${anchor}`);
   if (target) target.scrollIntoView();
-  else if (anchor) add(body, msg('warn', `This document has no chapter “${anchor}”.`));
+  else if (anchor) add(body, msg('warn', `This chapter has no section “${anchor}”.`));
   else window.scrollTo(0, 0);
 }
 
@@ -1695,4 +1769,11 @@ async function pageAudit(el, q) {
 // ------------------------------------------------------------------- start
 
 window.addEventListener('hashchange', render);
+// A link to the page that is shown changes no address, so the browser fires
+// no hashchange: show the page again, so that e.g. a heading is scrolled to.
+document.addEventListener('click', (ev) => {
+  const a = ev.target.closest && ev.target.closest('a[href^="#/"]');
+  if (!a || ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || a.target) return;
+  if (a.getAttribute('href') === location.hash) { ev.preventDefault(); render(); }
+});
 render();

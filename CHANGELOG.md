@@ -5,6 +5,27 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow uses the
 section of the tagged version as the release notes.
 
+## [Unreleased]
+
+### Documentation
+- Each guide is now a folder of chapters (`docs/<guide>/NN.Title.md`) with a
+  contents page (`00.Overview.md`) and links up, back and forward in every
+  chapter; `docs/README.md` lists all guides and chapters. The web UI shows
+  the same chapters with buttons for up, back and forward. Addresses of
+  sections from before the split (`#/docs/<guide>/<section>`) still work.
+
+### Web UI
+- A link to the section that is already shown scrolls to it again (before,
+  the contents at the top of a document did nothing once the address was
+  that of the section).
+- Fancy scheme: the selected tab is marked by its glowing light, as in the
+  menu; pages no longer show through the gap above the top bar when they
+  scroll under it; the headlines of the documentation page are bolted plates.
+
+### Fixed
+- Changes made in the UI or through the API no longer add a `name:` line to
+  every other entry of `zz-rustyrepo-managed.yaml`.
+
 ## [0.1.0] - 2026-12-21
 
 First release, a minimum viable product. It has not been tested extensively

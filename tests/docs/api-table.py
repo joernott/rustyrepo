@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prints the endpoint table of docs/api.md from the OpenAPI document.
+"""Prints the endpoint table of docs/api/05.Endpoints.md from the OpenAPI document.
 
     python3 -I tests/docs/api-table.py           # markdown table on stdout
     python3 -I tests/docs/api-table.py --check   # compare with the router

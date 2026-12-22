@@ -4,7 +4,7 @@
 #   http(s)://<host>/<path>    the published repositories, for dnf and apt
 #   https://<host>:10443/      Traefik's own dashboard (password protected)
 #
-# Before the first start (see docs/admin-guide.md, "Docker Compose with
+# Before the first start (see docs/admin-guide/02.Installation.md, "Docker Compose with
 # Traefik"):
 #   1. htpasswd -nB admin > traefik/dashboard-users     # dashboard login
 #   2. put the certificate into certs/tls.crt and certs/tls.key
