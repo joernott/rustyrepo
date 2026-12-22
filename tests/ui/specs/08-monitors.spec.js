@@ -28,6 +28,8 @@ test.beforeAll(async () => {
 test.afterAll(() => server && server.close());
 
 test('a release monitor finds a version, publishes it, and entries can be acknowledged', async ({ page }) => {
+  // Several steps, one of them waiting for an upload job: slow on CI runners.
+  test.setTimeout(120_000);
   await ldapLogin(page, users.admin);
 
   await test.step('create a monitor for a download page', async () => {
