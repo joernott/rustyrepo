@@ -15,6 +15,8 @@ export default defineConfig({
     baseURL: process.env.RR_UI_BASE || 'http://127.0.0.1:18480',
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
+    // The UI follows the browser's language; the tests read English labels.
+    locale: 'en-US',
   },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'], locale: 'en-US' } }],
 });

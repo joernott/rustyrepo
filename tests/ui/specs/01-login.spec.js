@@ -42,6 +42,6 @@ test('break-glass root login shows a banner and is reported', async ({ page }) =
   await page.getByLabel('Root password').fill(env('RR_UI_ROOT_PASSWORD'));
   await page.getByRole('button', { name: 'Log in as root' }).click();
   await expect(page.locator('.banner')).toContainText('Break-glass login as root');
-  await expect(page.getByText(/break-glass root login\(s\) in the last 24 hours/)).toBeVisible();
+  await expect(page.getByText(/break-glass root logins? in the last 24 hours/)).toBeVisible();
   await logout(page);
 });

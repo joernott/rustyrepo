@@ -15,6 +15,11 @@ section of the tagged version as the release notes.
   sections from before the split (`#/docs/<guide>/<section>`) still work.
 
 ### Web UI
+- Translations: the UI is available in English and German. It follows the
+  language of the browser; a language chooser in the header and on the login
+  page overrides it (remembered by the browser). Dates and numbers follow the
+  language. The documentation stays English. Long menu entries widen the
+  menu instead of wrapping.
 - A link to the section that is already shown scrolls to it again (before,
   the contents at the top of a document did nothing once the address was
   that of the section).

@@ -4,9 +4,21 @@
 // inline scripts and other origins.
 
 import { render as renderMarkdown, headings as docHeadings, plain as plainMarkdown } from './markdown.js';
+import { LANGUAGES, N_, T, Tn, language, locale, setLanguage } from './i18n.js';
 
 const ROLES = ['viewer', 'operator', 'admin'];
 const state = { me: null, timers: [], streams: [], reposCache: null, os: {}, remoteOs: {}, docs: {} };
+
+// Words the server sends as values (job states and kinds, roles, changes of
+// an apply): shown translated, sent back as they are.
+const VALUE_LABELS = {
+  queued: N_('queued'), running: N_('running'), succeeded: N_('succeeded'), warning: N_('warning'), failed: N_('failed'), cancelled: N_('cancelled'),
+  sync: N_('sync'), upload: N_('upload'), remove: N_('remove'), gc: N_('gc'), verify: N_('verify'),
+  viewer: N_('viewer'), operator: N_('operator'), admin: N_('admin'),
+  create: N_('create'), update: N_('update'), delete: N_('delete'), unchanged: N_('unchanged'),
+  remote: N_('remote'), repository: N_('repository'), signing_key: N_('signing key'),
+};
+const valueLabel = (v) => (Object.hasOwn(VALUE_LABELS, v) ? T(VALUE_LABELS[v]) : v);
 
 // ------------------------------------------------------------ DOM helpers
 
@@ -65,7 +77,7 @@ const OS = [
   ['debian', 'Debian', /debian|\b(buster|bullseye|bookworm|trixie|forky|sid)\b/],
   ['archlinux', 'Arch Linux', /archlinux|\barch\b/],
   ['alpinelinux', 'Alpine Linux', /alpine/],
-  ['linux', 'Linux (other)', null],
+  ['linux', N_('Linux (other)'), null],
 ];
 
 /** The explicit choice, or a guess from the text; `generic` if nothing fits. */
@@ -79,7 +91,7 @@ function detectOs(explicit, text) {
 function osIcon(id) {
   if (!id) return null;
   const known = OS.find(([x]) => x === id);
-  return h('img', { class: 'os', src: `assets/os/${known ? id : 'generic'}.svg`, alt: '', 'aria-hidden': 'true', title: known ? known[1] : 'Packages' });
+  return h('img', { class: 'os', src: `assets/os/${known ? id : 'generic'}.svg`, alt: '', 'aria-hidden': 'true', title: known ? T(known[1]) : T('Packages') });
 }
 
 // Chapters of the built-in documentation behind the "?" links: chapter,
@@ -110,7 +122,7 @@ const HELP = {
 function help(ref) {
   const [chapter, anchor] = ref;
   const label = (anchor || chapter.replace(/^.*\/\d+\./, '')).replace(/-/g, ' ');
-  return h('a', { class: 'help', href: `#/docs/${chapter}${anchor ? `/${anchor}` : ''}`, target: '_blank', rel: 'noopener', title: 'Documentation', 'aria-label': `Documentation: ${label}` }, '?');
+  return h('a', { class: 'help', href: `#/docs/${chapter}${anchor ? `/${anchor}` : ''}`, target: '_blank', rel: 'noopener', title: T('Documentation'), 'aria-label': T('Documentation: {label}', { label }) }, '?');
 }
 
 /** The headline of a page: the pages above it, its name, the help link. */
@@ -120,14 +132,14 @@ function title(crumbs, text, ref) {
 const jobLink = (id) => link(`#/jobs/${id}`, `#${id}`);
 const snapLink = (id) => (id ? link(`#/snapshots/${id}`, `#${id}`) : '–');
 const badge = (text, cls = '') => h('span', { class: `badge ${cls}` }, text);
-const stateBadge = (s) => h('span', { class: `badge state-${s}` }, s);
+const stateBadge = (s) => h('span', { class: `badge state-${s}` }, valueLabel(s));
 const panel = (title, ...body) => h('section', { class: 'panel' }, title ? h('h2', null, title) : null, ...body);
 const msg = (kind, ...text) => h('div', { class: `msg ${kind}`, role: kind === 'error' ? 'alert' : 'status' }, ...text);
 const empty = (text) => h('div', { class: 'empty' }, text);
 const spacer = () => h('div', { class: 'spacer' });
 
-function table(headers, rows, emptyText = 'Nothing here yet.') {
-  if (!rows.length) return empty(emptyText);
+function table(headers, rows, emptyText) {
+  if (!rows.length) return empty(emptyText || T('Nothing here yet.'));
   return h('div', { class: 'table-wrap' }, h('table', null,
     h('thead', null, h('tr', null, headers.map((x) => {
       const [label, cls] = Array.isArray(x) ? x : [x];
@@ -160,12 +172,12 @@ function multiPick(values, options) {
   const id = `f${++fieldIds}`;
   const list = h('datalist', { id: `${id}-list` });
   const chips = h('span', { class: 'chip-list' });
-  const entry = input({ id, list: `${id}-list`, autocomplete: 'off', placeholder: 'choose or type' });
+  const entry = input({ id, list: `${id}-list`, autocomplete: 'off', placeholder: T('choose or type') });
   let current = [...values];
   const pick = { input: entry, options };
   const draw = () => {
     fill(chips, current.map((v) => h('span', { class: 'chip' }, v, h('button', {
-      type: 'button', 'aria-label': `remove ${v}`, onclick: () => { current = current.filter((x) => x !== v); draw(); },
+      type: 'button', 'aria-label': T('remove {v}', { v }), onclick: () => { current = current.filter((x) => x !== v); draw(); },
     }, '×'))));
     fill(list, pick.options.filter((o) => !current.includes(o)).map((o) => h('option', { value: o })));
   };
@@ -206,24 +218,24 @@ const lines = (s) => s.split('\n').map((x) => x.trim()).filter(Boolean);
 const fmt = {
   time(t) {
     if (!t) return '–';
-    return new Date(t * 1000).toLocaleString(undefined, {
+    return new Date(t * 1000).toLocaleString(locale(), {
       year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
     });
   },
   ago(t) {
-    if (!t) return 'never';
+    if (!t) return T('never');
     const s = Math.round(Date.now() / 1000 - t);
-    if (s < 0) return `in ${fmt.dur(-s)}`;
-    if (s < 45) return 'just now';
-    return `${fmt.dur(s)} ago`;
+    if (s < 0) return T('in {d}', { d: fmt.dur(-s) });
+    if (s < 45) return T('just now');
+    return T('{d} ago', { d: fmt.dur(s) });
   },
   dur(s) {
     if (s === null || s === undefined) return '–';
     s = Math.round(s);
     if (s < 60) return `${s} s`;
     if (s < 3600) return `${Math.round(s / 60)} min`;
-    if (s < 86400) return `${(s / 3600).toFixed(1).replace(/\.0$/, '')} h`;
-    return `${(s / 86400).toFixed(1).replace(/\.0$/, '')} d`;
+    if (s < 86400) return `${num(s / 3600, 1)} h`;
+    return `${num(s / 86400, 1)} ${T('d')}`;
   },
   bytes(n) {
     if (n === null || n === undefined) return '–';
@@ -231,10 +243,13 @@ const fmt = {
     let i = 0;
     let v = Number(n);
     while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
-    return i === 0 ? `${v} B` : `${v.toFixed(1)} ${u[i]}`;
+    return i === 0 ? `${v} B` : `${num(v, 1, 1)} ${u[i]}`;
   },
 };
-const plural = (n, word) => (n === undefined || n === null ? `? ${word}s` : `${n} ${word}${n === 1 ? '' : 's'}`);
+/** A number in the language of the UI, with at most (at least) that many decimals. */
+function num(v, max = 0, min = 0) {
+  return Number(v).toLocaleString(locale(), { maximumFractionDigits: max, minimumFractionDigits: min });
+}
 const when = (t) => h('span', { title: fmt.time(t) }, fmt.ago(t));
 const jobDuration = (j) => (j.started_at ? fmt.dur((j.finished_at || Date.now() / 1000) - j.started_at) : '–');
 
@@ -257,14 +272,14 @@ async function api(method, path, body, opts = {}) {
   if (r.status === 401 && !opts.allow401) {
     state.me = null;
     go('#/login');
-    throw new ApiError(401, 'Your session has ended. Please log in again.');
+    throw new ApiError(401, T('Your session has ended. Please log in again.'));
   }
   const ct = r.headers.get('content-type') || '';
   const data = r.status === 204 ? null : ct.includes('json') ? await r.json() : await r.text();
   if (!r.ok) {
     let text = (data && data.error) || (typeof data === 'string' && data) || r.statusText;
     const retry = r.headers.get('retry-after');
-    if (r.status === 429 && retry) text += ` (try again in ${fmt.dur(Number(retry))})`;
+    if (r.status === 429 && retry) text += ` ${T('(try again in {d})', { d: fmt.dur(Number(retry)) })}`;
     throw new ApiError(r.status, text);
   }
   return data;
@@ -297,14 +312,14 @@ async function repositories(fresh = false) {
 
 // theme.js has already set <html data-theme> from localStorage before the
 // first paint; this is the switch.
-const THEMES = [['fancy', 'Fancy'], ['bright', 'Boring bright'], ['dark', 'Boring dark']];
+const THEMES = [['fancy', N_('Fancy')], ['bright', N_('Boring bright')], ['dark', N_('Boring dark')]];
 
 function themeSelect() {
   const current = document.documentElement.dataset.theme || 'fancy';
-  return select(THEMES, current, {
+  return select(THEMES.map(([k, label]) => [k, T(label)]), current, {
     class: 'theme',
-    'aria-label': 'Colour scheme',
-    title: 'Colour scheme',
+    'aria-label': T('Colour scheme'),
+    title: T('Colour scheme'),
     onchange: (ev) => {
       const t = THEMES.some(([k]) => k === ev.target.value) ? ev.target.value : 'fancy';
       document.documentElement.dataset.theme = t;
@@ -313,7 +328,16 @@ function themeSelect() {
   });
 }
 
-/** Credit the licence of the background photo asks for (fancy scheme only, see app.css). */
+/** The language of the UI; changing it shows the page again. */
+function languageSelect() {
+  return select(LANGUAGES, language(), {
+    class: 'theme',
+    'aria-label': T('Language'),
+    title: T('Language'),
+    onchange: (ev) => { setLanguage(ev.target.value); render(); },
+  });
+}
+
 /** A link to another site (h() only makes links into this UI). */
 function outLink(url, text) {
   const a = document.createElement('a');
@@ -328,11 +352,12 @@ function outLink(url, text) {
 function credit() {
   const part = (cls, ...c) => h('span', { class: cls }, ...c);
   return h('footer', { class: 'credit' },
-    part(null, outLink('https://github.com/joernott/rustyrepo', 'Rustyrepo on GitHub'), ' (BSD-3-Clause)'),
-    part(null, 'Written in ', outLink('https://www.rust-lang.org', 'Rust'), ' with ', outLink('https://claude.com/claude-code', 'Claude'), ' (Anthropic)'),
-    part(null, 'Font “Alte DIN 1451 Mittelschrift” by ', outLink('https://www.peter-wiegel.de', 'Peter Wiegel'), ' (', h('a', { href: '/ui/assets/OFL.txt', target: '_blank', rel: 'noopener' }, 'SIL Open Font License'), ')'),
-    part('fancy-only', 'Rust texture ', outLink('https://www.magnific.com', 'designed by ArthurHidden - Magnific.com')),
-    part(null, 'Logos of operating systems are trademarks of their owners'));
+    part(null, outLink('https://github.com/joernott/rustyrepo', T('Rustyrepo on GitHub')), ' (BSD-3-Clause)'),
+    part(null, T('Written in'), ' ', outLink('https://www.rust-lang.org', 'Rust'), ' ', T('with'), ' ', outLink('https://claude.com/claude-code', 'Claude'), ' (Anthropic)'),
+    part(null, T('Font “Alte DIN 1451 Mittelschrift” by'), ' ', outLink('https://www.peter-wiegel.de', 'Peter Wiegel'), ' (', h('a', { href: '/ui/assets/OFL.txt', target: '_blank', rel: 'noopener' }, 'SIL Open Font License'), ')'),
+    // The wording the licence of the texture asks for stays English.
+    part('fancy-only', T('Rust texture'), ' ', outLink('https://www.magnific.com', 'designed by ArthurHidden - Magnific.com')),
+    part(null, T('Logos of operating systems are trademarks of their owners')));
 }
 
 // ---------------------------------------------------- toasts and dialogs
@@ -360,19 +385,20 @@ function dialog(title, body, buttons) {
   });
 }
 
-const confirmBox = (title, text, ok = 'Delete') =>
-  dialog(title, h('p', null, text), [['Cancel', false], [ok, true, ok === 'Delete' ? 'primary danger' : 'primary']]);
+/** Asks before an action; `danger` for deleting (the default button text). */
+const confirmBox = (title, text, ok, danger = !ok) =>
+  dialog(title, h('p', null, text), [[T('Cancel'), false], [ok || T('Delete'), true, danger ? 'primary danger' : 'primary']]);
 
 function showSecret(title, secret, note) {
-  const field = h('input', { value: secret, readonly: true, class: 'mono', 'aria-label': 'secret' });
+  const field = h('input', { value: secret, readonly: true, class: 'mono', 'aria-label': T('secret') });
   const copy = h('button', {
     type: 'button',
     onclick: async () => {
       field.select();
-      try { await navigator.clipboard.writeText(secret); copy.textContent = 'Copied'; } catch { document.execCommand('copy'); }
+      try { await navigator.clipboard.writeText(secret); copy.textContent = T('Copied'); } catch { document.execCommand('copy'); }
     },
-  }, 'Copy');
-  return dialog(title, h('div', null, h('p', null, note), h('div', { class: 'inline' }, field, copy)), [['Done', true, 'primary']]);
+  }, T('Copy'));
+  return dialog(title, h('div', null, h('p', null, note), h('div', { class: 'inline' }, field, copy)), [[T('Done'), true, 'primary']]);
 }
 
 /** Runs an action from a button: disables it meanwhile, reports errors. */
@@ -390,7 +416,7 @@ async function busy(button, fn) {
 
 async function startJob(button, path, body, what) {
   const r = await busy(button, () => api('POST', path, body));
-  if (r && r.job) toast(`${what}: job #${r.job} started.`, 'ok', jobLink(r.job));
+  if (r && r.job) toast(T('{what}: job #{job} started.', { what, job: r.job }), 'ok', jobLink(r.job));
   return r;
 }
 
@@ -462,7 +488,7 @@ async function render() {
   const content = h('main', { id: 'main' });
   if (found && found[2]) fill(app, content);
   else fill(app, layout(path, content));
-  if (!found) { add(content, msg('error', 'Page not found. '), link('#/', 'Go to the dashboard')); return; }
+  if (!found) { add(content, msg('error', T('Page not found.'), ' '), link('#/', T('Go to the dashboard'))); return; }
   const m = found[0].map((x, i) => (i === 0 || x === undefined ? x : decodeURIComponent(x)));
   try {
     // The logos next to repository names need the list of repositories.
@@ -477,39 +503,40 @@ async function render() {
 function layout(path, content) {
   const me = state.me;
   const items = [
-    ['#/', 'Dashboard', (p) => p === '/'],
-    ['#/repositories', 'Repositories'],
-    ['#/remotes', 'Remotes'],
-    ['#/publications', 'Publications'],
-    ['#/jobs', 'Jobs'],
-    ['#/keys', 'Signing keys'],
-    can('operator') ? ['#/storage', 'Storage'] : null,
+    ['#/', T('Dashboard'), (p) => p === '/'],
+    ['#/repositories', T('Repositories')],
+    ['#/remotes', T('Remotes')],
+    ['#/publications', T('Publications')],
+    ['#/jobs', T('Jobs')],
+    ['#/keys', T('Signing keys')],
+    can('operator') ? ['#/storage', T('Storage')] : null,
   ].filter(Boolean);
-  const admin = [['#/access', 'Access'], ['#/audit', 'Audit log']];
+  const admin = [['#/access', T('Access')], ['#/audit', T('Audit log')]];
   const navLink = ([href, label, match]) => {
     const p = href.slice(1);
     const active = match ? match(path) : path === p || path.startsWith(`${p}/`) || (p === '/repositories' && path.startsWith('/snapshots'));
     return h('a', { href, class: active ? 'active' : '' }, label);
   };
-  const logout = h('button', { type: 'button', class: 'small', onclick: () => doLogout(logout) }, 'Log out');
+  const logout = h('button', { type: 'button', class: 'small', onclick: () => doLogout(logout) }, T('Log out'));
   return h('div', { class: 'page' },
     h('header', { class: 'top' },
       h('a', { class: 'brand', href: '#/' }, h('img', { src: 'logo.svg', alt: '' }), h('span', null, 'Rustyrepo')),
       spacer(),
       h('span', { class: 'who' }, me.kind === 'root' ? null : link('#/account', h('b', null, me.principal)),
-        me.kind === 'root' ? h('b', null, 'root') : null, ' · ', me.role),
+        me.kind === 'root' ? h('b', null, 'root') : null, ' · ', valueLabel(me.role)),
+      languageSelect(),
       themeSelect(),
       logout),
     h('div', { class: 'shell' },
-      h('nav', { class: 'side', 'aria-label': 'Main' },
+      h('nav', { class: 'side', 'aria-label': T('Main') },
         items.map(navLink),
-        can('admin') ? [h('div', { class: 'group' }, 'Administration'), admin.map(navLink)] : null,
-        h('div', { class: 'group' }, 'Help'), navLink(['#/docs', 'Documentation'])),
+        can('admin') ? [h('div', { class: 'group' }, T('Administration')), admin.map(navLink)] : null,
+        h('div', { class: 'group' }, T('Help')), navLink(['#/docs', T('Documentation')])),
       content),
     credit(),
     // Notices that stay while pages change: a bar at the bottom of the window.
     h('div', { class: 'notices' },
-      me.break_glass ? h('div', { class: 'banner', role: 'alert' }, 'Break-glass login as root: every action is audited. Log out when done.') : null));
+      me.break_glass ? h('div', { class: 'banner', role: 'alert' }, T('Break-glass login as root: every action is audited. Log out when done.')) : null));
 }
 
 async function doLogout(button) {
@@ -533,23 +560,27 @@ async function pageLogin(el, m, q) {
   const parts = [];
   if (p.oidc) {
     parts.push(h('a', { class: 'button primary wide', href: `/api/v1/auth/oidc/login?return_to=${enc('/ui/')}`, id: 'oidc-login' },
-      `Log in with ${p.oidc.display_name || 'single sign-on'}`));
+      T('Log in with {provider}', { provider: p.oidc.display_name || T('single sign-on') })));
   }
-  if (p.ldap) parts.push(passwordForm(null, error, 'Log in'));
+  if (p.ldap) parts.push(passwordForm(null, error, T('Log in')));
   if (p.root) {
-    const form = passwordForm('root', error, 'Log in as root');
-    parts.push(h('details', { class: 'small' }, h('summary', { class: 'muted' }, 'Break-glass account (root)'), form));
+    const form = passwordForm('root', error, T('Log in as root'));
+    parts.push(h('details', { class: 'small' }, h('summary', { class: 'muted' }, T('Break-glass account (root)')), form));
   }
-  if (!parts.length) parts.push(msg('warn', 'No login method is available from your network.'));
+  if (!parts.length) parts.push(msg('warn', T('No login method is available from your network.')));
   const joined = [];
   parts.forEach((x, i) => {
-    if (i > 0 && !(x.tagName === 'DETAILS')) joined.push(h('div', { class: 'or' }, 'or'));
+    if (i > 0 && !(x.tagName === 'DETAILS')) joined.push(h('div', { class: 'or' }, T('or')));
     joined.push(x);
   });
-  add(box, panel(null, brand, h('h1', { class: 'sr-only' }, 'Log in'), error, joined));
+  add(box, panel(null, brand, h('h1', { class: 'sr-only' }, T('Log in')), error, joined));
   const theme = themeSelect();
   theme.id = 'login-theme';
-  add(el, box, h('div', { class: 'login-foot' }, h('label', { for: theme.id }, 'Colour scheme'), theme), credit());
+  const lang = languageSelect();
+  lang.id = 'login-language';
+  add(el, box, h('div', { class: 'login-foot' },
+    h('label', { for: lang.id }, T('Language')), lang,
+    h('label', { for: theme.id }, T('Colour scheme')), theme), credit());
 }
 
 function passwordForm(fixedUser, error, label) {
@@ -573,7 +604,7 @@ function passwordForm(fixedUser, error, label) {
         submit.disabled = false;
       }
     },
-  }, fixedUser ? null : field('User name', user), field(fixedUser ? 'Root password' : 'Password', pass), submit);
+  }, fixedUser ? null : field(T('User name'), user), field(fixedUser ? T('Root password') : T('Password'), pass), submit);
 }
 
 // ---------------------------------------------------------- documentation
@@ -582,12 +613,12 @@ function passwordForm(fixedUser, error, label) {
 // and #/docs/<guide>/<chapter>/<heading>.
 
 const DOCS = [
-  ['admin-guide', 'Administration guide', 'Installation, configuration, daily operations, troubleshooting.'],
-  ['vendor-repositories', 'Vendor repositories', 'Mirroring repositories that need a login or give partial access.'],
-  ['auth', 'Authentication', 'Roles, the root account, LDAP, OIDC, API tokens.'],
-  ['security', 'Security', 'Threat model, TLS, keys, hardening.'],
-  ['migration', 'Migration', 'Coming from reposync, createrepo_c, debmirror, apt-mirror or rsync.'],
-  ['api', 'REST API', 'Endpoints, authentication, examples.'],
+  ['admin-guide', N_('Administration guide'), N_('Installation, configuration, daily operations, troubleshooting.')],
+  ['vendor-repositories', N_('Vendor repositories'), N_('Mirroring repositories that need a login or give partial access.')],
+  ['auth', N_('Authentication'), N_('Roles, the root account, LDAP, OIDC, API tokens.')],
+  ['security', N_('Security'), N_('Threat model, TLS, keys, hardening.')],
+  ['migration', N_('Migration'), N_('Coming from reposync, createrepo_c, debmirror, apt-mirror or rsync.')],
+  ['api', N_('REST API'), N_('Endpoints, authentication, examples.')],
 ];
 const NAV_LINE = /^\[↑ Overview\]\(.*$/;
 
@@ -595,7 +626,7 @@ const NAV_LINE = /^\[↑ Overview\]\(.*$/;
 async function docIndex() {
   if (!state.docIndex) {
     const r = await fetch('docs/index.json', { credentials: 'same-origin' });
-    if (!r.ok) throw new Error(`The documentation could not be loaded (${r.status}).`);
+    if (!r.ok) throw new Error(T('The documentation could not be loaded ({status}).', { status: r.status }));
     state.docIndex = await r.json();
   }
   return state.docIndex;
@@ -611,7 +642,7 @@ function docChapters(index, guide) {
 async function docText(path) {
   if (!state.docs[path]) {
     const r = await fetch(`docs/${path}`, { credentials: 'same-origin' });
-    if (!r.ok) throw new Error(`The document ${path} could not be loaded (${r.status}).`);
+    if (!r.ok) throw new Error(T('The document {path} could not be loaded ({status}).', { path, status: r.status }));
     let text = (await r.text()).replace(/^<!--.*-->\n/gm, '');
     const lines = text.split('\n').filter((l) => !NAV_LINE.test(l));
     while (lines.length && ['', '---'].includes(lines[lines.length - 1].trim())) lines.pop();
@@ -660,8 +691,8 @@ function docEl(tag, attrs, ...children) {
 function docNav(guide, chapters, i) {
   const prev = chapters[i - 1];
   const next = chapters[i + 1];
-  return h('nav', { class: 'doc-nav', 'aria-label': 'Chapters' },
-    h('a', { class: 'button small', href: `#/docs/${guide}`, rel: 'up' }, '↑ Overview'),
+  return h('nav', { class: 'doc-nav', 'aria-label': T('Chapters') },
+    h('a', { class: 'button small', href: `#/docs/${guide}`, rel: 'up' }, `↑ ${T('Overview')}`),
     prev ? h('a', { class: 'button small', href: `#/docs/${guide}/${prev.stem}`, rel: 'prev' }, `← ${prev.title}`) : null,
     h('span', { class: 'spacer' }),
     next ? h('a', { class: 'button small', href: `#/docs/${guide}/${next.stem}`, rel: 'next' }, `${next.title} →`) : null);
@@ -680,11 +711,12 @@ async function pageDocs(el, guide, chapter, anchor) {
   const index = await docIndex();
   const doc = DOCS.find(([n]) => n === guide);
   if (!doc) {
-    add(el, h('div', { class: 'head' }, title([], 'Documentation')),
-      h('p', { class: 'muted' }, 'The documentation that was shipped with this version of the program.'),
+    add(el, h('div', { class: 'head' }, title([], T('Documentation'))),
+      h('p', { class: 'muted' }, T('The documentation that was shipped with this version of the program.'),
+        language() === 'en' ? null : [' ', T('It is written in English.')]),
       DOCS.map(([n, label, about]) => h('section', { class: 'guide' },
-        h('h2', { class: 'plate' }, link(`#/docs/${n}`, label)),
-        panel(null, h('p', { class: 'muted small' }, about),
+        h('h2', { class: 'plate' }, link(`#/docs/${n}`, T(label))),
+        panel(null, h('p', { class: 'muted small' }, T(about)),
           h('ul', { class: 'toc' }, docChapters(index, n).map((c) => h('li', null, link(`#/docs/${n}/${c.stem}`, c.title))))))));
     return;
   }
@@ -700,19 +732,19 @@ async function pageDocs(el, guide, chapter, anchor) {
   const body = h('article', { class: 'doc panel' });
   renderMarkdown(body, text, docEl, (t) => docHref(path, t));
   const sections = i >= 0 ? docHeadings(text).filter((x) => x.level === 2) : [];
-  const crumbs = [link('#/docs', 'Documentation')];
-  if (i >= 0) crumbs.push(link(`#/docs/${guide}`, doc[1]));
-  add(el, h('div', { class: 'head' }, title(crumbs, i >= 0 ? chapters[i].title : doc[1])),
-    h('nav', { class: 'tabs' }, DOCS.map(([n, label]) => h('a', { href: `#/docs/${n}`, class: n === guide ? 'active' : '' }, label))),
+  const crumbs = [link('#/docs', T('Documentation'))];
+  if (i >= 0) crumbs.push(link(`#/docs/${guide}`, T(doc[1])));
+  add(el, h('div', { class: 'head' }, title(crumbs, i >= 0 ? chapters[i].title : T(doc[1]))),
+    h('nav', { class: 'tabs' }, DOCS.map(([n, label]) => h('a', { href: `#/docs/${n}`, class: n === guide ? 'active' : '' }, T(label)))),
     i >= 0 ? docNav(guide, chapters, i) : null,
-    sections.length > 1 ? h('details', { class: 'panel', open: !anchor }, h('summary', null, 'Contents'),
+    sections.length > 1 ? h('details', { class: 'panel', open: !anchor }, h('summary', null, T('Contents')),
       h('ul', { class: 'toc' }, sections.map((x) => h('li', null, link(docRoute(path, x.slug), x.text))))) : null,
     body,
     i >= 0 ? docNav(guide, chapters, i) : null);
-  if (chapter && chapter !== '00.Overview' && i < 0) add(body, msg('warn', `This guide has no chapter “${chapter}”.`));
+  if (chapter && chapter !== '00.Overview' && i < 0) add(body, msg('warn', T('This guide has no chapter “{chapter}”.', { chapter })));
   const target = anchor && document.getElementById(`doc-${anchor}`);
   if (target) target.scrollIntoView();
-  else if (anchor) add(body, msg('warn', `This chapter has no section “${anchor}”.`));
+  else if (anchor) add(body, msg('warn', T('This chapter has no section “{anchor}”.', { anchor })));
   else window.scrollTo(0, 0);
 }
 
@@ -721,25 +753,26 @@ async function pageDocs(el, guide, chapter, anchor) {
 function repoRows(repos) {
   return repos.map(({ repository: r, latest_snapshot: s, last_job: j }) => {
     const sync = can('operator') && h('button', {
-      type: 'button', class: 'small', onclick: (ev) => startJob(ev.target, `/repositories/${enc(r.name)}/sync`, {}, `Sync ${r.name}`),
-    }, 'Sync');
+      type: 'button', class: 'small', onclick: (ev) => startJob(ev.target, `/repositories/${enc(r.name)}/sync`, {}, T('Sync {name}', { name: r.name })),
+    }, T('Sync'));
     return h('tr', null,
       td(null, repoLink(r.name)),
       td(null, r.format),
       td(null, (r.spec || {}).strategy || r.strategy),
-      td(null, j ? [stateBadge(j.state), ' ', h('span', { class: 'muted small' }, j.kind, ' ', when(j.finished_at || j.created_at))] : h('span', { class: 'muted' }, 'never')),
-      td(null, s ? [snapLink(s.id), h('span', { class: 'muted small' }, ` · ${plural(s.summary.packages, 'package')} · `, when(s.created_at))] : '–'),
+      td(null, j ? [stateBadge(j.state), ' ', h('span', { class: 'muted small' }, valueLabel(j.kind), ' ', when(j.finished_at || j.created_at))] : h('span', { class: 'muted' }, T('never'))),
+      td(null, s ? [snapLink(s.id), h('span', { class: 'muted small' }, ` · ${packages(s.summary.packages)} · `, when(s.created_at))] : '–'),
       td('mono small', r.spec.schedule || ''),
       td('actions', sync));
   });
 }
 
-const repoHeaders = ['Repository', 'Type', 'Strategy', 'Last job', 'Latest snapshot', 'Schedule', ''];
+const repoHeaders = () => [T('Repository'), T('Type'), T('Strategy'), T('Last job'), T('Latest snapshot'), T('Schedule'), ''];
+const packages = (n) => (n === undefined || n === null ? T('? packages') : Tn(n, '{n} package', '{n} packages'));
 
 function jobRows(jobs) {
   return jobs.map((j) => h('tr', null,
     td(null, jobLink(j.id)),
-    td(null, j.kind),
+    td(null, valueLabel(j.kind)),
     td(null, repoLink(j.repository)),
     td(null, stateBadge(j.state)),
     td('small', j.requested_by),
@@ -747,32 +780,32 @@ function jobRows(jobs) {
     td('num small', jobDuration(j)),
     td('small muted', j.error ? j.error.slice(0, 160) : '')));
 }
-const jobHeaders = ['Job', 'Kind', 'Repository', 'State', 'Requested by', 'Created', ['Duration', 'num'], ''];
+const jobHeaders = () => [T('Job'), T('Kind'), T('Repository'), T('State'), T('Requested by'), T('Created'), [T('Duration'), 'num'], ''];
 
 async function pageDashboard(el) {
   const maint = can('operator') ? [
-    h('button', { type: 'button', onclick: (ev) => startJob(ev.target, '/maintenance/verify', {}, 'Verify pool') }, 'Verify pool'),
-    h('button', { type: 'button', onclick: (ev) => startJob(ev.target, '/maintenance/gc', {}, 'Garbage collection') }, 'Collect garbage'),
+    h('button', { type: 'button', onclick: (ev) => startJob(ev.target, '/maintenance/verify', {}, T('Verify pool')) }, T('Verify pool')),
+    h('button', { type: 'button', onclick: (ev) => startJob(ev.target, '/maintenance/gc', {}, T('Garbage collection')) }, T('Collect garbage')),
   ] : null;
   const body = h('div');
-  add(el, h('div', { class: 'head' }, title([], 'Dashboard', HELP.dashboard), spacer(), maint), body);
+  add(el, h('div', { class: 'head' }, title([], T('Dashboard'), HELP.dashboard), spacer(), maint), body);
   const refresh = async () => {
     const [st, repos, jobs] = await Promise.all([api('GET', '/status'), repositories(true), api('GET', '/jobs?limit=10')]);
     const disk = st.disk;
     const usedPct = disk && disk.total_bytes ? Math.round(100 * (1 - disk.free_bytes / disk.total_bytes)) : null;
     fill(body, 
-      st.warnings && st.warnings.length ? panel('Needs attention', h('ul', { class: 'warnings' }, st.warnings.map((w) => h('li', null,
-        badge(w.kind.replace(/_/g, ' '), ['root_login', 'job_failed', 'verify_failed'].includes(w.kind) ? 'bad' : 'warn'), ' ', w.message, ' ',
-        w.job ? jobLink(w.job) : null, w.remote ? link(`#/remotes/${enc(w.remote)}`, 'skip report') : null,
-        w.kind === 'root_login' && can('admin') ? link('#/audit?action=root.', 'audit log') : null)))) : null,
+      st.warnings && st.warnings.length ? panel(T('Needs attention'), h('ul', { class: 'warnings' }, st.warnings.map((w) => h('li', null,
+        badge(warningKind(w.kind), ['root_login', 'job_failed', 'verify_failed'].includes(w.kind) ? 'bad' : 'warn'), ' ', warningText(w), ' ',
+        w.job ? jobLink(w.job) : null, w.remote ? link(`#/remotes/${enc(w.remote)}`, T('skip report')) : null,
+        w.kind === 'root_login' && can('admin') ? link('#/audit?action=root.', T('audit log')) : null)))) : null,
       h('div', { class: 'cards' },
-        card('Repositories', st.repositories),
-        card('Jobs running', Array.isArray(st.jobs_running) ? st.jobs_running.length : st.jobs_running, `${st.jobs_queued} queued`),
-        disk ? card('Disk free', fmt.bytes(disk.free_bytes), `of ${fmt.bytes(disk.total_bytes)}`,
-          h('div', { class: `meter ${usedPct > 90 ? 'bad' : ''}`, title: `${usedPct}% used` }, h('div', { style: `width:${usedPct}%` }))) : null,
-        card('Version', st.version, `up ${fmt.dur(st.uptime_seconds)}`)),
-      panel('Repositories', table(repoHeaders, repoRows(repos), 'No repositories yet.')),
-      panel('Recent jobs', table(jobHeaders, jobRows(jobs), 'No jobs yet.')));
+        card(T('Repositories'), st.repositories),
+        card(T('Jobs running'), Array.isArray(st.jobs_running) ? st.jobs_running.length : st.jobs_running, T('{n} queued', { n: st.jobs_queued })),
+        disk ? card(T('Disk free'), fmt.bytes(disk.free_bytes), T('of {total}', { total: fmt.bytes(disk.total_bytes) }),
+          h('div', { class: `meter ${usedPct > 90 ? 'bad' : ''}`, title: T('{pct}% used', { pct: usedPct }) }, h('div', { style: `width:${usedPct}%` }))) : null,
+        card(T('Version'), st.version, T('up {d}', { d: fmt.dur(st.uptime_seconds) }))),
+      panel(T('Repositories'), table(repoHeaders(), repoRows(repos), T('No repositories yet.'))),
+      panel(T('Recent jobs'), table(jobHeaders(), jobRows(jobs), T('No jobs yet.'))));
   };
   await refresh();
   every(5000, refresh);
@@ -781,7 +814,7 @@ async function pageDashboard(el) {
 // ---------------------------------------------------------------- storage
 
 async function pageStorage(el) {
-  if (!can('operator')) { add(el, msg('error', 'This page needs the operator role.')); return; }
+  if (!can('operator')) { add(el, msg('error', T('This page needs the operator role.'))); return; }
   const body = h('div');
   const load = async (button) => {
     const u = await busy(button, () => api('GET', '/maintenance/usage'));
@@ -791,24 +824,53 @@ async function pageStorage(el) {
       td('num', fmt.bytes(r.bytes)), td('num', fmt.bytes(r.exclusive_bytes))));
     fill(body,
       h('div', { class: 'cards' },
-        card('Pool', fmt.bytes(u.pool.bytes), plural(u.pool.blobs, 'file')),
-        card('Referenced', fmt.bytes(u.referenced.bytes), plural(u.referenced.blobs, 'file')),
-        card('Unreferenced', fmt.bytes(u.unreferenced.bytes), `${plural(u.unreferenced.blobs, 'file')}, freed by garbage collection`),
-        u.disk ? card('Disk free', fmt.bytes(u.disk.free_bytes), `of ${fmt.bytes(u.disk.total_bytes)}`) : null),
-      panel('Repositories', h('p', { class: 'muted small' },
-        'Files referenced by all snapshots and uploads of a repository. "Only here" is what no other repository shares: roughly what deleting it would free.'),
-      table(['Repository', ['Snapshots', 'num'], ['Files', 'num'], ['Size', 'num'], ['Only here', 'num']], rows, 'No repositories yet.')));
+        card(T('Pool'), fmt.bytes(u.pool.bytes), files(u.pool.blobs)),
+        card(T('Referenced'), fmt.bytes(u.referenced.bytes), files(u.referenced.blobs)),
+        card(T('Unreferenced'), fmt.bytes(u.unreferenced.bytes), T('{files}, freed by garbage collection', { files: files(u.unreferenced.blobs) })),
+        u.disk ? card(T('Disk free'), fmt.bytes(u.disk.free_bytes), T('of {total}', { total: fmt.bytes(u.disk.total_bytes) })) : null),
+      panel(T('Repositories'), h('p', { class: 'muted small' },
+        T('Files referenced by all snapshots and uploads of a repository. "Only here" is what no other repository shares: roughly what deleting it would free.')),
+      table([T('Repository'), [T('Snapshots'), 'num'], [T('Files'), 'num'], [T('Size'), 'num'], [T('Only here'), 'num']], rows, T('No repositories yet.'))));
   };
-  const reload = h('button', { type: 'button', onclick: (ev) => load(ev.target) }, 'Refresh');
-  add(el, h('div', { class: 'head' }, title([], 'Storage', HELP.storage), spacer(),
+  const reload = h('button', { type: 'button', onclick: (ev) => load(ev.target) }, T('Refresh'));
+  add(el, h('div', { class: 'head' }, title([], T('Storage'), HELP.storage), spacer(),
     reload,
-    h('button', { type: 'button', onclick: (ev) => startJob(ev.target, '/maintenance/verify', {}, 'Verify pool') }, 'Verify pool'),
-    h('button', { type: 'button', onclick: (ev) => startJob(ev.target, '/maintenance/gc', { dry_run: true }, 'Garbage collection dry run') }, 'Dry run'),
-    h('button', { type: 'button', onclick: (ev) => startJob(ev.target, '/maintenance/gc', {}, 'Garbage collection') }, 'Collect garbage')),
-  h('p', { class: 'muted small' }, 'Garbage collection removes files no snapshot or upload refers to (after one hour), unused publication trees, stale temporary files and old jobs. The dry run only reports; its job shows the numbers.'),
+    h('button', { type: 'button', onclick: (ev) => startJob(ev.target, '/maintenance/verify', {}, T('Verify pool')) }, T('Verify pool')),
+    h('button', { type: 'button', onclick: (ev) => startJob(ev.target, '/maintenance/gc', { dry_run: true }, T('Garbage collection dry run')) }, T('Dry run')),
+    h('button', { type: 'button', onclick: (ev) => startJob(ev.target, '/maintenance/gc', {}, T('Garbage collection')) }, T('Collect garbage'))),
+  h('p', { class: 'muted small' }, T('Garbage collection removes files no snapshot or upload refers to (after one hour), unused publication trees, stale temporary files and old jobs. The dry run only reports; its job shows the numbers.')),
   body);
   await load(reload);
 }
+
+const WARNING_KINDS = {
+  root_login: N_('root login'),
+  job_failed: N_('job failed'),
+  verify_failed: N_('verify failed'),
+  newly_inaccessible: N_('newly inaccessible'),
+  disk_low: N_('disk low'),
+};
+const warningKind = (k) => (WARNING_KINDS[k] ? T(WARNING_KINDS[k]) : k.replace(/_/g, ' '));
+
+/** A warning of /status in the language of the UI; the server's English text otherwise. */
+function warningText(w) {
+  switch (w.kind) {
+    case 'root_login':
+      return Tn(w.count, '{n} break-glass root login in the last 24 hours', '{n} break-glass root logins in the last 24 hours');
+    case 'job_failed':
+      return w.error === undefined ? w.message : T('{repo}: {kind} failed: {error}', { repo: w.repository, kind: valueLabel(w.job_kind), error: w.error });
+    case 'verify_failed':
+      return w.corrupt === undefined ? w.message : T('Pool verification found {corrupt} corrupt and {missing} missing files', { corrupt: w.corrupt, missing: w.missing });
+    case 'newly_inaccessible':
+      return Tn(w.count, '{remote}: {n} package became inaccessible in the last 7 days', '{remote}: {n} packages became inaccessible in the last 7 days', { remote: w.remote });
+    case 'disk_low':
+      return w.free_bytes === undefined ? w.message : T('Only {free} free on the data file system', { free: fmt.bytes(w.free_bytes) });
+    default:
+      return w.message;
+  }
+}
+
+const files = (n) => Tn(n, '{n} file', '{n} files');
 
 function card(label, value, sub, extra) {
   return h('div', { class: 'card' }, h('div', { class: 'label' }, label), h('div', { class: 'value' }, String(value)),
@@ -819,10 +881,10 @@ function card(label, value, sub, extra) {
 
 async function pageRepositories(el) {
   const body = h('div');
-  add(el, h('div', { class: 'head' }, title([], 'Repositories', HELP.repositories), spacer(),
-    can('admin') ? link('#/repositories/new', h('span', { class: 'button primary' }, 'New repository')) : null), body);
+  add(el, h('div', { class: 'head' }, title([], T('Repositories'), HELP.repositories), spacer(),
+    can('admin') ? link('#/repositories/new', h('span', { class: 'button primary' }, T('New repository'))) : null), body);
   const refresh = async () => {
-    fill(body, panel(null, table(repoHeaders, repoRows(await repositories(true)), 'No repositories yet.')));
+    fill(body, panel(null, table(repoHeaders(), repoRows(await repositories(true)), T('No repositories yet.'))));
   };
   await refresh();
   every(5000, refresh);
@@ -834,35 +896,35 @@ async function pageRepository(el, name, q) {
   const spec = detail.spec;
   const uploads = spec.strategy === 'hosted' || (spec.sources || []).includes('upload');
   const tab = q.get('tab') || 'overview';
-  const tabs = [['overview', 'Overview'], ['snapshots', 'Snapshots'], uploads ? ['uploads', 'Uploads'] : null, ['deps', 'Dependencies'], ['jobs', 'Jobs']].filter(Boolean);
+  const tabs = [['overview', T('Overview')], ['snapshots', T('Snapshots')], uploads ? ['uploads', T('Uploads')] : null, ['deps', T('Dependencies')], ['jobs', T('Jobs')]].filter(Boolean);
   const actions = [];
   if (can('operator')) {
-    actions.push(h('button', { type: 'button', class: 'primary', onclick: (ev) => startJob(ev.target, `/repositories/${enc(name)}/sync`, {}, `Sync ${name}`) }, 'Sync now'));
-    actions.push(h('button', { type: 'button', onclick: (ev) => startJob(ev.target, `/repositories/${enc(name)}/sync`, { force: true }, `Forced sync of ${name}`) }, 'Force sync'));
+    actions.push(h('button', { type: 'button', class: 'primary', onclick: (ev) => startJob(ev.target, `/repositories/${enc(name)}/sync`, {}, T('Sync {name}', { name })) }, T('Sync now')));
+    actions.push(h('button', { type: 'button', onclick: (ev) => startJob(ev.target, `/repositories/${enc(name)}/sync`, { force: true }, T('Forced sync of {name}', { name })) }, T('Force sync')));
   }
   if (can('admin')) {
-    actions.push(link(`#/repositories/${enc(name)}/edit`, h('span', { class: 'button' }, 'Edit')));
+    actions.push(link(`#/repositories/${enc(name)}/edit`, h('span', { class: 'button' }, T('Edit'))));
     actions.push(h('button', {
       type: 'button', class: 'danger',
       onclick: async (ev) => {
-        if (!await confirmBox(`Delete ${name}?`, 'The repository, its snapshots and its publications are removed. Clients using it stop working.')) return;
+        if (!await confirmBox(T('Delete {name}?', { name }), T('The repository, its snapshots and its publications are removed. Clients using it stop working.'))) return;
         if (await busy(ev.target, () => api('DELETE', `/repositories/${enc(name)}`)) !== undefined) {
-          toast(`Repository ${name} deleted.`);
+          toast(T('Repository {name} deleted.', { name }));
           go('#/repositories');
         }
       },
-    }, 'Delete'));
+    }, T('Delete')));
   }
   const body = h('div');
   add(el, 
-    h('div', { class: 'head' }, title([link('#/repositories', 'Repositories')], [osIcon(state.os[name]), name], HELP.repository), badge(row.format || spec.type || ''), badge(spec.strategy || 'mirror'), spacer(), actions),
+    h('div', { class: 'head' }, title([link('#/repositories', T('Repositories'))], [osIcon(state.os[name]), name], HELP.repository), badge(row.format || spec.type || ''), badge(spec.strategy || 'mirror'), spacer(), actions),
     h('nav', { class: 'tabs' }, tabs.map(([k, label]) => h('a', { href: `#/repositories/${enc(name)}?tab=${k}`, class: k === tab ? 'active' : '' }, label))),
     body);
   if (tab === 'snapshots') await repoSnapshots(body, name, detail);
   else if (tab === 'uploads' && uploads) await repoUploads(body, name);
   else if (tab === 'deps') repoDeps(body, name, row, all);
   else if (tab === 'jobs') {
-    const refresh = async () => fill(body, panel(null, table(jobHeaders, jobRows(await api('GET', `/jobs?repository=${enc(name)}&limit=50`)), 'No jobs yet.')));
+    const refresh = async () => fill(body, panel(null, table(jobHeaders(), jobRows(await api('GET', `/jobs?repository=${enc(name)}&limit=50`)), T('No jobs yet.'))));
     await refresh();
     every(5000, refresh);
   } else repoOverview(body, name, spec, detail);
@@ -878,48 +940,50 @@ function repoDeps(body, name, row, all) {
     const look = boxes.filter(([, b]) => b.checked).map(([n]) => n).join(',');
     const r = await busy(button, () => api('GET', `/repositories/${enc(name)}/closure?newest=${newest.checked}&lookaside=${enc(look)}`));
     if (!r) return;
-    const with_ = r.lookaside.length ? ` with ${r.lookaside.map((l) => `${l.repository} (#${l.snapshot})`).join(', ')}` : '';
+    const look2 = r.lookaside.map((l) => `${l.repository} (#${l.snapshot})`).join(', ');
     const rows = r.unresolved.map((u) => h('tr', null, td('mono', u.package), td('mono small', u.missing.map((m) => h('div', null, m)))));
     fill(result,
-      msg(r.unresolved.length ? 'warn' : 'ok', `Snapshot #${r.snapshot}${with_}: checked ${plural(r.checked, 'package')}, `,
-        r.unresolved.length ? `${plural(r.unresolved.length, 'package')} with unresolved dependencies.` : 'every dependency is satisfied.'),
-      r.unresolved.length ? table(['Package', 'Requires, but nothing provides'], rows) : null);
+      msg(r.unresolved.length ? 'warn' : 'ok',
+        look2 ? T('Snapshot #{snapshot} with {lookaside}: checked {checked}.', { snapshot: r.snapshot, lookaside: look2, checked: packages(r.checked) })
+          : T('Snapshot #{snapshot}: checked {checked}.', { snapshot: r.snapshot, checked: packages(r.checked) }), ' ',
+        r.unresolved.length ? Tn(r.unresolved.length, '{n} package with unresolved dependencies.', '{n} packages with unresolved dependencies.') : T('Every dependency is satisfied.')),
+      r.unresolved.length ? table([T('Package'), T('Requires, but nothing provides')], rows) : null);
   };
-  const button = h('button', { type: 'button', class: 'primary', onclick: (ev) => run(ev.target) }, 'Check dependencies');
+  const button = h('button', { type: 'button', class: 'primary', onclick: (ev) => run(ev.target) }, T('Check dependencies'));
   add(body, panel(null,
-    h('p', { class: 'muted small' }, 'Finds requirements of the packages in the latest snapshot that neither this repository nor the selected lookaside repositories satisfy, e.g. the distribution a vendor repository builds on. Conflicts are not checked.'),
-    boxes.length ? h('fieldset', null, h('legend', null, 'Lookaside repositories'), h('div', { class: 'inline' }, boxes.map(([n, b]) => check(n, b)))) : null,
-    h('div', { class: 'inline' }, check('Only the newest version of each package', newest), spacer(), button)),
+    h('p', { class: 'muted small' }, T('Finds requirements of the packages in the latest snapshot that neither this repository nor the selected lookaside repositories satisfy, e.g. the distribution a vendor repository builds on. Conflicts are not checked.')),
+    boxes.length ? h('fieldset', null, h('legend', null, T('Lookaside repositories')), h('div', { class: 'inline' }, boxes.map(([n, b]) => check(n, b)))) : null,
+    h('div', { class: 'inline' }, check(T('Only the newest version of each package'), newest), spacer(), button)),
   result);
 }
 
 function filtersText(f) {
-  if (!f) return 'none';
+  if (!f) return T('none');
   const parts = [];
-  if (f.architectures) parts.push(`architectures ${f.architectures.join(', ')}`);
-  if (f.include) parts.push(`include ${f.include.join(', ')}`);
-  if (f.exclude) parts.push(`exclude ${f.exclude.join(', ')}`);
-  if (f.keep_newest) parts.push(`newest ${f.keep_newest} versions`);
-  if (f.newer_than) parts.push(`built after ${f.newer_than}`);
-  if (f.older_than) parts.push(`built before ${f.older_than}`);
-  return parts.join('; ') || 'none';
+  if (f.architectures) parts.push(T('architectures {list}', { list: f.architectures.join(', ') }));
+  if (f.include) parts.push(T('include {list}', { list: f.include.join(', ') }));
+  if (f.exclude) parts.push(T('exclude {list}', { list: f.exclude.join(', ') }));
+  if (f.keep_newest) parts.push(Tn(f.keep_newest, 'newest version', 'newest {n} versions'));
+  if (f.newer_than) parts.push(T('built after {date}', { date: f.newer_than }));
+  if (f.older_than) parts.push(T('built before {date}', { date: f.older_than }));
+  return parts.join('; ') || T('none');
 }
 
 function repoOverview(body, name, spec, detail) {
   const latest = detail.latest_snapshot;
   add(body, 
-    panel('Configuration', kv([
-      ['Remotes', spec.remotes && spec.remotes.length ? spec.remotes.map((r, i) => [i ? ', ' : '', link(`#/remotes/${enc(r)}`, r)]) : 'none'],
-      ['Uploads', spec.strategy === 'hosted' || (spec.sources || []).includes('upload') ? 'allowed' : 'no'],
-      ['Strategy', spec.strategy || 'mirror'],
-      spec.resign ? ['Re-signed', 'yes'] : null,
-      ['Signing key', spec.signing_key || 'none (upstream signature)'],
-      ['Schedule', spec.schedule ? h('span', { class: 'mono' }, spec.schedule) : 'manual'],
-      ['Keep snapshots', spec.retention && spec.retention.snapshots ? String(spec.retention.snapshots) : 'all'],
-      ['Filters', filtersText(spec.filters)],
-      ['Latest snapshot', latest ? [snapLink(latest.id), ` · ${plural(latest.summary.packages, 'package')} · `, when(latest.created_at)] : 'none'],
+    panel(T('Configuration'), kv([
+      [T('Remotes'), spec.remotes && spec.remotes.length ? spec.remotes.map((r, i) => [i ? ', ' : '', link(`#/remotes/${enc(r)}`, r)]) : T('none')],
+      [T('Uploads'), spec.strategy === 'hosted' || (spec.sources || []).includes('upload') ? T('allowed') : T('no')],
+      [T('Strategy'), spec.strategy || 'mirror'],
+      spec.resign ? [T('Re-signed'), T('yes')] : null,
+      [T('Signing key'), spec.signing_key || T('none (upstream signature)')],
+      [T('Schedule'), spec.schedule ? h('span', { class: 'mono' }, spec.schedule) : T('manual')],
+      [T('Keep snapshots'), spec.retention && spec.retention.snapshots ? String(spec.retention.snapshots) : T('all')],
+      [T('Filters'), filtersText(spec.filters)],
+      [T('Latest snapshot'), latest ? [snapLink(latest.id), ` · ${packages(latest.summary.packages)} · `, when(latest.created_at)] : T('none')],
     ])),
-    panel('Publications', publicationsTable(detail.publications, { [detail.publications[0] ? detail.publications[0].repository_id : 0]: name }, true)));
+    panel(T('Publications'), publicationsTable(detail.publications, { [detail.publications[0] ? detail.publications[0].repository_id : 0]: name }, true)));
 }
 
 function publicationsTable(pubs, names, inRepo) {
@@ -930,25 +994,25 @@ function publicationsTable(pubs, names, inRepo) {
       actions.push(h('button', {
         type: 'button', class: 'small danger',
         onclick: async (ev) => {
-          if (!await confirmBox(`Unpublish ${p.path}?`, 'Clients get 404 for this path until it is published again (apply the repository configuration).', 'Unpublish')) return;
-          if (await busy(ev.target, () => api('DELETE', `/publications/${pubPath(p.path)}`)) !== undefined) { toast(`${p.path} unpublished.`); render(); }
+          if (!await confirmBox(T('Unpublish {path}?', { path: p.path }), T('Clients get 404 for this path until it is published again (apply the repository configuration).'), T('Unpublish'))) return;
+          if (await busy(ev.target, () => api('DELETE', `/publications/${pubPath(p.path)}`)) !== undefined) { toast(T('{path} unpublished.', { path: p.path })); render(); }
         },
-      }, 'Unpublish'));
+      }, T('Unpublish')));
     }
     return h('tr', null,
       td('mono', p.path),
       inRepo ? null : td(null, repoLink(names[p.repository_id])),
-      td(null, p.follow_latest ? badge('follows latest', 'info') : badge('pinned')),
+      td(null, p.follow_latest ? badge(T('follows latest'), 'info') : badge(T('pinned'))),
       td(null, snapLink(p.snapshot_id)),
-      td('small', p.published_at ? when(p.published_at) : 'not yet'),
+      td('small', p.published_at ? when(p.published_at) : T('not yet')),
       td('actions', actions));
   });
-  const headers = inRepo ? ['Path', 'Mode', 'Snapshot', 'Published', ''] : ['Path', 'Repository', 'Mode', 'Snapshot', 'Published', ''];
-  return table(headers, rows, 'Not published.');
+  const headers = inRepo ? [T('Path'), T('Mode'), T('Snapshot'), T('Published'), ''] : [T('Path'), T('Repository'), T('Mode'), T('Snapshot'), T('Published'), ''];
+  return table(headers, rows, T('Not published.'));
 }
 
 function promoteControl(p, repo) {
-  const sel = select([['', 'promote snapshot…']], '', { 'aria-label': `snapshot for ${p.path}`, class: 'small' });
+  const sel = select([['', T('promote snapshot…')]], '', { 'aria-label': T('snapshot for {path}', { path: p.path }), class: 'small' });
   sel.style.width = 'auto';
   let loaded = false;
   const load = async () => {
@@ -956,7 +1020,7 @@ function promoteControl(p, repo) {
     loaded = true;
     const snaps = await api('GET', `/repositories/${enc(repo)}/snapshots`);
     snaps.sort((a, b) => b.id - a.id).forEach((s) => {
-      if (s.id !== p.snapshot_id) add(sel, h('option', { value: String(s.id) }, `#${s.id} · ${fmt.time(s.created_at)} · ${plural(s.summary.packages, 'package')}`));
+      if (s.id !== p.snapshot_id) add(sel, h('option', { value: String(s.id) }, `#${s.id} · ${fmt.time(s.created_at)} · ${packages(s.summary.packages)}`));
     });
   };
   sel.addEventListener('focus', () => load().catch((e) => toast(e.message, 'error')));
@@ -967,9 +1031,9 @@ function promoteControl(p, repo) {
       await load();
       if (!sel.value) { sel.focus(); return; }
       const r = await busy(button, () => api('PUT', `/publications/${pubPath(p.path)}`, { source: `#${sel.value}` }));
-      if (r) { toast(`${p.path} now serves snapshot #${r.snapshot}.`); render(); }
+      if (r) { toast(T('{path} now serves snapshot #{snapshot}.', { path: p.path, snapshot: r.snapshot })); render(); }
     },
-  }, 'Promote');
+  }, T('Promote'));
   return h('span', null, sel, ' ', button, ' ');
 }
 
@@ -978,12 +1042,12 @@ async function repoSnapshots(body, name, detail) {
   const published = {};
   detail.publications.forEach((p) => { if (p.snapshot_id) (published[p.snapshot_id] = published[p.snapshot_id] || []).push(p.path); });
   const opts = snaps.map((s) => [String(s.id), `#${s.id} · ${fmt.time(s.created_at)}`]);
-  const base = select(opts, opts[1] ? opts[1][0] : '', { 'aria-label': 'base snapshot' });
-  const target = select(opts, opts[0] ? opts[0][0] : '', { 'aria-label': 'target snapshot' });
-  const compare = snaps.length > 1 ? panel('Compare', h('form', {
+  const base = select(opts, opts[1] ? opts[1][0] : '', { 'aria-label': T('base snapshot') });
+  const target = select(opts, opts[0] ? opts[0][0] : '', { 'aria-label': T('target snapshot') });
+  const compare = snaps.length > 1 ? panel(T('Compare'), h('form', {
     class: 'inline',
     onsubmit: (ev) => { ev.preventDefault(); go(`#/snapshots/${target.value}?base=${base.value}`); },
-  }, field('From', base), field('To', target), h('button', { type: 'submit' }, 'Show differences'))) : null;
+  }, field(T('From'), base), field(T('To'), target), h('button', { type: 'submit' }, T('Show differences')))) : null;
   const rows = snaps.map((s) => h('tr', null,
     td(null, snapLink(s.id)),
     td('small', fmt.time(s.created_at)),
@@ -994,30 +1058,31 @@ async function repoSnapshots(body, name, detail) {
     td(null, s.job_id ? jobLink(s.job_id) : '–'),
     td('small', (published[s.id] || []).map((p) => badge(p, 'ok'))),
     td('actions',
-      link(`#/snapshots/${s.id}`, 'changes'),
+      link(`#/snapshots/${s.id}`, T('changes')),
       can('admin') && !published[s.id] ? [' ', h('button', {
         type: 'button', class: 'small danger',
         onclick: async (ev) => {
-          if (!await confirmBox(`Delete snapshot #${s.id}?`, 'Its files stay in the pool until garbage collection.')) return;
-          if (await busy(ev.target, () => api('DELETE', `/snapshots/${s.id}`)) !== undefined) { toast(`Snapshot #${s.id} deleted.`); render(); }
+          if (!await confirmBox(T('Delete snapshot #{id}?', { id: s.id }), T('Its files stay in the pool until garbage collection.'))) return;
+          if (await busy(ev.target, () => api('DELETE', `/snapshots/${s.id}`)) !== undefined) { toast(T('Snapshot #{id} deleted.', { id: s.id })); render(); }
         },
-      }, 'Delete')] : null)));
-  add(body, compare, panel(null, table(['Snapshot', 'Created', ['Packages', 'num'], ['Files', 'num'], ['Size', 'num'], ['Skipped', 'num'], 'Job', 'Published as', ''], rows, 'No snapshots yet: sync the repository.')));
+      }, T('Delete'))] : null)));
+  add(body, compare, panel(null, table([T('Snapshot'), T('Created'), [T('Packages'), 'num'], [T('Files'), 'num'], [T('Size'), 'num'], [T('Skipped'), 'num'], T('Job'), T('Published as'), ''], rows, T('No snapshots yet: sync the repository.'))));
 }
 
 async function repoUploads(body, name) {
   const list = h('div');
   const replace = h('input', { type: 'checkbox' });
   const picker = h('input', { type: 'file', multiple: true, accept: '.rpm,.deb', class: 'sr-only', id: 'upload-files' });
-  const zone = h('div', { class: 'dropzone', tabindex: '0', role: 'button', 'aria-label': 'Upload packages' }, 'Drop .rpm or .deb files here, or click to choose');
+  const dropText = T('Drop .rpm or .deb files here, or click to choose');
+  const zone = h('div', { class: 'dropzone', tabindex: '0', role: 'button', 'aria-label': T('Upload packages') }, dropText);
   const send = async (files) => {
     if (!files.length) return;
     const fd = new FormData();
     for (const f of files) fd.append('file', f, f.name);
-    zone.textContent = `Uploading ${files.length} file(s)…`;
+    zone.textContent = Tn(files.length, 'Uploading {n} file…', 'Uploading {n} files…');
     const r = await busy(null, () => api('POST', `/repositories/${enc(name)}/uploads${replace.checked ? '?replace=true' : ''}`, fd));
-    zone.textContent = 'Drop .rpm or .deb files here, or click to choose';
-    if (r && r.job) { toast(`Upload: job #${r.job} started.`, 'ok', jobLink(r.job)); go(`#/jobs/${r.job}`); }
+    zone.textContent = dropText;
+    if (r && r.job) { toast(T('{what}: job #{job} started.', { what: T('Upload'), job: r.job }), 'ok', jobLink(r.job)); go(`#/jobs/${r.job}`); }
   };
   zone.addEventListener('click', () => picker.click());
   zone.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); picker.click(); } });
@@ -1025,12 +1090,12 @@ async function repoUploads(body, name) {
   zone.addEventListener('dragleave', () => zone.classList.remove('over'));
   zone.addEventListener('drop', (ev) => { ev.preventDefault(); zone.classList.remove('over'); send([...ev.dataTransfer.files]); });
   picker.addEventListener('change', () => send([...picker.files]));
-  if (can('operator')) add(body, panel('Upload packages', zone, picker, check('Replace packages with the same file name but different content', replace)));
+  if (can('operator')) add(body, panel(T('Upload packages'), zone, picker, check(T('Replace packages with the same file name but different content'), replace)));
 
   const uploads = await api('GET', `/repositories/${enc(name)}/uploads`);
   const boxes = [];
   const rows = uploads.map((u) => {
-    const cb = h('input', { type: 'checkbox', value: u.path, 'aria-label': `select ${u.path}` });
+    const cb = h('input', { type: 'checkbox', value: u.path, 'aria-label': T('select {path}', { path: u.path }) });
     boxes.push(cb);
     return h('tr', null, can('operator') ? td(null, cb) : null, td('mono small', u.path), td(null, u.nevra), td('num', fmt.bytes(u.size)), td('small', when(u.uploaded_at)), td('small', u.uploaded_by));
   });
@@ -1038,14 +1103,14 @@ async function repoUploads(body, name) {
     type: 'button', class: 'danger',
     onclick: async (ev) => {
       const paths = boxes.filter((b) => b.checked).map((b) => b.value);
-      if (!paths.length) { toast('Select packages first.', 'warn'); return; }
-      if (!await confirmBox(`Remove ${paths.length} package(s)?`, 'A new snapshot without them is created.', 'Remove')) return;
-      const r = await startJob(ev.target, `/repositories/${enc(name)}/uploads/remove`, { patterns: paths }, 'Remove packages');
+      if (!paths.length) { toast(T('Select packages first.'), 'warn'); return; }
+      if (!await confirmBox(Tn(paths.length, 'Remove {n} package?', 'Remove {n} packages?'), T('A new snapshot without them is created.'), T('Remove'))) return;
+      const r = await startJob(ev.target, `/repositories/${enc(name)}/uploads/remove`, { patterns: paths }, T('Remove packages'));
       if (r && r.job) go(`#/jobs/${r.job}`);
     },
-  }, 'Remove selected') : null;
-  add(list, table([can('operator') ? '' : null, 'File', 'Package', ['Size', 'num'], 'Uploaded', 'By'].filter((x) => x !== null), rows, 'No uploaded packages.'));
-  add(body, panel('Uploaded packages', list, remove ? h('div', { class: 'buttons' }, remove) : null));
+  }, T('Remove selected')) : null;
+  add(list, table([can('operator') ? '' : null, T('File'), T('Package'), [T('Size'), 'num'], T('Uploaded'), T('By')].filter((x) => x !== null), rows, T('No uploaded packages.')));
+  add(body, panel(T('Uploaded packages'), list, remove ? h('div', { class: 'buttons' }, remove) : null));
 }
 
 // ---------------------------------------------------- repository editing
@@ -1056,14 +1121,14 @@ const REMOTE_FORM_KEYS = ['name', 'type', 'url', 'mirrors', 'auth', 'gpg_keys', 
 function advancedArea(spec, managed) {
   const rest = {};
   for (const [k, v] of Object.entries(spec || {})) if (!managed.includes(k)) rest[k] = v;
-  return h('textarea', { rows: 4, 'aria-label': 'advanced settings', spellcheck: 'false', value: Object.keys(rest).length ? JSON.stringify(rest, null, 2) : '' });
+  return h('textarea', { rows: 4, 'aria-label': T('advanced settings'), spellcheck: 'false', value: Object.keys(rest).length ? JSON.stringify(rest, null, 2) : '' });
 }
 
 function parseAdvanced(area) {
   const t = area.value.trim();
   if (!t) return {};
   const v = JSON.parse(t);
-  if (typeof v !== 'object' || Array.isArray(v) || v === null) throw new Error('Advanced settings must be a JSON object.');
+  if (typeof v !== 'object' || Array.isArray(v) || v === null) throw new Error(T('Advanced settings must be a JSON object.'));
   return v;
 }
 
@@ -1076,7 +1141,7 @@ async function applySpec(kind, spec, dryRun) {
 }
 
 function changesText(changes) {
-  return changes.length ? changes.map((c) => `${c.action} ${c.kind} ${c.name}`).join(', ') : 'no changes';
+  return changes.length ? changes.map((c) => `${valueLabel(c.action)} ${valueLabel(c.kind)} ${c.name}`).join(', ') : T('no changes');
 }
 
 function editActions(form, kind, build, after) {
@@ -1086,11 +1151,11 @@ function editActions(form, kind, build, after) {
     onclick: async () => {
       fill(out);
       try {
-        add(out, msg('ok', `Preview: ${changesText(await applySpec(kind, build(), true))}.`));
+        add(out, msg('ok', T('Preview: {changes}.', { changes: changesText(await applySpec(kind, build(), true)) })));
       } catch (e) { add(out, msg('error', e.message)); }
     },
-  }, 'Preview');
-  const save = h('button', { type: 'submit', class: 'primary' }, 'Save');
+  }, T('Preview'));
+  const save = h('button', { type: 'submit', class: 'primary' }, T('Save'));
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     fill(out);
@@ -1099,7 +1164,7 @@ function editActions(form, kind, build, after) {
       const spec = build();
       const changes = await applySpec(kind, spec, false);
       state.reposCache = null;
-      toast(`Saved: ${changesText(changes)}.`);
+      toast(T('Saved: {changes}.', { changes: changesText(changes) }));
       after(spec);
     } catch (e) {
       add(out, msg('error', e.message));
@@ -1109,7 +1174,7 @@ function editActions(form, kind, build, after) {
 }
 
 async function pageRepoEdit(el, name) {
-  if (!can('admin')) { add(el, msg('error', 'Editing repositories needs the admin role.')); return; }
+  if (!can('admin')) { add(el, msg('error', T('Editing repositories needs the admin role.'))); return; }
   const [detail, remotes, keys] = await Promise.all([
     name ? api('GET', `/repositories/${enc(name)}`) : Promise.resolve(null),
     api('GET', '/remotes'),
@@ -1119,20 +1184,20 @@ async function pageRepoEdit(el, name) {
   const f = spec.filters || {};
   const remoteType = (n) => (remotes.find((r) => r.name === n) || {}).type;
   const STRATEGIES = {
-    mirror: 'mirror – copy upstream as it is',
-    prune: 'prune – leave out inaccessible or filtered packages, sign again',
-    rebuild: 'rebuild – generate the metadata (filters, several sources, uploads)',
-    hosted: 'hosted – uploaded packages only',
+    mirror: T('mirror – copy upstream as it is'),
+    prune: T('prune – leave out inaccessible or filtered packages, sign again'),
+    rebuild: T('rebuild – generate the metadata (filters, several sources, uploads)'),
+    hosted: T('hosted – uploaded packages only'),
   };
   const els = {
     name: input({ value: spec.name || '', required: true, disabled: !!name, pattern: '[A-Za-z0-9_.\\-]+', autocomplete: 'off' }),
-    remote: select([['', 'none – uploaded packages only'], ...remotes.map((r) => [r.name, `${r.name} (${r.type})`])], (spec.remotes || [])[0] || ''),
+    remote: select([['', T('none – uploaded packages only')], ...remotes.map((r) => [r.name, `${r.name} (${r.type})`])], (spec.remotes || [])[0] || ''),
     type: select(['rpm', 'deb'], spec.type || remoteType((spec.remotes || [])[0]) || (detail && detail.format) || 'rpm'),
-    os: select([['', 'detect from names and URLs'], ...OS.map(([id, label]) => [id, label])], spec.os || ''),
+    os: select([['', T('detect from names and URLs')], ...OS.map(([id, label]) => [id, T(label)])], spec.os || ''),
     strategy: h('select'),
     uploads: h('input', { type: 'checkbox', checked: (spec.sources || []).includes('upload') }),
     resign: h('input', { type: 'checkbox', checked: !!spec.resign }),
-    key: select([['', 'none'], ...keys.map((k) => k.name)], spec.signing_key || ''),
+    key: select([['', T('none')], ...keys.map((k) => k.name)], spec.signing_key || ''),
     schedule: input({ value: spec.schedule || '', placeholder: '0 */6 * * *', class: 'mono' }),
     keep: input({ type: 'number', min: 1, value: spec.retention && spec.retention.snapshots ? spec.retention.snapshots : '' }),
     arches: multiPick(f.architectures || [], ARCHES.rpm),
@@ -1147,11 +1212,11 @@ async function pageRepoEdit(el, name) {
   const pubRows = h('tbody');
   const addPub = (p = {}) => {
     const tr = h('tr', null,
-      td(null, input({ value: p.path || '', placeholder: pubExample(), class: 'mono', 'aria-label': 'publication path' })),
-      td(null, h('input', { type: 'checkbox', checked: p.follow === 'latest' || (!p.path && true), 'aria-label': 'follow latest' })),
-      td(null, input({ value: ((p.access || {}).allow || []).join(', '), placeholder: 'any address', 'aria-label': 'allowed networks' })),
-      td(null, input({ value: ((p.access || {}).users || []).join(', '), placeholder: 'no login', 'aria-label': 'content users' })),
-      td('actions', h('button', { type: 'button', class: 'small', onclick: () => tr.remove() }, 'Remove')));
+      td(null, input({ value: p.path || '', placeholder: pubExample(), class: 'mono pub-path', 'aria-label': T('publication path') })),
+      td(null, h('input', { type: 'checkbox', checked: p.follow === 'latest' || (!p.path && true), 'aria-label': T('follow latest') })),
+      td(null, input({ value: ((p.access || {}).allow || []).join(', '), placeholder: T('any address'), 'aria-label': T('allowed networks') })),
+      td(null, input({ value: ((p.access || {}).users || []).join(', '), placeholder: T('no login'), 'aria-label': T('content users') })),
+      td('actions', h('button', { type: 'button', class: 'small', onclick: () => tr.remove() }, T('Remove'))));
     add(pubRows, tr);
   };
   (spec.publications || []).forEach(addPub);
@@ -1159,15 +1224,15 @@ async function pageRepoEdit(el, name) {
 
   // What can be chosen depends on what was chosen before: the source
   // decides the type and the strategies, the strategy the remaining fields.
-  const typeField = field('Type', els.type);
-  const keyField = field('Signing key', els.key, ' ');
+  const typeField = field(T('Type'), els.type);
+  const keyField = field(T('Signing key'), els.key, ' ');
   const keyHint = keyField.querySelector('.hint');
-  const scheduleField = field('Schedule (cron)', els.schedule, 'Empty: only manual syncs.');
-  const uploadsRow = check('Also accept uploaded packages', els.uploads);
-  const resignRow = check('Replace the upstream signature with ours', els.resign);
-  const filterSet = h('fieldset', null, h('legend', null, 'Filters'),
-    h('div', { class: 'grid3' }, field('Architectures', els.arches.input, 'Empty: all', els.arches.el), field('Include names', els.include, 'Globs, comma separated'), field('Exclude names', els.exclude)),
-    h('div', { class: 'grid3' }, field('Keep newest versions', els.newest, 'Empty: every version'), field('Built after', els.newer), field('Built before', els.older)));
+  const scheduleField = field(T('Schedule (cron)'), els.schedule, T('Empty: only manual syncs.'));
+  const uploadsRow = check(T('Also accept uploaded packages'), els.uploads);
+  const resignRow = check(T('Replace the upstream signature with ours'), els.resign);
+  const filterSet = h('fieldset', null, h('legend', null, T('Filters')),
+    h('div', { class: 'grid3' }, field(T('Architectures'), els.arches.input, T('Empty: all'), els.arches.el), field(T('Include names'), els.include, T('Globs, comma separated')), field(T('Exclude names'), els.exclude)),
+    h('div', { class: 'grid3' }, field(T('Keep newest versions'), els.newest, T('Empty: every version')), field(T('Built after'), els.newer), field(T('Built before'), els.older)));
   const strategyNote = h('div', { class: 'hint' });
   const sync = () => {
     const remote = els.remote.value;
@@ -1185,15 +1250,15 @@ async function pageRepoEdit(el, name) {
     scheduleField.hidden = st === 'hosted';
     const needsKey = st === 'prune' || (st === 'mirror' && els.resign.checked);
     keyField.hidden = st === 'mirror' && !els.resign.checked;
-    keyHint.textContent = needsKey ? 'Required: the changed metadata is signed with it.' : 'Signs the generated metadata. Without a key the repository is not signed.';
+    keyHint.textContent = needsKey ? T('Required: the changed metadata is signed with it.') : T('Signs the generated metadata. Without a key the repository is not signed.');
     fill(strategyNote, {
-      mirror: 'Packages and metadata are copied unchanged; clients can keep using the upstream key.',
-      prune: 'For repositories that do not let you download everything they list, and for filters.',
-      rebuild: 'New metadata from the package files: combines remotes, filters and uploads.',
-      hosted: 'Your own packages: upload them in the web UI, with the CLI or the API. Every upload publishes a new snapshot; older versions of a package stay installable until you remove them.',
+      mirror: T('Packages and metadata are copied unchanged; clients can keep using the upstream key.'),
+      prune: T('For repositories that do not let you download everything they list, and for filters.'),
+      rebuild: T('New metadata from the package files: combines remotes, filters and uploads.'),
+      hosted: T('Your own packages: upload them in the web UI, with the CLI or the API. Every upload publishes a new snapshot; older versions of a package stay installable until you remove them.'),
     }[st]);
     els.arches.setOptions(ARCHES[els.type.value] || []);
-    pubRows.querySelectorAll('input[aria-label="publication path"]').forEach((i) => { i.placeholder = pubExample(); });
+    pubRows.querySelectorAll('input.pub-path').forEach((i) => { i.placeholder = pubExample(); });
   };
   for (const x of [els.remote, els.type, els.strategy, els.resign]) x.addEventListener('change', sync);
 
@@ -1209,7 +1274,7 @@ async function pageRepoEdit(el, name) {
     if (st === 'rebuild' && (!remote || els.uploads.checked)) s.sources = ['upload'];
     if (st === 'mirror' && els.resign.checked) s.resign = true;
     if (els.key.value && !keyField.hidden) s.signing_key = els.key.value;
-    if ((st === 'prune' || s.resign) && !s.signing_key) throw new Error('Choose a signing key (create or import one under “Signing keys”).');
+    if ((st === 'prune' || s.resign) && !s.signing_key) throw new Error(T('Choose a signing key (create or import one under “Signing keys”).'));
     if (st !== 'hosted' && els.schedule.value.trim()) s.schedule = els.schedule.value.trim();
     if (els.keep.value) s.retention = { snapshots: Number(els.keep.value) };
     const filters = {};
@@ -1239,21 +1304,21 @@ async function pageRepoEdit(el, name) {
   const form = h('form', { class: 'panel', novalidate: true });
   const [out, buttons] = editActions(form, 'repository', build, (s) => go(`#/repositories/${enc(s.name)}`));
   append(form, [
-    h('div', { class: 'grid2' }, field('Name', els.name, 'Letters, digits, -, _ and .'), field('Packages come from', els.remote, 'A remote is an upstream repository; create it under “Remotes” first.')),
-    h('div', { class: 'grid2' }, typeField, field('Operating system', els.os, 'Only for the logo next to the name.')),
-    h('div', { class: 'field' }, h('div', { class: 'label-row' }, h('label', { for: (els.strategy.id = 'repo-strategy') }, 'Strategy'), help(HELP.strategies)), els.strategy, strategyNote),
+    h('div', { class: 'grid2' }, field(T('Name'), els.name, T('Letters, digits, -, _ and .')), field(T('Packages come from'), els.remote, T('A remote is an upstream repository; create it under “Remotes” first.'))),
+    h('div', { class: 'grid2' }, typeField, field(T('Operating system'), els.os, T('Only for the logo next to the name.'))),
+    h('div', { class: 'field' }, h('div', { class: 'label-row' }, h('label', { for: (els.strategy.id = 'repo-strategy') }, T('Strategy')), help(HELP.strategies)), els.strategy, strategyNote),
     uploadsRow,
     resignRow,
-    h('div', { class: 'grid3' }, keyField, scheduleField, field('Snapshots to keep', els.keep, 'Published snapshots are always kept.')),
+    h('div', { class: 'grid3' }, keyField, scheduleField, field(T('Snapshots to keep'), els.keep, T('Published snapshots are always kept.'))),
     filterSet,
-    h('fieldset', null, h('legend', null, 'Publications'),
-      h('table', null, h('thead', null, h('tr', null, h('th', null, 'Path'), h('th', null, 'Follow latest'), h('th', null, 'Allowed networks'), h('th', null, 'Content users'), h('th'))), pubRows),
-      h('button', { type: 'button', class: 'small', onclick: () => addPub({ follow: 'latest' }) }, 'Add publication'),
-      h('div', { class: 'hint' }, 'Pinned publications (no “follow latest”) change only by promotion.')),
-    field('Advanced settings (JSON)', els.advanced, 'Other fields of the repository, e.g. "apt" or "upload_gpg_keys", as in the configuration files.'),
+    h('fieldset', null, h('legend', null, T('Publications')),
+      h('table', null, h('thead', null, h('tr', null, h('th', null, T('Path')), h('th', null, T('Follow latest')), h('th', null, T('Allowed networks')), h('th', null, T('Content users')), h('th'))), pubRows),
+      h('button', { type: 'button', class: 'small', onclick: () => addPub({ follow: 'latest' }) }, T('Add publication')),
+      h('div', { class: 'hint' }, T('Pinned publications (no “follow latest”) change only by promotion.'))),
+    field(T('Advanced settings (JSON)'), els.advanced, T('Other fields of the repository, e.g. "apt" or "upload_gpg_keys", as in the configuration files.')),
     out, buttons,
   ]);
-  add(el, h('div', { class: 'head' }, title([link('#/repositories', 'Repositories'), name ? repoLink(name) : null].filter(Boolean), name ? 'Edit' : 'New', HELP.repoEdit)), form);
+  add(el, h('div', { class: 'head' }, title([link('#/repositories', T('Repositories')), name ? repoLink(name) : null].filter(Boolean), name ? T('Edit') : T('New'), HELP.repoEdit)), form);
   sync();
 }
 
@@ -1267,17 +1332,18 @@ async function pageRemotes(el) {
     td(null, r.type),
     td('mono small', r.url),
     td(null, r.auth ? badge(r.auth.type) : '–'),
-    td(null, r.gpg_keys && r.gpg_keys.length ? badge('verified', 'ok') : badge('not checked', 'warn')),
+    td(null, r.gpg_keys && r.gpg_keys.length ? badge(T('verified'), 'ok') : badge(T('not checked'), 'warn')),
     td(null, usedBy(r.name).map((n, i) => [i ? ', ' : '', repoLink(n)]))));
-  add(el, h('div', { class: 'head' }, title([], 'Remotes', HELP.remotes), spacer(),
-    can('admin') ? link('#/remotes/new', h('span', { class: 'button primary' }, 'New remote')) : null),
-  panel(null, table(['Remote', 'Type', 'URL', 'Login', 'Signature', 'Used by'], rows, 'No remotes yet.')));
+  add(el, h('div', { class: 'head' }, title([], T('Remotes'), HELP.remotes), spacer(),
+    can('admin') ? link('#/remotes/new', h('span', { class: 'button primary' }, T('New remote'))) : null),
+  panel(null, table([T('Remote'), T('Type'), T('URL'), T('Login'), T('Signature'), T('Used by')], rows, T('No remotes yet.'))));
 }
 
 function authText(a) {
-  if (!a) return 'none';
-  if (a.type === 'basic') return `user ${a.username}, password ${a.password ? 'stored (hidden)' : `from ${a.password_file}`}`;
-  return `bearer token ${a.token ? 'stored (hidden)' : `from ${a.token_file}`}`;
+  if (!a) return T('none');
+  const where = (v, f) => (v ? T('stored (hidden)') : T('from {file}', { file: f }));
+  if (a.type === 'basic') return T('user {user}, password {where}', { user: a.username, where: where(a.password, a.password_file) });
+  return T('bearer token {where}', { where: where(a.token, a.token_file) });
 }
 
 async function pageRemote(el, name) {
@@ -1289,63 +1355,63 @@ async function pageRemote(el, name) {
     actions.push(h('button', {
       type: 'button', class: 'primary',
       onclick: async (ev) => {
-        fill(result, msg('warn', 'Testing…'));
+        fill(result, msg('warn', T('Testing…')));
         const t = await busy(ev.target, () => api('POST', `/remotes/${enc(name)}/test`, {}));
         if (!t) { fill(result); return; }
         fill(result, t.ok
-          ? panel('Connection test', msg('ok', `Connection works (${t.report.duration_secs.toFixed(1)} s).`), kv([
-            ['Upstream', t.report.transport],
-            ['Found', h('div', null, t.report.details.map((d) => h('div', null, d)))],
-            ['Signature', t.report.signature ? h('span', { class: 'mono' }, `verified, key ${t.report.signature}`) : 'not checked (no gpg_keys)'],
+          ? panel(T('Connection test'), msg('ok', T('Connection works ({secs} s).', { secs: num(t.report.duration_secs, 1) })), kv([
+            [T('Upstream'), t.report.transport],
+            [T('Found'), h('div', null, t.report.details.map((d) => h('div', null, d)))],
+            [T('Signature'), t.report.signature ? h('span', { class: 'mono' }, T('verified, key {key}', { key: t.report.signature })) : T('not checked (no gpg_keys)')],
           ]))
-          : panel('Connection test', msg('error', t.error)));
+          : panel(T('Connection test'), msg('error', t.error)));
       },
-    }, 'Test connection'));
+    }, T('Test connection')));
   }
   if (can('admin')) {
-    actions.push(link(`#/remotes/${enc(name)}/edit`, h('span', { class: 'button' }, 'Edit')));
+    actions.push(link(`#/remotes/${enc(name)}/edit`, h('span', { class: 'button' }, T('Edit'))));
     actions.push(h('button', {
       type: 'button', class: 'danger',
       onclick: async (ev) => {
-        if (!await confirmBox(`Delete remote ${name}?`, 'Repositories using it can no longer sync.')) return;
-        if (await busy(ev.target, () => api('DELETE', `/remotes/${enc(name)}`)) !== undefined) { toast(`Remote ${name} deleted.`); go('#/remotes'); }
+        if (!await confirmBox(T('Delete remote {name}?', { name }), T('Repositories using it can no longer sync.'))) return;
+        if (await busy(ev.target, () => api('DELETE', `/remotes/${enc(name)}`)) !== undefined) { toast(T('Remote {name} deleted.', { name })); go('#/remotes'); }
       },
-    }, 'Delete'));
+    }, T('Delete')));
   }
   const skips = await api('GET', `/remotes/${enc(name)}/skips`);
   const recheck = can('operator') && skips.length ? h('button', {
     type: 'button',
     onclick: async (ev) => {
       const x = await busy(ev.target, () => api('POST', `/remotes/${enc(name)}/recheck`, {}));
-      if (x) toast(`${x.expired} package(s) will be requested again at the next sync.`);
+      if (x) toast(Tn(x.expired, '{n} package will be requested again at the next sync.', '{n} packages will be requested again at the next sync.'));
     },
-  }, 'Ask again at next sync') : null;
+  }, T('Ask again at next sync')) : null;
   add(el, 
-    h('div', { class: 'head' }, title([link('#/remotes', 'Remotes')], [osIcon(detectOs(null, `${name} ${spec.url}`)), name], HELP.remotes), badge(spec.type), spacer(), actions),
+    h('div', { class: 'head' }, title([link('#/remotes', T('Remotes'))], [osIcon(detectOs(null, `${name} ${spec.url}`)), name], HELP.remotes), badge(spec.type), spacer(), actions),
     result,
-    panel('Configuration', kv([
-      ['URL', h('span', { class: 'mono' }, spec.url)],
-      spec.mirrors ? ['Mirrors', spec.mirrors.map((m) => h('div', { class: 'mono' }, m))] : null,
-      spec.mirrorlist ? ['Mirror list', spec.mirrorlist] : null,
-      ['Login', authText(spec.auth)],
-      ['Signature keys', spec.gpg_keys && spec.gpg_keys.length ? spec.gpg_keys.map((k) => h('div', { class: 'mono' }, k)) : 'none – the metadata signature is not checked'],
-      spec.suites ? ['Suites', spec.suites.join(', ')] : null,
-      spec.components ? ['Components', spec.components.join(', ')] : null,
-      spec.architectures ? ['Architectures', spec.architectures.join(', ')] : null,
-      ['Inaccessible packages', spec.on_inaccessible === 'skip' ? `skip (limit ${spec.max_inaccessible || 'none'}, ask again after ${spec.recheck_inaccessible || '7d'})` : 'fail the sync'],
-      spec.proxy ? ['Proxy', spec.proxy] : null,
-      spec.bandwidth_limit ? ['Bandwidth limit', `${spec.bandwidth_limit}/s`] : null,
+    panel(T('Configuration'), kv([
+      [T('URL'), h('span', { class: 'mono' }, spec.url)],
+      spec.mirrors ? [T('Mirrors'), spec.mirrors.map((m) => h('div', { class: 'mono' }, m))] : null,
+      spec.mirrorlist ? [T('Mirror list'), spec.mirrorlist] : null,
+      [T('Login'), authText(spec.auth)],
+      [T('Signature keys'), spec.gpg_keys && spec.gpg_keys.length ? spec.gpg_keys.map((k) => h('div', { class: 'mono' }, k)) : T('none – the metadata signature is not checked')],
+      spec.suites ? [T('Suites'), spec.suites.join(', ')] : null,
+      spec.components ? [T('Components'), spec.components.join(', ')] : null,
+      spec.architectures ? [T('Architectures'), spec.architectures.join(', ')] : null,
+      [T('Inaccessible packages'), spec.on_inaccessible === 'skip' ? T('skip (limit {limit}, ask again after {after})', { limit: spec.max_inaccessible || T('none'), after: spec.recheck_inaccessible || '7d' }) : T('fail the sync')],
+      spec.proxy ? [T('Proxy'), spec.proxy] : null,
+      spec.bandwidth_limit ? [T('Bandwidth limit'), `${spec.bandwidth_limit}/s`] : null,
     ])),
-    panel(`Skip report (${skips.length})`,
-      h('p', { class: 'muted small' }, 'Packages listed upstream that this remote may not download. They are left out of pruned repositories and not requested again until the recheck interval has passed.'),
-      table(['Package file', 'Reason', 'HTTP', 'First seen', 'Last checked'], skips.map((s) => h('tr', null,
-        td('mono small', s.path), td('small', s.reason), td('num', s.status ? String(s.status) : '–'), td('small', when(s.first_seen)), td('small', s.last_checked ? when(s.last_checked) : 'at next sync'))),
-      'No inaccessible packages.'),
+    panel(T('Skip report ({n})', { n: skips.length }),
+      h('p', { class: 'muted small' }, T('Packages listed upstream that this remote may not download. They are left out of pruned repositories and not requested again until the recheck interval has passed.')),
+      table([T('Package file'), T('Reason'), 'HTTP', T('First seen'), T('Last checked')], skips.map((s) => h('tr', null,
+        td('mono small', s.path), td('small', s.reason), td('num', s.status ? String(s.status) : '–'), td('small', when(s.first_seen)), td('small', s.last_checked ? when(s.last_checked) : T('at next sync')))),
+      T('No inaccessible packages.')),
       recheck));
 }
 
 async function pageRemoteEdit(el, name) {
-  if (!can('admin')) { add(el, msg('error', 'Editing remotes needs the admin role.')); return; }
+  if (!can('admin')) { add(el, msg('error', T('Editing remotes needs the admin role.'))); return; }
   const spec = name ? (await api('GET', `/remotes/${enc(name)}`)).spec : { type: 'rpm' };
   const a = spec.auth || {};
   const stored = (a.type === 'basic' && !!a.password) || (a.type === 'bearer' && !!a.token);
@@ -1353,14 +1419,14 @@ async function pageRemoteEdit(el, name) {
     name: input({ value: spec.name || '', required: true, disabled: !!name, autocomplete: 'off' }),
     type: select(['rpm', 'deb'], spec.type, { disabled: !!name }),
     url: input({ value: spec.url || '', required: true, class: 'mono', placeholder: 'https://example.org/el9/os/x86_64/' }),
-    mirrors: h('textarea', { rows: 2, value: (spec.mirrors || []).join('\n'), 'aria-label': 'mirrors' }),
-    authType: select([['', 'none'], ['basic', 'user name and password'], ['bearer', 'bearer token']], a.type || ''),
+    mirrors: h('textarea', { rows: 2, value: (spec.mirrors || []).join('\n'), 'aria-label': T('mirrors') }),
+    authType: select([['', T('none')], ['basic', T('user name and password')], ['bearer', T('bearer token')]], a.type || ''),
     user: input({ value: a.username || '', autocomplete: 'off' }),
-    secret: input({ type: 'password', autocomplete: 'new-password', placeholder: stored ? 'stored – leave empty to keep' : '' }),
+    secret: input({ type: 'password', autocomplete: 'new-password', placeholder: stored ? T('stored – leave empty to keep') : '' }),
     secretFile: input({ value: a.password_file || a.token_file || '', class: 'mono', placeholder: '/etc/rustyrepo/secret' }),
-    keys: h('textarea', { rows: 2, value: (spec.gpg_keys || []).join('\n'), class: 'mono', 'aria-label': 'signature keys' }),
-    onInacc: select([['fail', 'fail the sync'], ['skip', 'skip them (strategy prune)']], spec.on_inaccessible || 'fail'),
-    maxInacc: input({ value: spec.max_inaccessible || '', placeholder: 'e.g. 60%' }),
+    keys: h('textarea', { rows: 2, value: (spec.gpg_keys || []).join('\n'), class: 'mono', 'aria-label': T('signature keys') }),
+    onInacc: select([['fail', T('fail the sync')], ['skip', T('skip them (strategy prune)')]], spec.on_inaccessible || 'fail'),
+    maxInacc: input({ value: spec.max_inaccessible || '', placeholder: T('e.g. 60%') }),
     recheck: input({ value: spec.recheck_inaccessible || '', placeholder: '7d' }),
     suites: input({ value: (spec.suites || []).join(', '), placeholder: 'trixie, trixie-updates' }),
     components: input({ value: (spec.components || []).join(', '), placeholder: 'main' }),
@@ -1368,10 +1434,10 @@ async function pageRemoteEdit(el, name) {
     sources: h('input', { type: 'checkbox', checked: !!spec.sources }),
     advanced: advancedArea(spec, REMOTE_FORM_KEYS),
   };
-  const userField = field('User name', els.user);
-  const debFields = h('fieldset', null, h('legend', null, 'APT'),
-    h('div', { class: 'grid3' }, field('Suites', els.suites), field('Components', els.components, 'Empty: all'), field('Architectures', els.arches.input, 'Empty: all', els.arches.el)),
-    check('Mirror source packages', els.sources));
+  const userField = field(T('User name'), els.user);
+  const debFields = h('fieldset', null, h('legend', null, T('APT')),
+    h('div', { class: 'grid3' }, field(T('Suites'), els.suites), field(T('Components'), els.components, T('Empty: all')), field(T('Architectures'), els.arches.input, T('Empty: all'), els.arches.el)),
+    check(T('Mirror source packages'), els.sources));
   const sync = () => {
     userField.hidden = els.authType.value !== 'basic';
     debFields.hidden = els.type.value !== 'deb';
@@ -1395,7 +1461,7 @@ async function pageRemoteEdit(el, name) {
       if (secret) s.auth[k] = secret;
       else if (file) s.auth[kf] = file;
       else if (stored && a.type === t) s.auth[k] = '<redacted>';
-      else throw new Error(t === 'basic' ? 'Give a password or a password file.' : 'Give a token or a token file.');
+      else throw new Error(t === 'basic' ? T('Give a password or a password file.') : T('Give a token or a token file.'));
     }
     if (lines(els.keys.value).length) s.gpg_keys = lines(els.keys.value);
     if (els.onInacc.value === 'skip') s.on_inaccessible = 'skip';
@@ -1412,20 +1478,20 @@ async function pageRemoteEdit(el, name) {
   const form = h('form', { class: 'panel', novalidate: true });
   const [out, buttons] = editActions(form, 'remote', build, (s) => go(`#/remotes/${enc(s.name)}`));
   append(form, [
-    h('div', { class: 'grid2' }, field('Name', els.name), field('Type', els.type)),
-    field('URL', els.url, 'https://, http://, rsync://, ssh://user@host/path or file://'),
-    field('Mirrors (one per line)', els.mirrors, 'Same content, tried when the URL fails.'),
-    h('fieldset', null, h('legend', null, 'Login'),
-      h('div', { class: 'grid2' }, field('Method', els.authType), userField),
-      h('div', { class: 'grid2' }, field('Password or token', els.secret, 'Stored encrypted; never shown again.'), field('…or read from file on the server', els.secretFile))),
-    field('Signature keys (files on the server, one per line)', els.keys, 'When set, the upstream metadata must carry a valid signature by one of these keys.'),
-    h('fieldset', null, h('legend', null, 'Packages upstream refuses (partial access)'),
-      h('div', { class: 'grid3' }, field('When found', els.onInacc), field('At most', els.maxInacc, 'Number or percentage'), field('Ask again after', els.recheck))),
+    h('div', { class: 'grid2' }, field(T('Name'), els.name), field(T('Type'), els.type)),
+    field(T('URL'), els.url, T('https://, http://, rsync://, ssh://user@host/path or file://')),
+    field(T('Mirrors (one per line)'), els.mirrors, T('Same content, tried when the URL fails.')),
+    h('fieldset', null, h('legend', null, T('Login')),
+      h('div', { class: 'grid2' }, field(T('Method'), els.authType), userField),
+      h('div', { class: 'grid2' }, field(T('Password or token'), els.secret, T('Stored encrypted; never shown again.')), field(T('…or read from file on the server'), els.secretFile))),
+    field(T('Signature keys (files on the server, one per line)'), els.keys, T('When set, the upstream metadata must carry a valid signature by one of these keys.')),
+    h('fieldset', null, h('legend', null, T('Packages upstream refuses (partial access)')),
+      h('div', { class: 'grid3' }, field(T('When found'), els.onInacc), field(T('At most'), els.maxInacc, T('Number or percentage')), field(T('Ask again after'), els.recheck))),
     debFields,
-    field('Advanced settings (JSON)', els.advanced, 'Other fields as in the configuration files: tls, proxy, downloads, bandwidth_limit, timeout, retries, ssh_key, treeinfo, …'),
+    field(T('Advanced settings (JSON)'), els.advanced, T('Other fields as in the configuration files: tls, proxy, downloads, bandwidth_limit, timeout, retries, ssh_key, treeinfo, …')),
     out, buttons,
   ]);
-  add(el, h('div', { class: 'head' }, title([link('#/remotes', 'Remotes'), name ? link(`#/remotes/${enc(name)}`, name) : null].filter(Boolean), name ? 'Edit' : 'New', HELP.remoteEdit)), form);
+  add(el, h('div', { class: 'head' }, title([link('#/remotes', T('Remotes')), name ? link(`#/remotes/${enc(name)}`, name) : null].filter(Boolean), name ? T('Edit') : T('New'), HELP.remoteEdit)), form);
 }
 
 // -------------------------------------------------------------- snapshots
@@ -1442,40 +1508,40 @@ async function pageSnapshot(el, id, q) {
     onclick: async (ev) => {
       const r = await busy(ev.target, () => api('GET', `/snapshots/${id}?files=true`));
       if (!r) return;
-      const filter = input({ placeholder: 'filter', 'aria-label': 'filter files' });
+      const filter = input({ placeholder: T('filter'), 'aria-label': T('filter files') });
       const body = h('div');
       const draw = () => {
         const f = filter.value.toLowerCase();
         const hits = r.files.filter((x) => x.path.toLowerCase().includes(f));
-        fill(body, table(['Path', 'Kind', ['Size', 'num']], hits.slice(0, 500).map((x) => h('tr', null, td('mono small', x.path), td('small', x.kind), td('num', fmt.bytes(x.size))))),
-          hits.length > 500 ? h('div', { class: 'muted small' }, `${hits.length - 500} more – refine the filter.`) : null);
+        fill(body, table([T('Path'), T('Kind'), [T('Size'), 'num']], hits.slice(0, 500).map((x) => h('tr', null, td('mono small', x.path), td('small', x.kind), td('num', fmt.bytes(x.size))))),
+          hits.length > 500 ? h('div', { class: 'muted small' }, T('{n} more – refine the filter.', { n: hits.length - 500 })) : null);
       };
       filter.addEventListener('input', draw);
       draw();
-      fill(files, panel(`Files (${r.files.length})`, filter, body));
+      fill(files, panel(T('Files ({n})', { n: r.files.length }), filter, body));
       ev.target.remove();
     },
-  }, 'Show files');
+  }, T('Show files'));
   const pkgRows = (list) => list.map((p) => h('tr', null, td(null, p.name), td('mono small', p.version), td('small', p.arch), td('mono small muted', p.path)));
   add(el, 
-    h('div', { class: 'head' }, title([link('#/repositories', 'Repositories'), ...(repo ? [repoLink(repo.name), link(`#/repositories/${enc(repo.name)}?tab=snapshots`, 'Snapshots')] : [])], `#${id}`, HELP.snapshot), spacer(), showFiles),
+    h('div', { class: 'head' }, title([link('#/repositories', T('Repositories')), ...(repo ? [repoLink(repo.name), link(`#/repositories/${enc(repo.name)}?tab=snapshots`, T('Snapshots'))] : [])], `#${id}`, HELP.snapshot), spacer(), showFiles),
     panel(null, kv([
-      ['Created', fmt.time(s.created_at)],
-      ['Job', s.job_id ? jobLink(s.job_id) : '–'],
-      ['Packages', String(sum.packages ?? '?')],
-      ['Files', `${s.file_count} (${fmt.bytes(s.total_size)})`],
-      sum.signature ? ['Upstream signature', h('span', { class: 'mono' }, sum.signature)] : null,
-      sum.warnings && sum.warnings.length ? ['Warnings', sum.warnings.map((w) => h('div', null, w))] : null,
+      [T('Created'), fmt.time(s.created_at)],
+      [T('Job'), s.job_id ? jobLink(s.job_id) : '–'],
+      [T('Packages'), String(sum.packages ?? '?')],
+      [T('Files'), `${num(s.file_count)} (${fmt.bytes(s.total_size)})`],
+      sum.signature ? [T('Upstream signature'), h('span', { class: 'mono' }, sum.signature)] : null,
+      sum.warnings && sum.warnings.length ? [T('Warnings'), sum.warnings.map((w) => h('div', null, w))] : null,
     ])),
-    panel(d.base ? `Changes since snapshot #${d.base}` : 'Contents (no earlier snapshot)',
-      h('div', { class: 'cards' }, card('Added', d.added.length), card('Updated', d.updated.length), card('Removed', d.removed.length),
-        card('Skipped', d.skipped.length), card('Metadata files changed', d.other_changed)),
-      d.updated.length ? [h('h3', null, 'Updated'), table(['Package', 'From', 'To', 'Arch'], d.updated.map((u) => h('tr', null,
+    panel(d.base ? T('Changes since snapshot #{id}', { id: d.base }) : T('Contents (no earlier snapshot)'),
+      h('div', { class: 'cards' }, card(T('Added'), d.added.length), card(T('Updated'), d.updated.length), card(T('Removed'), d.removed.length),
+        card(T('Skipped'), d.skipped.length), card(T('Metadata files changed'), d.other_changed)),
+      d.updated.length ? [h('h3', null, T('Updated')), table([T('Package'), T('From'), T('To'), T('Arch')], d.updated.map((u) => h('tr', null,
         td(null, u.name), td('mono small', u.from.join(', ')), td('mono small', u.to.join(', ')), td('small', u.arch))))] : null,
-      d.added.length ? [h('h3', null, 'Added'), table(['Package', 'Version', 'Arch', 'File'], pkgRows(d.added))] : null,
-      d.removed.length ? [h('h3', null, 'Removed'), table(['Package', 'Version', 'Arch', 'File'], pkgRows(d.removed))] : null,
-      d.skipped.length ? [h('h3', null, 'Skipped (inaccessible upstream)'), table(['File', 'Reason', ''], d.skipped.map((x) => h('tr', null,
-        td('mono small', x.path), td('small', x.reason), td('small muted', x.cached ? 'from skip list' : 'refused'))))] : null),
+      d.added.length ? [h('h3', null, T('Added')), table([T('Package'), T('Version'), T('Arch'), T('File')], pkgRows(d.added))] : null,
+      d.removed.length ? [h('h3', null, T('Removed')), table([T('Package'), T('Version'), T('Arch'), T('File')], pkgRows(d.removed))] : null,
+      d.skipped.length ? [h('h3', null, T('Skipped (inaccessible upstream)')), table([T('File'), T('Reason'), ''], d.skipped.map((x) => h('tr', null,
+        td('mono small', x.path), td('small', x.reason), td('small muted', x.cached ? T('from skip list') : T('refused')))))] : null),
     files);
 }
 
@@ -1483,8 +1549,8 @@ async function pagePublications(el) {
   const [pubs, repos] = await Promise.all([api('GET', '/publications'), repositories(true)]);
   const names = {};
   repos.forEach((r) => { names[r.repository.id] = r.repository.name; });
-  add(el, h('div', { class: 'head' }, title([], 'Publications', HELP.publications)),
-    panel(null, h('p', { class: 'muted small' }, 'Paths on the content listener. “Follows latest” publications move with every sync; pinned ones only by promotion.'),
+  add(el, h('div', { class: 'head' }, title([], T('Publications'), HELP.publications)),
+    panel(null, h('p', { class: 'muted small' }, T('Paths on the content listener. “Follows latest” publications move with every sync; pinned ones only by promotion.')),
       publicationsTable(pubs.sort((a, b) => a.path.localeCompare(b.path)), names, false)));
 }
 
@@ -1492,8 +1558,8 @@ async function pagePublications(el) {
 
 async function pageJobs(el, q) {
   const repos = await repositories();
-  const repo = select([['', 'all repositories'], ...repos.map((r) => r.repository.name)], q.get('repository') || '', { 'aria-label': 'repository' });
-  const st = select([['', 'all states'], 'queued', 'running', 'succeeded', 'warning', 'failed', 'cancelled'], q.get('state') || '', { 'aria-label': 'state' });
+  const repo = select([['', T('all repositories')], ...repos.map((r) => r.repository.name)], q.get('repository') || '', { 'aria-label': T('repository') });
+  const st = select([['', T('all states')], ...['queued', 'running', 'succeeded', 'warning', 'failed', 'cancelled'].map((s) => [s, valueLabel(s)])], q.get('state') || '', { 'aria-label': T('state') });
   const apply = () => {
     const p = new URLSearchParams();
     if (repo.value) p.set('repository', repo.value);
@@ -1503,12 +1569,12 @@ async function pageJobs(el, q) {
   repo.addEventListener('change', apply);
   st.addEventListener('change', apply);
   const body = h('div');
-  add(el, h('div', { class: 'head' }, title([], 'Jobs', HELP.jobs), spacer(), h('div', { class: 'inline' }, repo, st)), body);
+  add(el, h('div', { class: 'head' }, title([], T('Jobs'), HELP.jobs), spacer(), h('div', { class: 'inline' }, repo, st)), body);
   const refresh = async () => {
     const p = new URLSearchParams({ limit: '200' });
     if (q.get('repository')) p.set('repository', q.get('repository'));
     if (q.get('state')) p.set('state', q.get('state'));
-    fill(body, panel(null, table(jobHeaders, jobRows(await api('GET', `/jobs?${p}`)), 'No jobs match.')));
+    fill(body, panel(null, table(jobHeaders(), jobRows(await api('GET', `/jobs?${p}`)), T('No jobs match.'))));
   };
   await refresh();
   every(5000, refresh);
@@ -1517,33 +1583,33 @@ async function pageJobs(el, q) {
 async function pageJob(el, id) {
   const head = h('div');
   const info = h('div');
-  const log = h('pre', { class: 'log', id: 'job-log', 'aria-label': 'job log' });
+  const log = h('pre', { class: 'log', id: 'job-log', 'aria-label': T('job log') });
   const drawJob = (j) => {
     const active = j.state === 'queued' || j.state === 'running';
     const cancel = active && can('operator') ? h('button', {
       type: 'button', class: 'danger',
       onclick: async (ev) => {
-        if (!await confirmBox(`Cancel job #${id}?`, 'A running sync stops; no snapshot is created.', 'Cancel job')) return;
-        if (await busy(ev.target, () => api('POST', `/jobs/${id}/cancel`, {}))) toast(`Job #${id} cancelled.`);
+        if (!await confirmBox(T('Cancel job #{id}?', { id }), T('A running sync stops; no snapshot is created.'), T('Cancel job'))) return;
+        if (await busy(ev.target, () => api('POST', `/jobs/${id}/cancel`, {}))) toast(T('Job #{id} cancelled.', { id }));
       },
     }, 'Cancel job') : null;
-    fill(head, h('div', { class: 'head' }, title([link('#/jobs', 'Jobs')], `#${id}`, HELP.jobs), stateBadge(j.state), spacer(), cancel));
+    fill(head, h('div', { class: 'head' }, title([link('#/jobs', T('Jobs'))], `#${id}`, HELP.jobs), stateBadge(j.state), spacer(), cancel));
     const stats = j.stats && Object.keys(j.stats).length ? j.stats : null;
     fill(info, 
       j.error ? msg('error', j.error) : null,
       panel(null, kv([
-        ['Kind', j.kind],
-        ['Repository', repoLink(j.repository)],
-        ['Requested by', j.requested_by],
-        ['Created', fmt.time(j.created_at)],
-        ['Started', fmt.time(j.started_at)],
-        ['Finished', fmt.time(j.finished_at)],
-        ['Duration', jobDuration(j)],
-        stats && stats.snapshot_id ? ['Snapshot', snapLink(stats.snapshot_id)] : null,
-      ]), stats ? h('details', null, h('summary', { class: 'muted' }, 'Statistics'), h('pre', null, JSON.stringify(stats, null, 2))) : null));
+        [T('Kind'), valueLabel(j.kind)],
+        [T('Repository'), repoLink(j.repository)],
+        [T('Requested by'), j.requested_by],
+        [T('Created'), fmt.time(j.created_at)],
+        [T('Started'), fmt.time(j.started_at)],
+        [T('Finished'), fmt.time(j.finished_at)],
+        [T('Duration'), jobDuration(j)],
+        stats && stats.snapshot_id ? [T('Snapshot'), snapLink(stats.snapshot_id)] : null,
+      ]), stats ? h('details', null, h('summary', { class: 'muted' }, T('Statistics')), h('pre', null, JSON.stringify(stats, null, 2))) : null));
   };
   drawJob(await api('GET', `/jobs/${id}`));
-  add(el, head, info, panel('Log', log));
+  add(el, head, info, panel(T('Log'), log));
   const addLine = (line) => {
     const atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
     add(log, `${line}\n`);
@@ -1572,30 +1638,30 @@ async function pageKeys(el) {
   const rows = keys.map((k) => h('tr', null,
     td(null, k.name),
     td('mono small', k.fingerprint),
-    td('small', k.external_command ? 'external signer' : 'stored'),
+    td('small', k.external_command ? T('external signer') : T('stored')),
     td('small', when(k.created_at)),
-    td('actions', h('a', { href: `/api/v1/keys/${enc(k.name)}`, download: `${k.name}.asc`, class: 'button small' }, 'Public key'),
+    td('actions', h('a', { href: `/api/v1/keys/${enc(k.name)}`, download: `${k.name}.asc`, class: 'button small' }, T('Public key')),
       can('admin') ? [' ', h('button', {
         type: 'button', class: 'small danger',
         onclick: async (ev) => {
-          if (!await confirmBox(`Delete key ${k.name}?`, 'Repositories signed with it can no longer be updated. Clients keep the old public key.')) return;
-          if (await busy(ev.target, () => api('DELETE', `/keys/${enc(k.name)}`)) !== undefined) { toast(`Key ${k.name} deleted.`); render(); }
+          if (!await confirmBox(T('Delete key {name}?', { name: k.name }), T('Repositories signed with it can no longer be updated. Clients keep the old public key.'))) return;
+          if (await busy(ev.target, () => api('DELETE', `/keys/${enc(k.name)}`)) !== undefined) { toast(T('Key {name} deleted.', { name: k.name })); render(); }
         },
-      }, 'Delete')] : null)));
-  add(el, h('div', { class: 'head' }, title([], 'Signing keys', HELP.keys)),
-    panel(null, table(['Name', 'Fingerprint', 'Kind', 'Created', ''], rows, 'No signing keys.')));
+      }, T('Delete'))] : null)));
+  add(el, h('div', { class: 'head' }, title([], T('Signing keys'), HELP.keys)),
+    panel(null, table([T('Name'), T('Fingerprint'), T('Kind'), T('Created'), ''], rows, T('No signing keys.'))));
   if (can('admin')) {
     const name = input({ required: true, autocomplete: 'off' });
     const uid = input({ required: true, placeholder: 'Example Repo Signing <repo@example.com>' });
-    const algo = select([['ed25519', 'Ed25519 (modern)'], ['rsa4096', 'RSA 4096 (works with every client)']], 'rsa4096');
-    const go_ = h('button', { type: 'submit', class: 'primary' }, 'Generate');
-    add(el, panel('Generate a key', h('form', {
+    const algo = select([['ed25519', T('Ed25519 (modern)')], ['rsa4096', T('RSA 4096 (works with every client)')]], 'rsa4096');
+    const go_ = h('button', { type: 'submit', class: 'primary' }, T('Generate'));
+    add(el, panel(T('Generate a key'), h('form', {
       onsubmit: async (ev) => {
         ev.preventDefault();
         const r = await busy(go_, () => api('POST', '/keys', { name: name.value.trim(), uid: uid.value.trim(), algo: algo.value }));
-        if (r) { toast(`Key ${r.name} generated.`); render(); }
+        if (r) { toast(T('Key {name} generated.', { name: r.name })); render(); }
       },
-    }, h('div', { class: 'grid3' }, field('Name', name), field('User id', uid), field('Algorithm', algo)), go_)));
+    }, h('div', { class: 'grid3' }, field(T('Name'), name), field(T('User id'), uid), field(T('Algorithm'), algo)), go_)));
 
     // An existing key, e.g. from `gpg --armor --export-secret-keys ID`.
     const iname = input({ required: true, autocomplete: 'off' });
@@ -1610,7 +1676,7 @@ async function pageKeys(el) {
         if (!f) return;
         const text = await f.text();
         if (!text.includes('-----BEGIN PGP PRIVATE KEY BLOCK-----')) {
-          toast('This file is not an ASCII-armored secret key. Export it with: gpg --armor --export-secret-keys KEYID', 'error');
+          toast(T('This file is not an ASCII-armored secret key. Export it with: gpg --armor --export-secret-keys KEYID'), 'error');
           file.value = '';
           return;
         }
@@ -1619,18 +1685,18 @@ async function pageKeys(el) {
       },
     });
     const pass = input({ type: 'password', autocomplete: 'new-password' });
-    const imp = h('button', { type: 'submit', class: 'primary' }, 'Import');
-    add(el, panel('Import an existing key', h('form', {
+    const imp = h('button', { type: 'submit', class: 'primary' }, T('Import'));
+    add(el, panel(T('Import an existing key'), h('form', {
       onsubmit: async (ev) => {
         ev.preventDefault();
         const body = { name: iname.value.trim(), secret_key: secret.value };
         if (pass.value) body.passphrase = pass.value;
         const r = await busy(imp, () => api('POST', '/keys/import', body));
-        if (r) { secret.value = ''; pass.value = ''; toast(`Key ${r.name} imported.`); render(); }
+        if (r) { secret.value = ''; pass.value = ''; toast(T('Key {name} imported.', { name: r.name })); render(); }
       },
-    }, h('div', { class: 'grid3' }, field('Key name', iname), field('Key file', file, 'Or paste the key below.'),
-      field('Passphrase', pass, 'Only if the key has one. It unlocks the key once and is not stored.')),
-    field('Secret key (ASCII-armored)', secret, 'The key is stored encrypted with the master key. Clients keep trusting it: the fingerprint does not change.'),
+    }, h('div', { class: 'grid3' }, field(T('Key name'), iname), field(T('Key file'), file, T('Or paste the key below.')),
+      field(T('Passphrase'), pass, T('Only if the key has one. It unlocks the key once and is not stored.'))),
+    field(T('Secret key (ASCII-armored)'), secret, T('The key is stored encrypted with the master key. Clients keep trusting it: the fingerprint does not change.')),
     imp)));
   }
 }
@@ -1640,28 +1706,28 @@ async function pageKeys(el) {
 function tokenRows(tokens, del) {
   return tokens.map((t) => h('tr', null,
     td(null, t.name),
-    td('small', t.owner || 'service'),
-    td(null, badge(t.role)),
-    td('small', t.repositories ? t.repositories.join(', ') : 'all'),
+    td('small', t.owner || T('service')),
+    td(null, badge(valueLabel(t.role))),
+    td('small', t.repositories ? t.repositories.join(', ') : T('all')),
     td('small', t.created_by),
-    td('small', t.last_used ? when(t.last_used) : 'never'),
-    td('small', t.expires_at ? fmt.time(t.expires_at) : 'never'),
+    td('small', t.last_used ? when(t.last_used) : T('never')),
+    td('small', t.expires_at ? fmt.time(t.expires_at) : T('never')),
     td('actions', h('button', {
       type: 'button', class: 'small danger',
       onclick: async (ev) => {
-        if (!await confirmBox(`Revoke token ${t.name}?`, 'Clients using it are refused from now on.', 'Revoke')) return;
-        if (await busy(ev.target, () => api('DELETE', del(t))) !== undefined) { toast(`Token ${t.name} revoked.`); render(); }
+        if (!await confirmBox(T('Revoke token {name}?', { name: t.name }), T('Clients using it are refused from now on.'), T('Revoke'))) return;
+        if (await busy(ev.target, () => api('DELETE', del(t))) !== undefined) { toast(T('Token {name} revoked.', { name: t.name })); render(); }
       },
-    }, 'Revoke'))));
+    }, T('Revoke')))));
 }
-const tokenHeaders = ['Name', 'Owner', 'Role', 'Repositories', 'Created by', 'Last used', 'Expires', ''];
+const tokenHeaders = () => [T('Name'), T('Owner'), T('Role'), T('Repositories'), T('Created by'), T('Last used'), T('Expires'), ''];
 
 function tokenForm(path, roles, withRepos) {
   const name = input({ required: true, autocomplete: 'off' });
-  const role = select(roles, roles[0]);
-  const repos = input({ placeholder: 'all' });
-  const expires = input({ placeholder: withRepos ? 'never (e.g. 90d)' : '30d' });
-  const submit = h('button', { type: 'submit', class: 'primary' }, 'Create token');
+  const role = select(roles.map((r) => [r, valueLabel(r)]), roles[0]);
+  const repos = input({ placeholder: T('all') });
+  const expires = input({ placeholder: withRepos ? T('never (e.g. 90d)') : '30d' });
+  const submit = h('button', { type: 'submit', class: 'primary' }, T('Create token'));
   return h('form', {
     onsubmit: async (ev) => {
       ev.preventDefault();
@@ -1670,79 +1736,79 @@ function tokenForm(path, roles, withRepos) {
       if (expires.value.trim()) body.expires_in = expires.value.trim();
       const r = await busy(submit, () => api('POST', path, body));
       if (r) {
-        await showSecret(`Token ${r.name}`, r.token, 'Copy the token now: it is not shown again. Use it as "Authorization: Bearer <token>".');
+        await showSecret(T('Token {name}', { name: r.name }), r.token, T('Copy the token now: it is not shown again. Use it as "Authorization: Bearer <token>".'));
         render();
       }
     },
-  }, h('div', { class: withRepos ? 'grid2' : 'grid3' }, field('Name', name), field('Role', role),
-    withRepos ? field('Limit to repositories', repos, 'Comma separated') : null, field('Expires after', expires)), submit);
+  }, h('div', { class: withRepos ? 'grid2' : 'grid3' }, field(T('Name'), name), field(T('Role'), role),
+    withRepos ? field(T('Limit to repositories'), repos, T('Comma separated')) : null, field(T('Expires after'), expires)), submit);
 }
 
 async function pageAccess(el) {
-  if (!can('admin')) { add(el, msg('error', 'This page needs the admin role.')); return; }
+  if (!can('admin')) { add(el, msg('error', T('This page needs the admin role.'))); return; }
   const [tokens, users, sessions] = await Promise.all([api('GET', '/tokens'), api('GET', '/content-users'), api('GET', '/sessions')]);
   const service = tokens.filter((t) => t.kind === 'service');
   const personal = tokens.filter((t) => t.kind !== 'service');
   const cuName = input({ required: true, autocomplete: 'off' });
   const cuPass = input({ type: 'password', required: true, autocomplete: 'new-password', minlength: 8 });
-  const cuSubmit = h('button', { type: 'submit', class: 'primary' }, 'Set password');
+  const cuSubmit = h('button', { type: 'submit', class: 'primary' }, T('Set password'));
   add(el, 
-    h('div', { class: 'head' }, title([], 'Access', HELP.access)),
-    panel('Service accounts', h('p', { class: 'muted small' }, 'API tokens for automation (CI, scripts). Each has a role and may be limited to repositories.'),
-      table(tokenHeaders, tokenRows(service, (t) => `/tokens/${t.id}`), 'No service tokens.'),
-      h('h3', null, 'New service token'), tokenForm('/tokens', ['viewer', 'operator', 'admin'], true)),
-    panel('Personal tokens', h('p', { class: 'muted small' }, 'Created by users for the CLI; they end with the user’s directory account.'),
-      table(tokenHeaders, tokenRows(personal, (t) => `/tokens/${t.id}`), 'No personal tokens.')),
-    panel('Content users', h('p', { class: 'muted small' }, 'HTTP basic-auth users for publications with access rules (package clients, not the UI).'),
-      table(['User', ''], users.map((u) => h('tr', null, td(null, u), td('actions', h('button', {
+    h('div', { class: 'head' }, title([], T('Access'), HELP.access)),
+    panel(T('Service accounts'), h('p', { class: 'muted small' }, T('API tokens for automation (CI, scripts). Each has a role and may be limited to repositories.')),
+      table(tokenHeaders(), tokenRows(service, (t) => `/tokens/${t.id}`), T('No service tokens.')),
+      h('h3', null, T('New service token')), tokenForm('/tokens', ['viewer', 'operator', 'admin'], true)),
+    panel(T('Personal tokens'), h('p', { class: 'muted small' }, T('Created by users for the CLI; they end with the user’s directory account.')),
+      table(tokenHeaders(), tokenRows(personal, (t) => `/tokens/${t.id}`), T('No personal tokens.'))),
+    panel(T('Content users'), h('p', { class: 'muted small' }, T('HTTP basic-auth users for publications with access rules (package clients, not the UI).')),
+      table([T('User'), ''], users.map((u) => h('tr', null, td(null, u), td('actions', h('button', {
         type: 'button', class: 'small danger',
         onclick: async (ev) => {
-          if (!await confirmBox(`Delete content user ${u}?`, 'Package clients using it are refused.')) return;
-          if (await busy(ev.target, () => api('DELETE', `/content-users/${enc(u)}`)) !== undefined) { toast(`Content user ${u} deleted.`); render(); }
+          if (!await confirmBox(T('Delete content user {name}?', { name: u }), T('Package clients using it are refused.'))) return;
+          if (await busy(ev.target, () => api('DELETE', `/content-users/${enc(u)}`)) !== undefined) { toast(T('Content user {name} deleted.', { name: u })); render(); }
         },
-      }, 'Delete')))), 'No content users.'),
+      }, T('Delete'))))), T('No content users.')),
       h('form', {
         class: 'inline',
         onsubmit: async (ev) => {
           ev.preventDefault();
           const r = await busy(cuSubmit, () => api('PUT', `/content-users/${enc(cuName.value.trim())}`, { password: cuPass.value }));
-          if (r !== undefined) { toast(`Password of ${cuName.value.trim()} set.`); render(); }
+          if (r !== undefined) { toast(T('Password of {name} set.', { name: cuName.value.trim() })); render(); }
         },
-      }, field('User', cuName), field('Password (min. 8)', cuPass), cuSubmit)),
-    panel('Sessions', table(['Principal', 'Role', 'Address', 'Browser', 'Started', 'Last seen', 'Expires', ''], sessions.map((s) => h('tr', null,
-      td(null, s.principal), td(null, badge(s.role)), td('small mono', s.ip || '–'), td('small muted', (s.user_agent || '').slice(0, 60)),
+      }, field(T('User'), cuName), field(T('Password (min. 8)'), cuPass), cuSubmit)),
+    panel(T('Sessions'), table([T('Principal'), T('Role'), T('Address'), T('Browser'), T('Started'), T('Last seen'), T('Expires'), ''], sessions.map((s) => h('tr', null,
+      td(null, s.principal), td(null, badge(valueLabel(s.role))), td('small mono', s.ip || '–'), td('small muted', (s.user_agent || '').slice(0, 60)),
       td('small', when(s.created_at)), td('small', when(s.last_seen)), td('small', fmt.time(s.expires_at)),
       td('actions', h('button', {
         type: 'button', class: 'small danger',
         onclick: async (ev) => {
-          if (!await confirmBox(`Log out ${s.principal} everywhere?`, 'Ends all sessions of this user and revokes their personal tokens.', 'Log out')) return;
+          if (!await confirmBox(T('Log out {name} everywhere?', { name: s.principal }), T('Ends all sessions of this user and revokes their personal tokens.'), T('Log out'))) return;
           const r = await busy(ev.target, () => api('DELETE', `/sessions?principal=${enc(s.principal)}`));
-          if (r) { toast(`${r.sessions} session(s) ended, ${r.tokens} token(s) revoked.`); if (s.principal === state.me.principal) { state.me = null; go('#/login'); } else render(); }
+          if (r) { toast(`${Tn(r.sessions, '{n} session ended', '{n} sessions ended')}, ${Tn(r.tokens, '{n} token revoked.', '{n} tokens revoked.')}`); if (s.principal === state.me.principal) { state.me = null; go('#/login'); } else render(); }
         },
-      }, 'End sessions')))), 'No sessions.')));
+      }, T('End sessions'))))), T('No sessions.'))));
 }
 
 async function pageAccount(el) {
   const me = state.me;
-  add(el, h('div', { class: 'head' }, title([], 'My account', HELP.account)),
+  add(el, h('div', { class: 'head' }, title([], T('My account'), HELP.account)),
     panel(null, kv([
-      ['Signed in as', me.principal],
-      ['Via', me.kind],
-      ['Role', me.role],
-      ['Session ends', me.expires_at ? fmt.time(me.expires_at) : '–'],
+      [T('Signed in as'), me.principal],
+      [T('Via'), me.kind],
+      [T('Role'), valueLabel(me.role)],
+      [T('Session ends'), me.expires_at ? fmt.time(me.expires_at) : '–'],
     ])));
   if (me.kind !== 'ldap' && me.kind !== 'oidc') return;
   const tokens = await api('GET', '/auth/tokens');
   const roles = ROLES.slice(0, ROLES.indexOf(me.role) + 1).reverse();
-  add(el, panel('Personal tokens', h('p', { class: 'muted small' }, 'For the CLI and scripts acting as you. A token never has more than your current role and stops working when your directory account loses it.'),
-    table(tokenHeaders, tokenRows(tokens, (t) => `/auth/tokens/${t.id}`), 'No personal tokens.'),
-    h('h3', null, 'New personal token'), tokenForm('/auth/tokens', roles, false)));
+  add(el, panel(T('Personal tokens'), h('p', { class: 'muted small' }, T('For the CLI and scripts acting as you. A token never has more than your current role and stops working when your directory account loses it.')),
+    table(tokenHeaders(), tokenRows(tokens, (t) => `/auth/tokens/${t.id}`), T('No personal tokens.')),
+    h('h3', null, T('New personal token')), tokenForm('/auth/tokens', roles, false)));
 }
 
 async function pageAudit(el, q) {
-  if (!can('admin')) { add(el, msg('error', 'The audit log needs the admin role.')); return; }
-  const action = input({ value: q.get('action') || '', placeholder: 'action prefix, e.g. root.', 'aria-label': 'action' });
-  const actor = input({ value: q.get('actor') || '', placeholder: 'actor', 'aria-label': 'actor' });
+  if (!can('admin')) { add(el, msg('error', T('The audit log needs the admin role.'))); return; }
+  const action = input({ value: q.get('action') || '', placeholder: T('action prefix, e.g. root.'), 'aria-label': T('action') });
+  const actor = input({ value: q.get('actor') || '', placeholder: T('actor'), 'aria-label': T('actor') });
   const p = new URLSearchParams({ limit: '500' });
   if (q.get('action')) p.set('action', q.get('action'));
   if (q.get('actor')) p.set('actor', q.get('actor'));
@@ -1753,7 +1819,7 @@ async function pageAudit(el, q) {
     td('small', a.target || ''),
     td('small mono', a.source || ''),
     td('small mono muted', a.details && Object.keys(a.details).length ? JSON.stringify(a.details) : '')));
-  add(el, h('div', { class: 'head' }, title([], 'Audit log', HELP.audit), spacer(), h('form', {
+  add(el, h('div', { class: 'head' }, title([], T('Audit log'), HELP.audit), spacer(), h('form', {
     class: 'inline',
     onsubmit: (ev) => {
       ev.preventDefault();
@@ -1762,8 +1828,8 @@ async function pageAudit(el, q) {
       if (actor.value.trim()) n.set('actor', actor.value.trim());
       go(`#/audit${n.toString() ? `?${n}` : ''}`);
     },
-  }, action, actor, h('button', { type: 'submit' }, 'Filter'))),
-  panel(null, table(['Time', 'Actor', 'Action', 'Target', 'Source', 'Details'], rows, 'No entries.')));
+  }, action, actor, h('button', { type: 'submit' }, T('Filter')))),
+  panel(null, table([T('Time'), T('Actor'), T('Action'), T('Target'), T('Source'), T('Details')], rows, T('No entries.'))));
 }
 
 // ------------------------------------------------------------------- start

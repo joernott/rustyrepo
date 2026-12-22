@@ -41,3 +41,17 @@ Swagger UI is vendored: after an update of `crates/rr-web/apidocs/package.json`
 CI fails until `crates/rr-web/apidocs/update.sh` has copied the new files to
 `vendor/`; run it, check the licences in
 `vendor/swagger-ui-bundle.js.LICENSE.txt` and commit `vendor/`.
+
+## Translations
+
+Texts of the web UI are written in English in `crates/rr-web/ui/app.js` and
+marked for translation: `T('Delete {name}?', { name })` for a text,
+`Tn(n, '{n} file', '{n} files')` for singular and plural, `N_('…')` for a text
+kept in a table and translated where it is shown. Use `{placeholders}`, never
+template literals, so that a translation can reorder the parts. Each language
+has a catalog `crates/rr-web/ui/i18n/<lang>.js` (English text → translation;
+a plural's key is `singular|plural`) and an entry in `LANGUAGES` in
+`ui/i18n.js`; a new catalog also needs an entry in `CATALOGS` in
+`crates/rr-web/src/ui.rs`. `cargo test -p rr-web` fails when a marked text
+has no translation, a catalog translates a text that is gone, or a
+translation changes the placeholders. The guides in `docs/` are English only.

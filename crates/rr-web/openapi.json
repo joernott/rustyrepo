@@ -42,7 +42,7 @@
           }
         },
         "x-required-role": "viewer",
-        "description": "Counters; for principals without a repository limit also `disk` (total and free bytes of the data file system) and `warnings` (failed jobs, newly inaccessible packages, low disk space, recent root logins)."
+        "description": "Counters; for principals without a repository limit also `disk` (total and free bytes of the data file system) and `warnings` (failed jobs, newly inaccessible packages, low disk space, recent root logins). A warning has a `kind`, an English `message` and the values the message is made of (e.g. `count`, `repository`, `job_kind`, `error`, `free_bytes`), so clients can word it themselves."
       }
     },
     "/api/v1/apply": {
