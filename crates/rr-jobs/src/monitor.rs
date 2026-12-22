@@ -28,6 +28,8 @@ use crate::runner::{JobRunner, JobSpec};
 const MAX_PAGE: usize = 4 << 20;
 /// Largest API answer.
 const MAX_JSON: usize = 16 << 20;
+/// Largest package a download action fetches.
+const MAX_PACKAGE: u64 = 4 << 30;
 
 /// A release asset (or downloadable file) of the newest version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -547,9 +549,18 @@ async fn download_and_upload(
             let r = send(rb.timeout(Duration::from_secs(3600)), &f.url).await?;
             let path = dir.join(format!("{i}-{}", f.name));
             let mut out = tokio::fs::File::create(&path).await.map_err(|e| e.to_string())?;
+            if r.content_length().is_some_and(|n| n > MAX_PACKAGE) {
+                return Err(format!("{}: larger than {MAX_PACKAGE} bytes", f.url));
+            }
             let mut stream = r.bytes_stream();
+            let mut size = 0u64;
             while let Some(chunk) = stream.next().await {
-                out.write_all(&chunk.map_err(|e| format!("{}: {e}", f.url))?).await.map_err(|e| e.to_string())?;
+                let chunk = chunk.map_err(|e| format!("{}: {e}", f.url))?;
+                size += chunk.len() as u64;
+                if size > MAX_PACKAGE {
+                    return Err(format!("{}: larger than {MAX_PACKAGE} bytes", f.url));
+                }
+                out.write_all(&chunk).await.map_err(|e| e.to_string())?;
             }
             out.flush().await.map_err(|e| e.to_string())?;
             paths.push(path);
