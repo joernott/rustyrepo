@@ -356,6 +356,24 @@ Done:
   repositories on 443/80, Traefik dashboard on 10443); the content listener
   honours `auth.trusted_proxies`.
 
+## Phases 13–16 – Version 0.2.0
+
+Done:
+
+- Phase 13: the guides are folders of chapters with an overview and links
+  up, back and forward (also as buttons in the UI); links to the section
+  already shown scroll to it; fancy scheme: tabs light up, pages no longer
+  show above the top bar, bolted headline plates in the documentation.
+- Phase 14: optional OpenAPI listener with Swagger UI built in (no other
+  origins); Dependabot for all ecosystems; air-gapped operation documented
+  and tested (`tests/airgap/run.sh`: mirroring from removable media with
+  signature checks).
+- Phase 15: the web UI in English and German (language from the browser or
+  chosen; a unit test keeps the catalog complete).
+- Phase 16: release monitors (GitHub/GitLab releases and tags, web pages)
+  with the actions download-and-publish, GitHub workflow and GitLab
+  pipeline; acknowledgeable entries in *Needs attention*.
+
 ## Cross-cutting testing strategy
 
 | Level | What | Where |

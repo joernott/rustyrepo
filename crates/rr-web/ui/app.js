@@ -16,7 +16,7 @@ const VALUE_LABELS = {
   sync: N_('sync'), upload: N_('upload'), remove: N_('remove'), gc: N_('gc'), verify: N_('verify'),
   viewer: N_('viewer'), operator: N_('operator'), admin: N_('admin'),
   create: N_('create'), update: N_('update'), delete: N_('delete'), unchanged: N_('unchanged'),
-  remote: N_('remote'), repository: N_('repository'), 'signing-key': N_('signing key'),
+  remote: N_('remote'), repository: N_('repository'), 'signing-key': N_('signing key'), monitor: N_('monitor'), publication: N_('publication'),
 };
 const valueLabel = (v) => (Object.hasOwn(VALUE_LABELS, v) ? T(VALUE_LABELS[v]) : v);
 
@@ -105,6 +105,8 @@ const HELP = {
   uploads: ['admin-guide/07.Day-to-day-operations', 'upload-and-remove-packages'],
   deps: ['admin-guide/07.Day-to-day-operations', 'dependency-closure'],
   remotes: ['admin-guide/06.Remotes-repositories-and-signing-keys', 'remotesname'],
+  monitors: ['admin-guide/16.Release-monitors'],
+  monitorEdit: ['admin-guide/16.Release-monitors', 'configuration'],
   remoteEdit: ['vendor-repositories/03.Defining-the-remote'],
   snapshot: ['admin-guide/07.Day-to-day-operations', 'snapshots'],
   publications: ['admin-guide/07.Day-to-day-operations', 'publish-promote-roll-back-unpublish'],
@@ -433,6 +435,10 @@ const routes = [
   [/^\/remotes\/new$/, (el) => pageRemoteEdit(el, null)],
   [/^\/remotes\/([^/]+)\/edit$/, (el, m) => pageRemoteEdit(el, m[1])],
   [/^\/remotes\/([^/]+)$/, (el, m) => pageRemote(el, m[1])],
+  [/^\/monitors$/, pageMonitors],
+  [/^\/monitors\/new$/, (el) => pageMonitorEdit(el, null)],
+  [/^\/monitors\/([^/]+)\/edit$/, (el, m) => pageMonitorEdit(el, m[1])],
+  [/^\/monitors\/([^/]+)$/, (el, m) => pageMonitor(el, m[1])],
   [/^\/snapshots\/(\d+)$/, (el, m, q) => pageSnapshot(el, Number(m[1]), q)],
   [/^\/publications$/, pagePublications],
   [/^\/jobs$/, (el, m, q) => pageJobs(el, q)],
@@ -506,6 +512,7 @@ function layout(path, content) {
     ['#/', T('Dashboard'), (p) => p === '/'],
     ['#/repositories', T('Repositories')],
     ['#/remotes', T('Remotes')],
+    ['#/monitors', T('Monitors')],
     ['#/publications', T('Publications')],
     ['#/jobs', T('Jobs')],
     ['#/keys', T('Signing keys')],
@@ -795,9 +802,11 @@ async function pageDashboard(el) {
     const usedPct = disk && disk.total_bytes ? Math.round(100 * (1 - disk.free_bytes / disk.total_bytes)) : null;
     fill(body, 
       st.warnings && st.warnings.length ? panel(T('Needs attention'), h('ul', { class: 'warnings' }, st.warnings.map((w) => h('li', null,
-        badge(warningKind(w.kind), ['root_login', 'job_failed', 'verify_failed'].includes(w.kind) ? 'bad' : 'warn'), ' ', warningText(w), ' ',
+        badge(warningKind(w.kind), ['root_login', 'job_failed', 'verify_failed', 'monitor_failed'].includes(w.kind) ? 'bad' : (w.kind === 'monitor' ? 'info' : 'warn')), ' ', warningText(w), ' ',
         w.job ? jobLink(w.job) : null, w.remote ? link(`#/remotes/${enc(w.remote)}`, T('skip report')) : null,
-        w.kind === 'root_login' && can('admin') ? link('#/audit?action=root.', T('audit log')) : null)))) : null,
+        w.monitor ? link(`#/monitors/${enc(w.monitor)}`, T('monitor')) : null,
+        w.kind === 'root_login' && can('admin') ? link('#/audit?action=root.', T('audit log')) : null,
+        attentionButtons(w, refresh))))) : null,
       h('div', { class: 'cards' },
         card(T('Repositories'), st.repositories),
         card(T('Jobs running'), Array.isArray(st.jobs_running) ? st.jobs_running.length : st.jobs_running, T('{n} queued', { n: st.jobs_queued })),
@@ -849,6 +858,8 @@ const WARNING_KINDS = {
   verify_failed: N_('verify failed'),
   newly_inaccessible: N_('newly inaccessible'),
   disk_low: N_('disk low'),
+  monitor: N_('new version'),
+  monitor_failed: N_('monitor failed'),
 };
 const warningKind = (k) => (WARNING_KINDS[k] ? T(WARNING_KINDS[k]) : k.replace(/_/g, ' '));
 
@@ -865,9 +876,36 @@ function warningText(w) {
       return Tn(w.count, '{remote}: {n} package became inaccessible in the last 7 days', '{remote}: {n} packages became inaccessible in the last 7 days', { remote: w.remote });
     case 'disk_low':
       return w.free_bytes === undefined ? w.message : T('Only {free} free on the data file system', { free: fmt.bytes(w.free_bytes) });
+    case 'monitor':
+      return T('{package} {version} is available upstream ({repository} has {current}).', { package: w.package, version: w.version, repository: w.repository, current: w.current || T('none') });
+    case 'monitor_failed':
+      return T('Monitor {name}: {error}', { name: w.monitor, error: w.error });
     default:
       return w.message;
   }
+}
+
+/** Buttons of an entry of "needs attention": run a monitor's action, acknowledge. */
+function attentionButtons(w, refresh) {
+  if (!w.key || !can('operator')) return null;
+  const run = w.kind === 'monitor' && w.action ? h('button', {
+    type: 'button', class: 'small primary',
+    onclick: async (ev) => {
+      const r = await busy(ev.target, () => api('POST', `/monitors/${enc(w.monitor)}/run`, {}));
+      if (!r) return;
+      if (r.ok) toast(T('{monitor}: {result}', { monitor: w.monitor, result: r.result }), 'ok');
+      else toast(r.error, 'error');
+      await refresh();
+    },
+  }, T('Run action')) : null;
+  const ack = h('button', {
+    type: 'button', class: 'small',
+    title: w.kind === 'monitor' ? T('No action for this version') : T('Remove this entry'),
+    onclick: async (ev) => {
+      if (await busy(ev.target, () => api('POST', '/attention/ack', { key: w.key })) !== undefined) await refresh();
+    },
+  }, T('Acknowledge'));
+  return h('span', { class: 'attention-actions' }, run, ack);
 }
 
 const files = (n) => Tn(n, '{n} file', '{n} files');
@@ -1132,9 +1170,9 @@ function parseAdvanced(area) {
   return v;
 }
 
-/** Sends one remote or repository through /apply; dry runs show the changes. */
+/** Sends one remote, repository or monitor through /apply; dry runs show the changes. */
 async function applySpec(kind, spec, dryRun) {
-  const body = kind === 'remote' ? { remote: [spec] } : { repository: [spec] };
+  const body = { [kind]: [spec] };
   const r = await api('POST', `/apply${dryRun ? '?dry_run=true' : ''}`, body);
   if (r.config_warning) toast(r.config_warning, 'warn');
   return r.changes.filter((c) => c.action !== 'unchanged');
@@ -1492,6 +1530,243 @@ async function pageRemoteEdit(el, name) {
     out, buttons,
   ]);
   add(el, h('div', { class: 'head' }, title([link('#/remotes', T('Remotes')), name ? link(`#/remotes/${enc(name)}`, name) : null].filter(Boolean), name ? T('Edit') : T('New'), HELP.remoteEdit)), form);
+}
+
+// --------------------------------------------------------------- monitors
+
+const SOURCE_KINDS = [
+  ['github-release', N_('GitHub releases')],
+  ['github-tag', N_('GitHub tags')],
+  ['gitlab-release', N_('GitLab releases')],
+  ['gitlab-tag', N_('GitLab tags')],
+  ['regex', N_('Web page (regular expression)')],
+];
+const ACTION_KINDS = [
+  ['', N_('none – only report')],
+  ['download', N_('download and publish')],
+  ['github-workflow', N_('start a GitHub workflow')],
+  ['gitlab-pipeline', N_('start a GitLab pipeline')],
+];
+const labelOf = (list, v) => { const x = list.find(([k]) => k === v); return x ? T(x[1]) : v; };
+
+function monitorState(m) {
+  if (m.error) return badge(T('error'), 'bad');
+  if (m.pending) return badge(T('new version'), 'info');
+  if (!m.checked_at) return badge(T('not checked yet'));
+  return badge(T('up to date'), 'ok');
+}
+
+async function pageMonitors(el) {
+  const list = await api('GET', '/monitors');
+  const rows = list.map((m) => h('tr', null,
+    td(null, link(`#/monitors/${enc(m.spec.name)}`, m.spec.name)),
+    td(null, repoLink(m.spec.repository)),
+    td('mono small', m.spec.package),
+    td('small', labelOf(SOURCE_KINDS, m.spec.source.type)),
+    td('mono small', m.current_version || '–'),
+    td('mono small', m.latest_version || '–'),
+    td('small', m.checked_at ? when(m.checked_at) : T('never')),
+    td(null, monitorState(m))));
+  add(el, h('div', { class: 'head' }, title([], T('Monitors'), HELP.monitors), spacer(),
+    can('admin') ? link('#/monitors/new', h('span', { class: 'button primary' }, T('New monitor'))) : null),
+  panel(null, h('p', { class: 'muted small' }, T('Monitors watch upstream projects for new versions of packages in your repositories and report them or act on them.')),
+    table([T('Monitor'), T('Repository'), T('Package'), T('Source'), T('In repository'), T('Upstream'), T('Checked'), T('State')], rows, T('No monitors yet.'))));
+}
+
+function actionText(a) {
+  if (!a) return T('none – only report');
+  const kind = labelOf(ACTION_KINDS, a.type);
+  if (a.type === 'download') {
+    return [kind, ': ', ...(a.assets ? [T('release assets matching {pattern}', { pattern: a.assets })] : []),
+      ...(a.urls || []).map((u, i) => h('div', { class: 'mono small', key: i }, u))];
+  }
+  if (a.type === 'github-workflow') return T('{kind}: {workflow} on {ref}', { kind, workflow: a.workflow, ref: a.ref });
+  return T('{kind}: on {ref}', { kind, ref: a.ref });
+}
+
+async function pageMonitor(el, name) {
+  const m = await api('GET', `/monitors/${enc(name)}`);
+  const spec = m.spec;
+  const actions = [];
+  if (can('operator')) {
+    actions.push(h('button', {
+      type: 'button',
+      onclick: async (ev) => {
+        const r = await busy(ev.target, () => api('POST', `/monitors/${enc(name)}/check`, {}));
+        if (r) { toast(r.error ? T('Check failed: {error}', { error: r.error }) : T('Newest version upstream: {version}', { version: r.latest_version || '–' }), r.error ? 'error' : 'ok'); render(); }
+      },
+    }, T('Check now')));
+    if (spec.action && m.latest_version) {
+      actions.push(h('button', {
+        type: 'button', class: 'primary',
+        onclick: async (ev) => {
+          if (!await confirmBox(T('Run the action for {version}?', { version: m.latest_version }), actionText(spec.action), T('Run action'))) return;
+          const r = await busy(ev.target, () => api('POST', `/monitors/${enc(name)}/run`, {}));
+          if (!r) return;
+          if (r.ok) toast(r.result, 'ok'); else toast(r.error, 'error');
+          render();
+        },
+      }, T('Run action')));
+    }
+  }
+  if (can('admin')) {
+    actions.push(link(`#/monitors/${enc(name)}/edit`, h('span', { class: 'button' }, T('Edit'))));
+    actions.push(h('button', {
+      type: 'button', class: 'danger',
+      onclick: async (ev) => {
+        if (!await confirmBox(T('Delete monitor {name}?', { name }), T('Its findings are deleted too; the repository stays as it is.'))) return;
+        if (await busy(ev.target, () => api('DELETE', `/monitors/${enc(name)}`)) !== undefined) { toast(T('Monitor {name} deleted.', { name })); go('#/monitors'); }
+      },
+    }, T('Delete')));
+  }
+  const assets = Array.isArray(m.assets) ? m.assets : [];
+  add(el,
+    h('div', { class: 'head' }, title([link('#/monitors', T('Monitors'))], name, HELP.monitors), monitorState(m), spacer(), actions),
+    m.error ? msg('error', m.error) : null,
+    panel(T('Status'), kv([
+      [T('Repository'), repoLink(spec.repository)],
+      [T('Package'), h('span', { class: 'mono' }, spec.package)],
+      [T('In repository'), m.current_version || T('none')],
+      [T('Upstream'), m.latest_version ? `${m.latest_version}${m.latest_tag && m.latest_tag !== m.latest_version ? ` (${m.latest_tag})` : ''}` : '–'],
+      [T('Last check'), m.checked_at ? fmt.time(m.checked_at) : T('never')],
+      m.handled_version ? [T('Handled'), T('{version} by {who}, {when}', { version: m.handled_version, who: m.handled_by || '?', when: fmt.time(m.handled_at) })] : null,
+      assets.length ? [T('Assets'), assets.map((a) => h('div', { class: 'mono small' }, a.name))] : null,
+    ])),
+    panel(T('Configuration'), kv([
+      [T('Source'), labelOf(SOURCE_KINDS, spec.source.type)],
+      [T('URL'), h('span', { class: 'mono' }, spec.source.url)],
+      spec.source.pattern ? [T('Pattern'), h('span', { class: 'mono' }, spec.source.pattern)] : null,
+      spec.source.api_url ? [T('API URL'), h('span', { class: 'mono' }, spec.source.api_url)] : null,
+      [T('Login'), spec.source.token || spec.source.token_file ? T('token') : T('none')],
+      [T('Schedule'), h('span', { class: 'mono' }, spec.schedule || '0 * * * *')],
+      [T('New versions'), spec.notify === false ? T('run the action at once') : T('reported under “Needs attention”')],
+      [T('Action'), actionText(spec.action)],
+    ])));
+}
+
+/** KEY=value lines ↔ an object. */
+const pairsText = (o) => Object.entries(o || {}).map(([k, v]) => `${k}=${v}`).join('\n');
+function parsePairs(text) {
+  const out = {};
+  for (const l of lines(text)) {
+    const i = l.indexOf('=');
+    if (i < 1) throw new Error(T('Expected KEY=value: {line}', { line: l }));
+    out[l.slice(0, i).trim()] = l.slice(i + 1).trim();
+  }
+  return out;
+}
+
+async function pageMonitorEdit(el, name) {
+  if (!can('admin')) { add(el, msg('error', T('Editing monitors needs the admin role.'))); return; }
+  const [detail, repos] = await Promise.all([name ? api('GET', `/monitors/${enc(name)}`) : Promise.resolve(null), repositories(true)]);
+  const spec = detail ? detail.spec : { source: { type: 'github-release' } };
+  const src = spec.source || {};
+  const act = spec.action || {};
+  const REDACTED = '<redacted>';
+  const secret = (stored) => input({ type: 'password', autocomplete: 'new-password', placeholder: stored ? T('stored – leave empty to keep') : '' });
+  const els = {
+    name: input({ value: spec.name || '', required: true, disabled: !!name, pattern: '[A-Za-z0-9_.\\-]+', autocomplete: 'off' }),
+    repository: select(repos.map((r) => r.repository.name), spec.repository || ''),
+    package: input({ value: spec.package || '', required: true, class: 'mono', autocomplete: 'off' }),
+    kind: select(SOURCE_KINDS.map(([k, l]) => [k, T(l)]), src.type),
+    url: input({ value: src.url || '', required: true, class: 'mono', placeholder: 'https://github.com/owner/project' }),
+    pattern: input({ value: src.pattern || '', class: 'mono' }),
+    apiUrl: input({ value: src.api_url || '', class: 'mono', placeholder: 'https://ghe.example.com/api/v3' }),
+    token: secret(src.token === REDACTED),
+    tokenFile: input({ value: src.token_file || '', class: 'mono', placeholder: '/etc/rustyrepo/github.token' }),
+    pre: h('input', { type: 'checkbox', checked: !!src.prereleases }),
+    schedule: input({ value: spec.schedule || '', class: 'mono', placeholder: '0 * * * *' }),
+    notify: h('input', { type: 'checkbox', checked: spec.notify !== false }),
+    action: select(ACTION_KINDS.map(([k, l]) => [k, T(l)]), act.type || ''),
+    assets: input({ value: act.assets || '', class: 'mono', placeholder: '\\.x86_64\\.rpm$' }),
+    urls: h('textarea', { rows: 2, class: 'mono', value: (act.urls || []).join('\n') }),
+    replace: h('input', { type: 'checkbox', checked: !!act.replace }),
+    project: input({ value: act.url || '', class: 'mono', placeholder: T('the source’s project') }),
+    workflow: input({ value: act.workflow || '', class: 'mono', placeholder: 'release.yml' }),
+    ref: input({ value: act.ref || '', class: 'mono', placeholder: 'main' }),
+    vars: h('textarea', { rows: 3, class: 'mono', value: pairsText(act.inputs || act.variables) }),
+    actApi: input({ value: act.api_url || '', class: 'mono' }),
+    actToken: secret(act.token === REDACTED),
+    actTokenFile: input({ value: act.token_file || '', class: 'mono' }),
+  };
+  const patternField = field(T('Pattern'), els.pattern, ' ');
+  const patternHint = patternField.querySelector('.hint');
+  const preField = check(T('Count pre-releases'), els.pre);
+  const download = h('fieldset', null, h('legend', null, T('Download')),
+    h('div', { class: 'grid2' }, field(T('Release assets (regular expression)'), els.assets, T('Releases only: the assets whose names match are downloaded.')),
+      field(T('Or URLs (one per line)'), els.urls, T('{version}, {tag} and {package} are replaced.'))),
+    check(T('Replace uploaded files with the same name'), els.replace));
+  const trigger = h('fieldset', null, h('legend', null, T('Workflow or pipeline')),
+    h('div', { class: 'grid3' }, field(T('Project URL'), els.project, T('Empty: the source’s project.')), field(T('Workflow file'), els.workflow), field(T('Branch or tag (ref)'), els.ref)),
+    field(T('Inputs or variables (KEY=value per line)'), els.vars, T('{version}, {tag} and {package} are replaced.')),
+    h('div', { class: 'grid3' }, field(T('Token'), els.actToken, T('GitHub: may run workflows. GitLab: a pipeline trigger token.')), field(T('…or read from file on the server'), els.actTokenFile), field(T('API URL'), els.actApi, T('Only if it can’t be derived from the project URL.'))));
+  const workflowField = trigger.querySelector('.grid3 > :nth-child(2)');
+  const sync = () => {
+    const k = els.kind.value;
+    patternHint.textContent = k === 'regex'
+      ? T('Searched in the page; the first group (or the group “version”) is a version.')
+      : T('Which tags count; the first group is the version. Empty: tags like 1.2.3, v1.2.3 or release-1.2.3.');
+    els.pattern.required = k === 'regex';
+    preField.hidden = !k.endsWith('-release');
+    download.hidden = els.action.value !== 'download';
+    trigger.hidden = !els.action.value.endsWith('-workflow') && !els.action.value.endsWith('-pipeline');
+    workflowField.hidden = els.action.value !== 'github-workflow';
+    els.assets.disabled = !k.endsWith('-release');
+  };
+  els.kind.addEventListener('change', sync);
+  els.action.addEventListener('change', sync);
+  const opt = (v) => v.trim() || undefined;
+  const build = () => {
+    const s = {
+      name: name || els.name.value.trim(),
+      repository: els.repository.value,
+      package: els.package.value.trim(),
+      source: { type: els.kind.value, url: els.url.value.trim() },
+    };
+    if (opt(els.pattern.value)) s.source.pattern = els.pattern.value.trim();
+    if (opt(els.apiUrl.value)) s.source.api_url = els.apiUrl.value.trim();
+    if (els.token.value) s.source.token = els.token.value;
+    else if (opt(els.tokenFile.value)) s.source.token_file = els.tokenFile.value.trim();
+    else if (src.token === REDACTED) s.source.token = REDACTED;
+    if (els.pre.checked && !preField.hidden) s.source.prereleases = true;
+    if (opt(els.schedule.value)) s.schedule = els.schedule.value.trim();
+    if (!els.notify.checked) s.notify = false;
+    const a = els.action.value;
+    if (a === 'download') {
+      s.action = { type: a };
+      if (opt(els.assets.value) && !els.assets.disabled) s.action.assets = els.assets.value.trim();
+      if (lines(els.urls.value).length) s.action.urls = lines(els.urls.value);
+      if (els.replace.checked) s.action.replace = true;
+    } else if (a) {
+      s.action = { type: a, ref: els.ref.value.trim() };
+      if (a === 'github-workflow') s.action.workflow = els.workflow.value.trim();
+      if (opt(els.project.value)) s.action.url = els.project.value.trim();
+      const vars = parsePairs(els.vars.value);
+      if (Object.keys(vars).length) s.action[a === 'github-workflow' ? 'inputs' : 'variables'] = vars;
+      if (opt(els.actApi.value)) s.action.api_url = els.actApi.value.trim();
+      if (els.actToken.value) s.action.token = els.actToken.value;
+      else if (opt(els.actTokenFile.value)) s.action.token_file = els.actTokenFile.value.trim();
+      else if (act.token === REDACTED && act.type === a) s.action.token = REDACTED;
+    }
+    return s;
+  };
+  const form = h('form', { class: 'panel', novalidate: true });
+  const [out, buttons] = editActions(form, 'monitor', build, (s) => go(`#/monitors/${enc(s.name)}`));
+  append(form, [
+    h('div', { class: 'grid3' }, field(T('Name'), els.name, T('Letters, digits, -, _ and .')),
+      field(T('Repository'), els.repository, T('Where the package is published.')), field(T('Package'), els.package, T('Its name in the repository.'))),
+    h('fieldset', null, h('legend', null, T('Source')),
+      h('div', { class: 'grid2' }, field(T('Kind'), els.kind), field(T('URL'), els.url, T('The project, or the page that lists the versions.'))),
+      h('div', { class: 'grid2' }, patternField, field(T('API URL'), els.apiUrl, T('Only if it can’t be derived from the project URL.'))),
+      h('div', { class: 'grid2' }, field(T('Token'), els.token, T('For private projects. Stored encrypted; never shown again.')), field(T('…or read from file on the server'), els.tokenFile)),
+      preField),
+    h('div', { class: 'grid2' }, field(T('Schedule (cron)'), els.schedule, T('Empty: every hour.')), field(T('Action'), els.action)),
+    check(T('Report new versions under “Needs attention” (otherwise the action runs at once)'), els.notify),
+    download, trigger,
+    out, buttons,
+  ]);
+  sync();
+  add(el, h('div', { class: 'head' }, title([link('#/monitors', T('Monitors')), name ? link(`#/monitors/${enc(name)}`, name) : null].filter(Boolean), name ? T('Edit') : T('New'), HELP.monitorEdit)), form);
 }
 
 // -------------------------------------------------------------- snapshots

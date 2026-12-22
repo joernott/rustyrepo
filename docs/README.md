@@ -22,6 +22,7 @@ Installation, configuration, daily operations, troubleshooting.
 - [13. Performance](admin-guide/13.Performance.md)
 - [14. Troubleshooting](admin-guide/14.Troubleshooting.md)
 - [15. Air-gapped environments](admin-guide/15.Air-gapped-environments.md)
+- [16. Release monitors](admin-guide/16.Release-monitors.md)
 
 ## [Vendor repositories](vendor-repositories/00.Overview.md)
 
