@@ -44,8 +44,9 @@ test('admin operations', async ({ page, request }) => {
     await page.getByLabel('Name', { exact: true }).fill('fixtures');
     await page.getByLabel('URL', { exact: true }).fill(`file://${upstream}/v1/`);
     await page.getByLabel('signature keys').fill(env('RR_UI_GPG_KEY'));
-    await page.getByRole('button', { name: 'Preview' }).click();
-    await expect(page.getByText('Preview: create remote fixtures.')).toBeVisible();
+    await page.getByRole('button', { name: 'Dry run' }).click();
+    await expect(page.getByText('Dry run, nothing was saved. The settings are valid; saving would do this: create remote fixtures.')).toBeVisible();
+    await expect(page.locator('details.dry-run pre')).toContainText('name: fixtures');
     await page.getByRole('button', { name: 'Save' }).click();
     await expect(page).toHaveURL(/#\/remotes\/fixtures$/);
     await page.getByRole('button', { name: 'Test connection' }).click();

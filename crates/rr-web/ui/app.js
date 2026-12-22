@@ -215,6 +215,179 @@ function select(options, value, attrs = {}) {
 const words = (s) => s.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
 const lines = (s) => s.split('\n').map((x) => x.trim()).filter(Boolean);
 
+// ------------------------------------------------------------ field checks
+
+/**
+ * Checks a field when it is left: a mark right of it (in the fancy theme a
+ * light) and the reason below it. `test(value)` returns '' (fine), a message
+ * (wrong) or { ok: note } (fine, with a note); it may be async. Empty fields
+ * are only wrong if required; disabled or hidden ones are not checked. Use as
+ * field(label, el, hint, c.el); `c.run()` checks now and resolves to the
+ * message or ''. `extra` goes between the field and the mark.
+ */
+function checked(el, test, ...extra) {
+  const mark = h('span', { class: 'valid', 'aria-hidden': 'true' });
+  const note = h('div', { class: 'check-note', 'aria-live': 'polite' });
+  let seq = 0;
+  const show = (st, text) => {
+    mark.dataset.state = st;
+    note.textContent = text || '';
+    note.className = `check-note ${st}`;
+    if (st === 'bad') el.setAttribute('aria-invalid', 'true'); else el.removeAttribute('aria-invalid');
+  };
+  const run = async () => {
+    const n = ++seq;
+    const v = el.value.trim();
+    if (el.disabled || el.closest('[hidden]')) { show('', ''); return ''; }
+    if (!v) {
+      const r = el.required ? T('Required.') : '';
+      show(r ? 'bad' : '', r);
+      return r;
+    }
+    let r;
+    try { r = await test(v); } catch (e) { r = e.message; }
+    const bad = typeof r === 'string' ? r : '';
+    if (n === seq) show(bad ? 'bad' : 'ok', bad || (r && r.ok) || '');
+    return bad;
+  };
+  el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'blur', run);
+  el.addEventListener('input', () => { if (mark.dataset.state) show('', ''); });
+  return { el: h('div', { class: 'checked' }, h('div', { class: 'checked-row' }, el, ...extra, mark), note), run, input: el };
+}
+
+/** Runs the checks of a form; focuses the first wrong field and throws. */
+async function checkAll(list) {
+  const results = await Promise.all(list.map((c) => c.run()));
+  const i = results.findIndex(Boolean);
+  if (i >= 0) {
+    list[i].input.focus();
+    throw new Error(T('Please correct the marked fields.'));
+  }
+}
+
+const FIELD_CHECKS = {
+  url(v) {
+    try {
+      const u = new URL(v);
+      return /^https?:$/.test(u.protocol) && u.host ? '' : T('Needs an http or https address.');
+    } catch { return T('Not a valid address.'); }
+  },
+  regex(v) {
+    // The server uses Rust's syntax: (?P<name>…) is (?<name>…) in JavaScript.
+    try { new RegExp(v.replace(/\(\?P</g, '(?<')); return ''; } catch (e) { return T('Not a valid regular expression: {error}', { error: e.message }); }
+  },
+  path: (v) => (v.startsWith('/') ? '' : T('Needs an absolute path on the server.')),
+  async cron(v) {
+    const r = await api('GET', `/schedule?cron=${enc(v)}`);
+    return { ok: T('Next: {times}', { times: r.next.map((t) => fmt.time(Date.parse(t) / 1000)).join(', ') }) };
+  },
+};
+
+/**
+ * A field filled from others until "Custom" is ticked. `compute()` returns
+ * the derived value, null if only an own value works (the field is open,
+ * without the switch) or undefined if the field does not apply (empty and
+ * closed). `value()` is the own value, '' while derived.
+ */
+function derived(el, compute, own) {
+  const box = h('input', { type: 'checkbox', checked: !!own });
+  const toggle = h('label', { class: 'check custom', title: T('Enter an own value instead of the derived one') }, box, h('span', null, T('Custom')));
+  let mine = own ? el.value : '';
+  const d = {
+    toggle,
+    sync() {
+      const v = compute();
+      const mode = v === undefined ? 'none' : v === null ? 'own' : 'derived';
+      toggle.hidden = mode !== 'derived';
+      if (mode === 'own' || (mode === 'derived' && box.checked)) {
+        if (el.disabled) { el.disabled = false; el.value = mine; }
+      } else {
+        if (!el.disabled) mine = el.value;
+        el.disabled = true;
+        el.value = mode === 'none' ? '' : v;
+      }
+    },
+    value: () => (el.disabled ? '' : el.value.trim()),
+  };
+  box.addEventListener('change', () => { d.sync(); if (box.checked) el.focus(); });
+  return d;
+}
+
+/** A magnifying glass, drawn without markup strings. */
+function searchIcon() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const el = (tag, attrs) => {
+    const e = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    return e;
+  };
+  const svg = el('svg', { viewBox: '0 0 24 24', width: '17', height: '17', fill: 'none', stroke: 'currentColor', 'stroke-width': '2.4', 'stroke-linecap': 'round', 'aria-hidden': 'true' });
+  svg.append(el('circle', { cx: '10', cy: '10', r: '6.5' }), el('path', { d: 'M15 15l6 6' }));
+  return svg;
+}
+
+/** A button with only an icon and a label for screen readers. */
+const iconButton = (icon, label, onclick) => h('button', { type: 'button', class: 'icon-button', 'aria-label': label, title: label, onclick }, icon);
+
+/** Lets the user pick a package of a repository; resolves to its name or undefined. */
+function packageSearch(repo, initial) {
+  return new Promise((resolve) => {
+    const d = h('dialog', { 'aria-label': T('Search packages'), class: 'search-dialog' });
+    const done = (v) => { d.close(); d.remove(); resolve(v); };
+    const q = input({ value: initial || '', 'aria-label': T('Part of the name'), placeholder: T('Part of the name'), autocomplete: 'off' });
+    const list = h('div', { class: 'search-results' });
+    let seq = 0;
+    let timer;
+    const search = async () => {
+      const n = ++seq;
+      try {
+        const r = await api('GET', `/repositories/${enc(repo)}/packages?q=${enc(q.value.trim())}&limit=100`);
+        if (n !== seq) return;
+        fill(list, table([T('Package'), T('Newest version')], r.map((p) => h('tr', null,
+          td(null, h('a', { href: '#', onclick: (ev) => { ev.preventDefault(); done(p.name); } }, p.name)), td('mono small', p.version))),
+        T('No packages match.')),
+        r.length === 100 ? h('div', { class: 'muted small' }, T('Only the first 100 – refine the search.')) : null);
+      } catch (e) { if (n === seq) fill(list, msg('error', e.message)); }
+    };
+    q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(search, 200); });
+    d.addEventListener('cancel', () => done(undefined));
+    append(d, [h('h2', null, T('Packages in {repository}', { repository: repo })), q, list,
+      h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: () => done(undefined) }, T('Cancel')))]);
+    document.body.append(d);
+    d.showModal();
+    search();
+  });
+}
+
+/** YAML of plain data, for showing a configuration entry. */
+function toYaml(v, ind = '') {
+  const filled = (x) => x && typeof x === 'object' && (Array.isArray(x) ? x.length : Object.keys(x).length);
+  if (Array.isArray(v)) {
+    if (!v.length) return `${ind}[]`;
+    return v.map((x) => `${ind}- ${toYaml(x, `${ind}  `).trimStart()}`).join('\n');
+  }
+  if (v && typeof v === 'object') {
+    const keys = Object.keys(v).filter((k) => v[k] !== undefined);
+    if (!keys.length) return `${ind}{}`;
+    return keys.map((k) => (filled(v[k]) ? `${ind}${k}:\n${toYaml(v[k], `${ind}  `)}` : `${ind}${k}: ${toYaml(v[k])}`)).join('\n');
+  }
+  if (v === null || v === undefined) return `${ind}null`;
+  if (typeof v !== 'string') return `${ind}${v}`;
+  const plain = /^[A-Za-z0-9_/@][A-Za-z0-9_./@ -]*$/.test(v) && !/ $/.test(v)
+    && !/^(true|false|null|yes|no|on|off|y|n|[-+]?[0-9][0-9._:e+-]*)$/i.test(v);
+  return `${ind}${plain ? v : JSON.stringify(v)}`;
+}
+
+/** A copy without the secrets typed into a form. */
+function redactSecrets(v) {
+  if (Array.isArray(v)) return v.map(redactSecrets);
+  if (v && typeof v === 'object') {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k,
+      /^(token|password|secret|private_key|passphrase)$/.test(k) && typeof x === 'string' ? '<redacted>' : redactSecrets(x)]));
+  }
+  return v;
+}
+
 // ------------------------------------------------------------- formatting
 
 const fmt = {
@@ -744,7 +917,7 @@ async function pageDocs(el, guide, chapter, anchor) {
   add(el, h('div', { class: 'head' }, title(crumbs, i >= 0 ? chapters[i].title : T(doc[1]))),
     h('nav', { class: 'tabs' }, DOCS.map(([n, label]) => h('a', { href: `#/docs/${n}`, class: n === guide ? 'active' : '' }, T(label)))),
     i >= 0 ? docNav(guide, chapters, i) : null,
-    sections.length > 1 ? h('details', { class: 'panel', open: !anchor }, h('summary', null, T('Contents')),
+    sections.length > 1 ? h('details', { class: 'panel doc-toc', open: !anchor }, h('summary', null, T('Contents')),
       h('ul', { class: 'toc' }, sections.map((x) => h('li', null, link(docRoute(path, x.slug), x.text))))) : null,
     body,
     i >= 0 ? docNav(guide, chapters, i) : null);
@@ -1184,22 +1357,31 @@ function changesText(changes) {
 
 function editActions(form, kind, build, after) {
   const out = h('div');
+  // Sends the form to the server without saving: its checks run and it
+  // answers what saving would change.
   const preview = h('button', {
     type: 'button',
-    onclick: async () => {
+    title: T('Checks the settings on the server and shows what saving would change. Nothing is saved.'),
+    onclick: async (ev) => {
       fill(out);
+      const spec = await busy(ev.target, async () => {
+        try { return [await build()]; } catch (e) { add(out, msg('error', e.message)); return null; }
+      });
+      if (!spec) return;
       try {
-        add(out, msg('ok', T('Preview: {changes}.', { changes: changesText(await applySpec(kind, build(), true)) })));
+        const changes = await applySpec(kind, spec[0], true);
+        add(out, msg('ok', T('Dry run, nothing was saved. The settings are valid; saving would do this: {changes}.', { changes: changesText(changes) })),
+          h('details', { class: 'dry-run' }, h('summary', null, T('Configuration entry that would be stored')), h('pre', null, toYaml(redactSecrets(spec[0])))));
       } catch (e) { add(out, msg('error', e.message)); }
     },
-  }, T('Preview'));
+  }, T('Dry run'));
   const save = h('button', { type: 'submit', class: 'primary' }, T('Save'));
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     fill(out);
     save.disabled = true;
     try {
-      const spec = build();
+      const spec = await build();
       const changes = await applySpec(kind, spec, false);
       state.reposCache = null;
       toast(T('Saved: {changes}.', { changes: changesText(changes) }));
@@ -1638,7 +1820,7 @@ async function pageMonitor(el, name) {
       spec.source.pattern ? [T('Pattern'), h('span', { class: 'mono' }, spec.source.pattern)] : null,
       spec.source.api_url ? [T('API URL'), h('span', { class: 'mono' }, spec.source.api_url)] : null,
       [T('Login'), spec.source.token || spec.source.token_file ? T('token') : T('none')],
-      [T('Schedule'), h('span', { class: 'mono' }, spec.schedule || '0 * * * *')],
+      [T('Schedule'), h('span', { class: 'mono' }, spec.schedule || DEFAULT_MONITOR_SCHEDULE)],
       [T('New versions'), spec.notify === false ? T('run the action at once') : T('reported under “Needs attention”')],
       [T('Action'), actionText(spec.action)],
     ])));
@@ -1656,6 +1838,36 @@ function parsePairs(text) {
   return out;
 }
 
+/** Common patterns for the release assets of a repository's format. */
+const ASSET_PATTERNS = {
+  rpm: [
+    ['\\.x86_64\\.rpm$', 'x86_64'],
+    ['\\.aarch64\\.rpm$', 'aarch64'],
+    ['\\.noarch\\.rpm$', 'noarch'],
+    ['\\.(x86_64|noarch)\\.rpm$', 'x86_64 + noarch'],
+    ['\\.(x86_64|aarch64|noarch|i686|ppc64le|s390x|riscv64)\\.rpm$', N_('all binary packages')],
+  ],
+  deb: [
+    ['_amd64\\.deb$', 'amd64'],
+    ['_arm64\\.deb$', 'arm64'],
+    ['_all\\.deb$', 'all'],
+    ['_(amd64|all)\\.deb$', 'amd64 + all'],
+    ['\\.deb$', N_('all packages')],
+  ],
+};
+const DEFAULT_TAG_PATTERN = '^(?:v|version-|release-)?(\\d+(?:\\.\\d+)*)$';
+const DEFAULT_MONITOR_SCHEDULE = '0 6 * * *';
+
+/** The API of a GitHub or GitLab project, as the server derives it. */
+function forgeApi(forge, url) {
+  try {
+    const u = new URL(url);
+    if (forge === 'github') return ['github.com', 'www.github.com'].includes(u.host) ? 'https://api.github.com' : `https://${u.host}/api/v3`;
+    return `${u.protocol}//${u.host}/api/v4`;
+  } catch { return ''; }
+}
+const forgeOf = (kind) => (kind.startsWith('github') ? 'github' : kind.startsWith('gitlab') ? 'gitlab' : '');
+
 async function pageMonitorEdit(el, name) {
   if (!can('admin')) { add(el, msg('error', T('Editing monitors needs the admin role.'))); return; }
   const [detail, repos] = await Promise.all([name ? api('GET', `/monitors/${enc(name)}`) : Promise.resolve(null), repositories(true)]);
@@ -1663,25 +1875,27 @@ async function pageMonitorEdit(el, name) {
   const src = spec.source || {};
   const act = spec.action || {};
   const REDACTED = '<redacted>';
+  const formats = Object.fromEntries(repos.map((r) => [r.repository.name, r.repository.format]));
   const secret = (stored) => input({ type: 'password', autocomplete: 'new-password', placeholder: stored ? T('stored – leave empty to keep') : '' });
   const els = {
-    name: input({ value: spec.name || '', required: true, disabled: !!name, pattern: '[A-Za-z0-9_.\\-]+', autocomplete: 'off' }),
+    name: input({ value: spec.name || '', required: true, disabled: !!name, autocomplete: 'off' }),
     repository: select(repos.map((r) => r.repository.name), spec.repository || ''),
     package: input({ value: spec.package || '', required: true, class: 'mono', autocomplete: 'off' }),
     kind: select(SOURCE_KINDS.map(([k, l]) => [k, T(l)]), src.type),
     url: input({ value: src.url || '', required: true, class: 'mono', placeholder: 'https://github.com/owner/project' }),
     pattern: input({ value: src.pattern || '', class: 'mono' }),
-    apiUrl: input({ value: src.api_url || '', class: 'mono', placeholder: 'https://ghe.example.com/api/v3' }),
+    apiUrl: input({ value: src.api_url || '', class: 'mono' }),
     token: secret(src.token === REDACTED),
     tokenFile: input({ value: src.token_file || '', class: 'mono', placeholder: '/etc/rustyrepo/github.token' }),
     pre: h('input', { type: 'checkbox', checked: !!src.prereleases }),
-    schedule: input({ value: spec.schedule || '', class: 'mono', placeholder: '0 * * * *' }),
+    schedule: input({ value: spec.schedule || (name ? '' : DEFAULT_MONITOR_SCHEDULE), class: 'mono', placeholder: DEFAULT_MONITOR_SCHEDULE }),
     notify: h('input', { type: 'checkbox', checked: spec.notify !== false }),
     action: select(ACTION_KINDS.map(([k, l]) => [k, T(l)]), act.type || ''),
+    assetChoice: select([], '', { 'aria-label': T('Common patterns') }),
     assets: input({ value: act.assets || '', class: 'mono', placeholder: '\\.x86_64\\.rpm$' }),
     urls: h('textarea', { rows: 2, class: 'mono', value: (act.urls || []).join('\n') }),
     replace: h('input', { type: 'checkbox', checked: !!act.replace }),
-    project: input({ value: act.url || '', class: 'mono', placeholder: T('the source’s project') }),
+    project: input({ value: act.url || '', class: 'mono' }),
     workflow: input({ value: act.workflow || '', class: 'mono', placeholder: 'release.yml' }),
     ref: input({ value: act.ref || '', class: 'mono', placeholder: 'main' }),
     vars: h('textarea', { rows: 3, class: 'mono', value: pairsText(act.inputs || act.variables) }),
@@ -1689,61 +1903,161 @@ async function pageMonitorEdit(el, name) {
     actToken: secret(act.token === REDACTED),
     actTokenFile: input({ value: act.token_file || '', class: 'mono' }),
   };
-  const patternField = field(T('Pattern'), els.pattern, ' ');
+  const kind = () => els.kind.value;
+  const action = () => els.action.value;
+  const actionForge = () => (action() === 'github-workflow' ? 'github' : action() === 'gitlab-pipeline' ? 'gitlab' : '');
+
+  // Fields the server derives from others: filled in and closed until "Custom".
+  const patternD = derived(els.pattern, () => (forgeOf(kind()) ? DEFAULT_TAG_PATTERN : null), !!src.pattern);
+  const apiD = derived(els.apiUrl, () => (forgeOf(kind()) ? forgeApi(forgeOf(kind()), els.url.value.trim()) : undefined), !!src.api_url);
+  // The action's project is the source's if both are on the same forge.
+  const projectD = derived(els.project, () => (actionForge() && actionForge() === forgeOf(kind()) ? els.url.value.trim() : null), !!act.url);
+  const actApiD = derived(els.actApi, () => (actionForge() ? forgeApi(actionForge(), els.project.value.trim()) : undefined), !!act.api_url);
+
+  // Checks when a field is left.
+  const NAME = /^[A-Za-z0-9_.-]+$/;
+  const c = {
+    name: checked(els.name, async (v) => {
+      if (!NAME.test(v)) return T('Only letters, digits, -, _ and .');
+      if (name) return '';
+      const exists = await api('GET', `/monitors/${enc(v)}`).then(() => true, () => false);
+      return exists ? T('A monitor with this name exists already.') : '';
+    }),
+    package: checked(els.package, async (v) => {
+      if (!/^[A-Za-z0-9][A-Za-z0-9+._~-]*$/.test(v)) return T('Not a valid package name.');
+      if (!els.repository.value) return '';
+      const hits = await api('GET', `/repositories/${enc(els.repository.value)}/packages?q=${enc(v)}&limit=500`);
+      const hit = hits.find((p) => p.name === v);
+      return { ok: hit ? T('In the repository: version {version}.', { version: hit.version }) : T('Not in the repository yet.') };
+    }, iconButton(searchIcon(), T('Search packages'), async () => {
+      if (!els.repository.value) { toast(T('Choose a repository first.'), 'warn'); return; }
+      const picked = await packageSearch(els.repository.value, els.package.value.trim());
+      if (picked) { els.package.value = picked; c.package.run(); }
+    })),
+    url: checked(els.url, (v) => {
+      const bad = FIELD_CHECKS.url(v);
+      if (bad || !forgeOf(kind())) return bad;
+      const path = new URL(v).pathname.split('/').filter(Boolean);
+      if (forgeOf(kind()) === 'github' ? path.length !== 2 : path.length < 2) {
+        return forgeOf(kind()) === 'github' ? T('Expected the project’s address, e.g. https://github.com/owner/project.') : T('Expected the project’s address, e.g. https://gitlab.com/group/project.');
+      }
+      return '';
+    }),
+    pattern: checked(els.pattern, (v) => {
+      const bad = FIELD_CHECKS.regex(v);
+      if (bad) return bad;
+      return /\((?!\?(?!P?<))/.test(v) ? '' : T('Needs a group, e.g. ([0-9.]+), for the version.');
+    }, patternD.toggle),
+    apiUrl: checked(els.apiUrl, FIELD_CHECKS.url, apiD.toggle),
+    tokenFile: checked(els.tokenFile, FIELD_CHECKS.path),
+    schedule: checked(els.schedule, FIELD_CHECKS.cron),
+    assets: checked(els.assets, FIELD_CHECKS.regex),
+    urls: checked(els.urls, (v) => {
+      for (const l of lines(v)) {
+        const bad = FIELD_CHECKS.url(l.replace(/\{(version|tag|package)\}/g, 'x'));
+        if (bad) return `${l}: ${bad}`;
+      }
+      return '';
+    }),
+    project: checked(els.project, FIELD_CHECKS.url, projectD.toggle),
+    workflow: checked(els.workflow, (v) => (/\.ya?ml$|^\d+$/.test(v) ? '' : T('A file name like release.yml, or the workflow’s ID.'))),
+    ref: checked(els.ref, (v) => (/^[^\s~^:?*[\\]+$/.test(v) ? '' : T('Not a valid branch or tag.'))),
+    vars: checked(els.vars, (v) => { parsePairs(v); return ''; }),
+    actApi: checked(els.actApi, FIELD_CHECKS.url, actApiD.toggle),
+    actTokenFile: checked(els.actTokenFile, FIELD_CHECKS.path),
+  };
+
+  // Release assets: common patterns for the repository's format, or an own one.
+  const syncAssetChoices = () => {
+    const pats = ASSET_PATTERNS[formats[els.repository.value]] || [];
+    fill(els.assetChoice, h('option', { value: '' }, T('own pattern')),
+      pats.map(([v, l]) => h('option', { value: v }, `${T(l)} – ${v}`)));
+    els.assetChoice.value = pats.some(([v]) => v === els.assets.value.trim()) ? els.assets.value.trim() : '';
+  };
+  els.assetChoice.addEventListener('change', () => {
+    if (els.assetChoice.value) { els.assets.value = els.assetChoice.value; c.assets.run(); } else els.assets.focus();
+  });
+  els.assets.addEventListener('input', () => { els.assetChoice.value = [...els.assetChoice.options].some((o) => o.value && o.value === els.assets.value.trim()) ? els.assets.value.trim() : ''; });
+
+  const patternField = field(T('Pattern'), els.pattern, ' ', c.pattern.el);
   const patternHint = patternField.querySelector('.hint');
+  const apiHint = h('span');
   const preField = check(T('Count pre-releases'), els.pre);
   const download = h('fieldset', null, h('legend', null, T('Download')),
-    h('div', { class: 'grid2' }, field(T('Release assets (regular expression)'), els.assets, T('Releases only: the assets whose names match are downloaded.')),
-      field(T('Or URLs (one per line)'), els.urls, T('{version}, {tag} and {package} are replaced.'))),
+    h('div', { class: 'grid2' },
+      field(T('Release assets (regular expression)'), els.assets, T('Releases only: the assets whose names match are downloaded.'),
+        h('div', { class: 'stack' }, els.assetChoice, c.assets.el)),
+      field(T('Or URLs (one per line)'), els.urls, T('{version}, {tag} and {package} are replaced.'), c.urls.el)),
     check(T('Replace uploaded files with the same name'), els.replace));
+  const workflowField = field(T('Workflow file'), els.workflow, null, c.workflow.el);
   const trigger = h('fieldset', null, h('legend', null, T('Workflow or pipeline')),
-    h('div', { class: 'grid3' }, field(T('Project URL'), els.project, T('Empty: the source’s project.')), field(T('Workflow file'), els.workflow), field(T('Branch or tag (ref)'), els.ref)),
-    field(T('Inputs or variables (KEY=value per line)'), els.vars, T('{version}, {tag} and {package} are replaced.')),
-    h('div', { class: 'grid3' }, field(T('Token'), els.actToken, T('GitHub: may run workflows. GitLab: a pipeline trigger token.')), field(T('…or read from file on the server'), els.actTokenFile), field(T('API URL'), els.actApi, T('Only if it can’t be derived from the project URL.'))));
-  const workflowField = trigger.querySelector('.grid3 > :nth-child(2)');
+    h('div', { class: 'grid3' }, field(T('Project URL'), els.project, T('Derived: the source’s project.'), c.project.el), workflowField, field(T('Branch or tag (ref)'), els.ref, null, c.ref.el)),
+    field(T('Inputs or variables (KEY=value per line)'), els.vars, T('{version}, {tag} and {package} are replaced.'), c.vars.el),
+    h('div', { class: 'grid3' }, field(T('Token'), els.actToken, T('GitHub: may run workflows. GitLab: a pipeline trigger token.')),
+      field(T('…or read from file on the server'), els.actTokenFile, null, c.actTokenFile.el),
+      field(T('API URL'), els.actApi, T('Derived from the project URL.'), c.actApi.el)));
   const sync = () => {
-    const k = els.kind.value;
-    patternHint.textContent = k === 'regex'
+    const k = kind();
+    const forge = forgeOf(k);
+    patternHint.textContent = !forge
       ? T('Searched in the page; the first group (or the group “version”) is a version.')
-      : T('Which tags count; the first group is the version. Empty: tags like 1.2.3, v1.2.3 or release-1.2.3.');
-    els.pattern.required = k === 'regex';
+      : T('Which tags count; the first group is the version. Derived: tags like 1.2.3, v1.2.3 or release-1.2.3.');
+    els.pattern.required = !forge;
+    apiHint.textContent = forge ? T('Derived from the URL.') : T('Only for GitHub and GitLab.');
+    els.url.placeholder = forge === 'gitlab' ? 'https://gitlab.com/group/project' : forge ? 'https://github.com/owner/project' : 'https://example.com/downloads/';
     preField.hidden = !k.endsWith('-release');
-    download.hidden = els.action.value !== 'download';
-    trigger.hidden = !els.action.value.endsWith('-workflow') && !els.action.value.endsWith('-pipeline');
-    workflowField.hidden = els.action.value !== 'github-workflow';
+    download.hidden = action() !== 'download';
+    trigger.hidden = !actionForge();
+    workflowField.hidden = action() !== 'github-workflow';
+    els.workflow.required = action() === 'github-workflow';
+    els.ref.required = !!actionForge();
+    els.project.required = !!actionForge() && actionForge() !== forgeOf(kind());
     els.assets.disabled = !k.endsWith('-release');
+    els.assetChoice.disabled = els.assets.disabled;
+    patternD.sync();
+    apiD.sync();
+    projectD.sync();
+    actApiD.sync();
   };
-  els.kind.addEventListener('change', sync);
+  const recheck = (x) => { if (x.input.value.trim()) x.run(); };
+  els.kind.addEventListener('change', () => { sync(); recheck(c.url); });
   els.action.addEventListener('change', sync);
+  els.url.addEventListener('input', sync);
+  els.project.addEventListener('input', () => actApiD.sync());
+  els.repository.addEventListener('change', () => { syncAssetChoices(); recheck(c.package); });
+
   const opt = (v) => v.trim() || undefined;
-  const build = () => {
+  const build = async () => {
+    await checkAll(Object.values(c));
     const s = {
       name: name || els.name.value.trim(),
       repository: els.repository.value,
       package: els.package.value.trim(),
-      source: { type: els.kind.value, url: els.url.value.trim() },
+      source: { type: kind(), url: els.url.value.trim() },
     };
-    if (opt(els.pattern.value)) s.source.pattern = els.pattern.value.trim();
-    if (opt(els.apiUrl.value)) s.source.api_url = els.apiUrl.value.trim();
+    const pattern = forgeOf(kind()) ? patternD.value() : els.pattern.value.trim();
+    if (pattern) s.source.pattern = pattern;
+    if (apiD.value()) s.source.api_url = apiD.value();
     if (els.token.value) s.source.token = els.token.value;
     else if (opt(els.tokenFile.value)) s.source.token_file = els.tokenFile.value.trim();
     else if (src.token === REDACTED) s.source.token = REDACTED;
     if (els.pre.checked && !preField.hidden) s.source.prereleases = true;
     if (opt(els.schedule.value)) s.schedule = els.schedule.value.trim();
     if (!els.notify.checked) s.notify = false;
-    const a = els.action.value;
+    const a = action();
     if (a === 'download') {
       s.action = { type: a };
       if (opt(els.assets.value) && !els.assets.disabled) s.action.assets = els.assets.value.trim();
       if (lines(els.urls.value).length) s.action.urls = lines(els.urls.value);
       if (els.replace.checked) s.action.replace = true;
+      if (!s.action.assets && !s.action.urls) { els.assets.disabled ? els.urls.focus() : els.assets.focus(); throw new Error(T('The download needs release assets or URLs.')); }
     } else if (a) {
       s.action = { type: a, ref: els.ref.value.trim() };
       if (a === 'github-workflow') s.action.workflow = els.workflow.value.trim();
-      if (opt(els.project.value)) s.action.url = els.project.value.trim();
+      if (projectD.value()) s.action.url = projectD.value();
       const vars = parsePairs(els.vars.value);
       if (Object.keys(vars).length) s.action[a === 'github-workflow' ? 'inputs' : 'variables'] = vars;
-      if (opt(els.actApi.value)) s.action.api_url = els.actApi.value.trim();
+      if (actApiD.value()) s.action.api_url = actApiD.value();
       if (els.actToken.value) s.action.token = els.actToken.value;
       else if (opt(els.actTokenFile.value)) s.action.token_file = els.actTokenFile.value.trim();
       else if (act.token === REDACTED && act.type === a) s.action.token = REDACTED;
@@ -1751,20 +2065,23 @@ async function pageMonitorEdit(el, name) {
     return s;
   };
   const form = h('form', { class: 'panel', novalidate: true });
-  const [out, buttons] = editActions(form, 'monitor', build, (s) => go(`#/monitors/${enc(s.name)}`));
+  const [out, buttons] = editActions(form, 'monitor', build, (sp) => go(`#/monitors/${enc(sp.name)}`));
   append(form, [
-    h('div', { class: 'grid3' }, field(T('Name'), els.name, T('Letters, digits, -, _ and .')),
-      field(T('Repository'), els.repository, T('Where the package is published.')), field(T('Package'), els.package, T('Its name in the repository.'))),
+    h('div', { class: 'grid3' }, field(T('Name'), els.name, T('Letters, digits, -, _ and .'), c.name.el),
+      field(T('Repository'), els.repository, T('Where the package is published.')),
+      field(T('Package'), els.package, T('Its name in the repository.'), c.package.el)),
     h('fieldset', null, h('legend', null, T('Source')),
-      h('div', { class: 'grid2' }, field(T('Kind'), els.kind), field(T('URL'), els.url, T('The project, or the page that lists the versions.'))),
-      h('div', { class: 'grid2' }, patternField, field(T('API URL'), els.apiUrl, T('Only if it can’t be derived from the project URL.'))),
-      h('div', { class: 'grid2' }, field(T('Token'), els.token, T('For private projects. Stored encrypted; never shown again.')), field(T('…or read from file on the server'), els.tokenFile)),
+      h('div', { class: 'grid2' }, field(T('Kind'), els.kind), field(T('URL'), els.url, T('The project, or the page that lists the versions.'), c.url.el)),
+      h('div', { class: 'grid2' }, patternField, field(T('API URL'), els.apiUrl, apiHint, c.apiUrl.el)),
+      h('div', { class: 'grid2' }, field(T('Token'), els.token, T('For private projects. Stored encrypted; never shown again.')),
+        field(T('…or read from file on the server'), els.tokenFile, null, c.tokenFile.el)),
       preField),
-    h('div', { class: 'grid2' }, field(T('Schedule (cron)'), els.schedule, T('Empty: every hour.')), field(T('Action'), els.action)),
+    h('div', { class: 'grid2' }, field(T('Schedule (cron)'), els.schedule, T('Empty: daily at 06:00.'), c.schedule.el), field(T('Action'), els.action)),
     check(T('Report new versions under “Needs attention” (otherwise the action runs at once)'), els.notify),
     download, trigger,
     out, buttons,
   ]);
+  syncAssetChoices();
   sync();
   add(el, h('div', { class: 'head' }, title([link('#/monitors', T('Monitors')), name ? link(`#/monitors/${enc(name)}`, name) : null].filter(Boolean), name ? T('Edit') : T('New'), HELP.monitorEdit)), form);
 }

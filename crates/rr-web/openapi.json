@@ -300,6 +300,58 @@
         "x-required-role": "operator"
       }
     },
+    "/api/v1/schedule": {
+      "get": {
+        "summary": "Check a cron expression and list the next times it is due (daemon time zone, before jitter)",
+        "x-required-role": "viewer",
+        "parameters": [
+          {
+            "name": "cron",
+            "in": "query",
+            "required": true,
+            "description": "Cron expression, e.g. 0 6 * * * or @daily",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "count",
+            "in": "query",
+            "description": "How many times (default 3, at most 20)",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "cron": {
+                      "type": "string"
+                    },
+                    "next": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "format": "date-time"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid expression; the message says why"
+          }
+        }
+      }
+    },
     "/api/v1/monitors": {
       "get": {
         "summary": "List release monitors with what they found (secrets redacted)",
@@ -720,6 +772,68 @@
           },
           "default": {
             "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "viewer"
+      }
+    },
+    "/api/v1/repositories/{name}/packages": {
+      "parameters": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Packages in the latest snapshot whose names contain q, with their newest version",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Part of the name, case ignored (default: all)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many, sorted by name (default 50, at most 500)",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Packages",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "name",
+                      "version"
+                    ],
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "version": {
+                        "type": "string",
+                        "description": "Without epoch and release"
+                      }
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "x-required-role": "viewer"

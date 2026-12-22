@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize};
 use crate::model::{Secret, validate_name};
 use crate::secrets::{MasterKey, SecretError};
 
-/// Checked once an hour unless `schedule` says otherwise.
-pub const DEFAULT_SCHEDULE: &str = "0 * * * *";
+/// Checked once a day, at 06:00 in the daemon's time zone, unless `schedule`
+/// says otherwise.
+pub const DEFAULT_SCHEDULE: &str = "0 6 * * *";
 
 /// Tags and releases that look like versions: `1.2.3`, `v1.2`, `release-4.0.1`.
 pub const DEFAULT_TAG_PATTERN: &str = r"^(?:v|version-|release-)?(\d+(?:\.\d+)*)$";

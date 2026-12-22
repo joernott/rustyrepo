@@ -127,6 +127,8 @@ a.named { white-space: nowrap; }
 [hidden] { display: none !important; }
 ul.toc { columns: 2 260px; margin: 6px 0 0; padding-left: 20px; }
 .doc-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 14px; }
+/* As wide as the text, so “forward” ends where the text does. */
+.doc-nav, .doc-toc { max-width: 980px; }
 .doc-nav .spacer { flex: 1; }
 section.guide { margin-bottom: 18px; }
 section.guide > h2 { margin: 0 0 8px; }
@@ -480,7 +482,6 @@ details summary { cursor: pointer; }
 [data-theme="fancy"] button.small::before, [data-theme="fancy"] .button.small::before { width: 7px; height: 7px; margin-right: 6px; }
 [data-theme="fancy"] button:disabled { opacity: .55; filter: grayscale(.4); }
 
-/* Tabs: plates hanging from the edge of the cutout below. */
 /* Headlines of the documentation: small plates with two bolts. */
 [data-theme="fancy"] h2.plate {
   position: relative;
@@ -501,11 +502,37 @@ details summary { cursor: pointer; }
 }
 [data-theme="fancy"] h2.plate a { color: #f8ecd9; }
 [data-theme="fancy"] h2.plate a:hover { color: var(--link); text-decoration: none; }
-[data-theme="fancy"] .tabs { border-bottom: 0; gap: 8px; margin-bottom: 18px; }
-[data-theme="fancy"] .tabs a { color: var(--text); text-transform: uppercase; letter-spacing: .06em; font-size: 14px; font-weight: 700; text-shadow: var(--emboss); padding: 6px 12px; border-bottom: 3px solid transparent; border-radius: 6px 6px 0 0; }
-[data-theme="fancy"] .tabs a:hover { text-decoration: none; background: rgb(0 0 0 / .18); }
-[data-theme="fancy"] .tabs a.active { background: rgb(0 0 0 / .28); box-shadow: inset 1px 2px 4px rgb(0 0 0 / .6); }
-/* The selected tab is marked by its light, as in the menu, not by a line. */
+/* Tabs: small plates, as high as their caption, a bolt left and right. */
+[data-theme="fancy"] .tabs { border-bottom: 0; gap: 10px; margin-bottom: 18px; }
+[data-theme="fancy"] .tabs a {
+  position: relative;
+  color: #f8ecd9;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  font-size: 13px;
+  font-weight: 700;
+  text-shadow: var(--emboss);
+  padding: 4px 26px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--plate-light), linear-gradient(rgb(255 200 150 / .13), rgb(255 200 150 / .13)), var(--tex-plate) 90px 40px, var(--rust-plate);
+  background-color: #7a4e30;
+  box-shadow: var(--raised-small), 0 3px 7px rgb(0 0 0 / .55);
+}
+[data-theme="fancy"] .tabs a::after {
+  content: "";
+  position: absolute;
+  inset: 0 7px;
+  pointer-events: none;
+  background: var(--bolt) left center / 9px 9px no-repeat, var(--bolt) right center / 9px 9px no-repeat;
+}
+[data-theme="fancy"] .tabs a:hover { text-decoration: none; filter: brightness(1.12); }
+/* Selected: pushed in, light on. */
+[data-theme="fancy"] .tabs a.active {
+  background: linear-gradient(rgb(0 0 0 / .22), rgb(0 0 0 / .22)), var(--tex-plate) 90px 40px, var(--rust-plate);
+  background-color: #5a3820;
+  box-shadow: inset 2px 2px 5px rgb(0 0 0 / .8), inset -1px -1px 0 rgb(255 220 180 / .22), 0 1px 0 rgb(255 220 180 / .2);
+}
 [data-theme="fancy"] .tabs a::before {
   content: "";
   display: inline-block;
@@ -568,3 +595,46 @@ details summary { cursor: pointer; }
 /* The native file button: at least the page font. */
 input[type="file"]::file-selector-button { font: inherit; margin-right: .6em; }
 .warnings .attention-actions { display: inline-flex; gap: 6px; margin-left: 6px; vertical-align: middle; }
+
+/* Checked fields: a mark right of them, the reason below. */
+.checked-row { display: flex; gap: 8px; align-items: center; }
+.checked-row > input, .checked-row > select, .checked-row > textarea { flex: 1; min-width: 0; }
+.valid { flex: none; width: 1.1em; text-align: center; font-weight: 700; }
+.valid[data-state="ok"]::before { content: "✓"; color: var(--ok); }
+.valid[data-state="bad"]::before { content: "✗"; color: var(--bad); }
+.check-note { font-size: 13px; margin-top: 3px; }
+.check-note:empty { display: none; }
+.check-note.bad { color: var(--bad); }
+.check-note.ok { color: var(--muted); }
+.checked-row .check.custom { flex: none; margin: 0; font-size: 13px; white-space: nowrap; }
+.stack { display: grid; gap: 6px; }
+.icon-button { flex: none; display: inline-flex; align-items: center; justify-content: center; padding: 5px 8px; }
+.icon-button svg { display: block; }
+.search-dialog { width: min(560px, 92vw); }
+.search-dialog .search-results { max-height: 50vh; overflow-y: auto; margin-top: 10px; }
+.dry-run { margin-top: 8px; }
+.dry-run pre { margin: 6px 0 0; }
+/* The fancy theme: a light instead of the mark, green when fine. */
+[data-theme="fancy"] { --led-green: radial-gradient(circle at 38% 34%, #b8ffb0 0 12%, #34c24a 42%, #0e5a1c 80%); }
+[data-theme="fancy"] .valid {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--led-off);
+  box-shadow: inset 0 1px 1px rgb(0 0 0 / .8), 0 1px 0 rgb(255 220 180 / .35), 0 0 0 1px rgb(0 0 0 / .55);
+  transition: box-shadow .15s, background .15s;
+}
+[data-theme="fancy"] .valid::before { content: none; }
+[data-theme="fancy"] .valid[data-state="ok"] {
+  background: var(--led-green);
+  box-shadow: inset 0 1px 1px rgb(255 255 255 / .3), 0 0 0 1px rgb(0 0 0 / .55), 0 0 7px 2px rgb(60 200 80 / .6), 0 0 14px 4px rgb(30 150 50 / .3);
+}
+[data-theme="fancy"] .valid[data-state="bad"] {
+  background: var(--led-on);
+  box-shadow: inset 0 1px 1px rgb(255 255 255 / .25), 0 0 0 1px rgb(0 0 0 / .55), 0 0 7px 2px rgb(196 40 24 / .65), 0 0 14px 4px rgb(150 24 14 / .35);
+}
+/* An icon button is a plate without a light. */
+[data-theme="fancy"] .icon-button::before { content: none; }
+[data-theme="fancy"] .icon-button { padding: 6px 9px; }
+[data-theme="fancy"] .check-note.bad { color: #ffb0a0; }
+[data-theme="fancy"] input:disabled, [data-theme="fancy"] select:disabled, [data-theme="fancy"] textarea:disabled { opacity: .62; }

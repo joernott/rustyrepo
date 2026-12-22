@@ -38,7 +38,40 @@ test('a release monitor finds a version, publishes it, and entries can be acknow
     await page.getByRole('link', { name: 'New monitor' }).click();
     await page.getByLabel('Name', { exact: true }).fill('hello');
     await page.getByLabel('Repository', { exact: true }).selectOption('local');
-    await page.getByLabel('Package', { exact: true }).fill('hello');
+
+    // GitHub: pattern and API URL are derived until "Custom" is ticked.
+    await expect(page.getByLabel('Pattern', { exact: true })).toBeDisabled();
+    await expect(page.getByLabel('Pattern', { exact: true })).toHaveValue(/release-/);
+    await page.getByLabel('URL', { exact: true }).fill('https://ghe.example.com/owner/project');
+    await expect(page.getByLabel('API URL', { exact: true }).first()).toHaveValue('https://ghe.example.com/api/v3');
+    await expect(page.getByLabel('API URL', { exact: true }).first()).toBeDisabled();
+    await page.getByLabel('URL', { exact: true }).fill('https://ghe.example.com/owner');
+    await page.getByLabel('URL', { exact: true }).blur();
+    await expect(page.getByText('Expected the project’s address')).toBeVisible();
+
+    // Fields are checked when left; the schedule by the server.
+    await expect(page.getByLabel('Schedule (cron)')).toHaveValue('0 6 * * *');
+    await page.getByLabel('Schedule (cron)').fill('61 * * * *');
+    await page.getByLabel('Schedule (cron)').blur();
+    await expect(page.getByText(/out of range 0-59/)).toBeVisible();
+    await page.getByLabel('Schedule (cron)').fill('0 6 * * *');
+    await page.getByLabel('Schedule (cron)').blur();
+    await expect(page.getByText(/^Next: /)).toBeVisible();
+
+    // The package is picked from the repository.
+    await page.getByRole('button', { name: 'Search packages' }).click();
+    const search = page.getByRole('dialog', { name: 'Search packages' });
+    await search.getByLabel('Part of the name').fill('hel');
+    await search.getByRole('link', { name: 'hello', exact: true }).click();
+    await expect(page.getByLabel('Package', { exact: true })).toHaveValue('hello');
+    await expect(page.getByText('In the repository: version 1.0.')).toBeVisible();
+
+    // Release assets: common patterns of the repository's format.
+    await page.getByLabel('Action', { exact: true }).selectOption('download');
+    await page.getByLabel('Common patterns').selectOption('\\.noarch\\.rpm$');
+    await expect(page.getByLabel('Release assets (regular expression)')).toHaveValue('\\.noarch\\.rpm$');
+    await page.getByLabel('Action', { exact: true }).selectOption('');
+
     await page.getByLabel('Kind', { exact: true }).selectOption('regex');
     await expect(page.getByLabel('Count pre-releases')).toBeHidden();
     await page.getByLabel('URL', { exact: true }).fill(page_url);
