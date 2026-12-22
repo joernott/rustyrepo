@@ -567,3 +567,4 @@ details summary { cursor: pointer; }
 
 /* The native file button: at least the page font. */
 input[type="file"]::file-selector-button { font: inherit; margin-right: .6em; }
+.warnings .attention-actions { display: inline-flex; gap: 6px; margin-left: 6px; vertical-align: middle; }

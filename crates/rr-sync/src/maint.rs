@@ -132,6 +132,9 @@ pub async fn gc(ctx: &Context, grace: Duration, dry_run: bool) -> Result<Mainten
             let _ = std::fs::remove_file(ctx.paths.job_logs.join(format!("{id}.log")));
         }
         report.jobs_purged = ids.len() as u64;
+        // Acknowledged entries of "needs attention" refer to such jobs and
+        // to past days; their keys don't come back.
+        ctx.db.purge_attention_acks(rr_core::time::now() - days.max(30) * 86_400).await?;
     }
     info!(
         trees = report.trees_removed,

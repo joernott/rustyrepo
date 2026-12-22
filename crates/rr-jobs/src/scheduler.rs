@@ -1,5 +1,5 @@
-//! Scheduler: queues syncs according to each repository's `schedule` and
-//! runs maintenance (`scheduler.maintenance`).
+//! Scheduler: queues syncs according to each repository's `schedule`, runs
+//! maintenance (`scheduler.maintenance`) and checks release monitors.
 //!
 //! For every repository the time of the last scheduled run is stored. A run
 //! is due when the next cron time after it has passed (plus the
@@ -28,6 +28,8 @@ enum Target {
     Maintenance,
     /// Pool verification.
     Verify,
+    /// A release monitor's check.
+    Monitor(String),
 }
 
 impl Target {
@@ -36,6 +38,7 @@ impl Target {
             Self::Repository { name, .. } => format!("repository {name}"),
             Self::Maintenance => "maintenance".into(),
             Self::Verify => "pool verification".into(),
+            Self::Monitor(name) => format!("monitor {name}"),
         }
     }
 
@@ -44,6 +47,7 @@ impl Target {
             Self::Repository { id, .. } => db.schedule_last_fired(*id).await,
             Self::Maintenance => db.system_schedule_last_fired("maintenance").await,
             Self::Verify => db.system_schedule_last_fired("verify").await,
+            Self::Monitor(name) => db.system_schedule_last_fired(&format!("monitor:{name}")).await,
         }
     }
 
@@ -52,6 +56,7 @@ impl Target {
             Self::Repository { id, .. } => db.set_schedule_last_fired(*id, at).await,
             Self::Maintenance => db.set_system_schedule_last_fired("maintenance", at).await,
             Self::Verify => db.set_system_schedule_last_fired("verify", at).await,
+            Self::Monitor(name) => db.set_system_schedule_last_fired(&format!("monitor:{name}"), at).await,
         };
         if let Err(e) = r {
             error!("{}: cannot store schedule state: {e}", self.describe());
@@ -129,6 +134,16 @@ impl Scheduler {
                 schedules.push((Target::Repository { id: r.id, name: r.name }, s));
             }
         }
+        match ctx.db.monitors().await {
+            Ok(list) => {
+                for m in list {
+                    if let Ok(spec) = crate::monitor::spec_of(&m) {
+                        schedules.push((Target::Monitor(m.name), spec.schedule().to_string()));
+                    }
+                }
+            }
+            Err(e) => error!("scheduler: {e}"),
+        }
         if !cfg.maintenance.trim().is_empty() {
             schedules.push((Target::Maintenance, cfg.maintenance.clone()));
         }
@@ -156,7 +171,7 @@ impl Scheduler {
                 }
             };
             let offset = match &target {
-                Target::Repository { name, .. } => jitter_offset(name, jitter),
+                Target::Repository { name, .. } | Target::Monitor(name) => jitter_offset(name, jitter),
                 _ => 0,
             };
             match decide(&cron, &self.tz, last, offset, now, cfg.missed_runs) {
@@ -166,6 +181,17 @@ impl Scheduler {
                     target.set_last_fired(&ctx.db, now).await;
                 }
                 Due::Run => {
+                    if let Target::Monitor(name) = &target {
+                        // A few HTTP requests: in a task of its own, not a job.
+                        let (runner, name) = (self.runner.clone(), name.clone());
+                        tokio::spawn(async move {
+                            if let Err(e) = crate::monitor::check(&runner, &name).await {
+                                warn!("monitor {name}: {e}");
+                            }
+                        });
+                        target.set_last_fired(&ctx.db, now).await;
+                        continue;
+                    }
                     let res = match &target {
                         Target::Maintenance => {
                             self.runner.submit(JobSpec::Gc { dry_run: false }, None, "scheduler").await
@@ -174,6 +200,7 @@ impl Scheduler {
                         Target::Repository { name, .. } => {
                             self.runner.submit(JobSpec::Sync { force: false }, Some(name), "scheduler").await
                         }
+                        Target::Monitor(_) => unreachable!("started above"),
                     };
                     match res {
                         Ok(job) => debug!(job_id = job, "{what}: scheduled run queued"),

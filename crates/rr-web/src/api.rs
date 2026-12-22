@@ -36,6 +36,12 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ("get", "/api/v1/remotes/{name}/skips", VIEWER),
     ("post", "/api/v1/remotes/{name}/recheck", OPERATOR),
     ("post", "/api/v1/remotes/{name}/test", OPERATOR),
+    ("get", "/api/v1/monitors", VIEWER),
+    ("get", "/api/v1/monitors/{name}", VIEWER),
+    ("delete", "/api/v1/monitors/{name}", ADMIN),
+    ("post", "/api/v1/monitors/{name}/check", OPERATOR),
+    ("post", "/api/v1/monitors/{name}/run", OPERATOR),
+    ("post", "/api/v1/attention/ack", OPERATOR),
     ("get", "/api/v1/repositories", VIEWER),
     ("get", "/api/v1/repositories/{name}", VIEWER),
     ("delete", "/api/v1/repositories/{name}", ADMIN),
@@ -103,6 +109,11 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/api/v1/remotes/{name}/skips", get(skips))
         .route("/api/v1/remotes/{name}/recheck", post(recheck))
         .route("/api/v1/remotes/{name}/test", post(test_remote))
+        .route("/api/v1/monitors", get(monitors))
+        .route("/api/v1/monitors/{name}", get(monitor).delete(delete_monitor))
+        .route("/api/v1/monitors/{name}/check", post(check_monitor))
+        .route("/api/v1/monitors/{name}/run", post(run_monitor))
+        .route("/api/v1/attention/ack", post(ack_attention))
         .route("/api/v1/repositories", get(repositories))
         .route("/api/v1/repositories/{name}", get(repository).delete(delete_repository))
         .route("/api/v1/repositories/{name}/sync", post(sync))
@@ -225,14 +236,19 @@ async fn status(State(s): State<AppState>, Extension(p): Extension<Option<Princi
 }
 
 /// Things an operator should look at: failed syncs, newly inaccessible
-/// packages, low disk space, recent break-glass logins.
+/// packages, low disk space, recent break-glass logins, new versions found
+/// by release monitors. Each has a `key`; an acknowledged key is left out
+/// (see [`ack_attention`]).
 async fn warnings(s: &AppState, disk: Option<(u64, u64)>) -> Result<Vec<Value>, ApiError> {
-    let db = &s.runner.context().db;
+    let ctx = s.runner.context();
+    let db = &ctx.db;
     let now = rr_core::time::now();
     let mut out = Vec::new();
     if let Some((n, last)) = Some(db.audit_count_since("root.login", now - 86_400).await?).filter(|(n, _)| *n > 0) {
-        out.push(json!({"kind": "root_login", "count": n, "last": last,
-            "message": format!("{n} break-glass root login(s) in the last 24 hours")}));
+        out.push(json!({
+            "kind": "root_login", "key": format!("root_login:{}", last.unwrap_or_default()), "count": n, "last": last,
+            "message": format!("{n} break-glass root login(s) in the last 24 hours"),
+        }));
     }
     for r in db.repositories().await? {
         let filter = JobFilter { repository_id: Some(r.id), limit: Some(1), ..Default::default() };
@@ -240,10 +256,11 @@ async fn warnings(s: &AppState, disk: Option<(u64, u64)>) -> Result<Vec<Value>, 
             && j.state == JobState::Failed
         {
             let error = j.error.as_deref().unwrap_or("unknown error");
-            out.push(
-                json!({"kind": "job_failed", "repository": r.name, "job": j.id, "job_kind": j.kind, "error": error,
-                "message": format!("{} {} failed: {error}", r.name, j.kind)}),
-            );
+            out.push(json!({
+                "kind": "job_failed", "key": format!("job_failed:{}", j.id),
+                "repository": r.name, "job": j.id, "job_kind": j.kind, "error": error,
+                "message": format!("{} {} failed: {error}", r.name, j.kind),
+            }));
         }
     }
     let last_verify = JobFilter { kind: Some("verify".into()), limit: Some(1), ..Default::default() };
@@ -252,21 +269,53 @@ async fn warnings(s: &AppState, disk: Option<(u64, u64)>) -> Result<Vec<Value>, 
     {
         let n = |k: &str| j.stats[k].as_array().map_or(0, Vec::len);
         let (corrupt, missing) = (n("corrupt"), n("missing"));
-        out.push(json!({"kind": "verify_failed", "job": j.id, "corrupt": corrupt, "missing": missing,
-            "message": format!("pool verification found {corrupt} corrupt and {missing} missing file(s)")}));
+        out.push(json!({
+            "kind": "verify_failed", "key": format!("verify_failed:{}", j.id),
+            "job": j.id, "corrupt": corrupt, "missing": missing,
+            "message": format!("pool verification found {corrupt} corrupt and {missing} missing file(s)"),
+        }));
     }
     for (remote, n) in db.new_skips_since(now - 7 * 86_400).await? {
-        out.push(json!({"kind": "newly_inaccessible", "remote": remote, "count": n,
-            "message": format!("{remote}: {n} package(s) became inaccessible in the last 7 days")}));
+        out.push(json!({
+            "kind": "newly_inaccessible", "key": format!("newly_inaccessible:{remote}:{n}"), "remote": remote, "count": n,
+            "message": format!("{remote}: {n} package(s) became inaccessible in the last 7 days"),
+        }));
     }
     if let Some((total, free)) = disk
         && total > 0
         && free.saturating_mul(10) < total
     {
-        out.push(json!({"kind": "disk_low", "free_bytes": free, "total_bytes": total,
-            "message": format!("only {} free on the data file system",
-            rr_sync::report::human_bytes(free))}));
+        // Acknowledged for the day.
+        out.push(json!({
+            "kind": "disk_low", "key": format!("disk_low:{}", now / 86_400), "free_bytes": free, "total_bytes": total,
+            "message": format!("only {} free on the data file system", rr_sync::report::human_bytes(free)),
+        }));
     }
+    for m in db.monitors().await? {
+        let Ok(spec) = rr_jobs::monitor::spec_of(&m) else { continue };
+        if let (Some(error), Some(since)) = (&m.error, m.failing_since) {
+            out.push(json!({
+                "kind": "monitor_failed", "key": format!("monitor_failed:{}:{since}", m.name),
+                "monitor": m.name, "error": error, "message": format!("monitor {}: {error}", m.name),
+            }));
+        }
+        let st = rr_jobs::monitor::status(ctx, &m).await;
+        if st.pending
+            && spec.notify
+            && let Some(version) = &m.latest_version
+        {
+            out.push(json!({
+                "kind": "monitor", "key": format!("monitor:{}:{version}", m.name),
+                "monitor": m.name, "repository": spec.repository, "package": spec.package,
+                "version": version, "current": st.current,
+                "action": spec.action.as_ref().map(rr_core::monitor::MonitorAction::kind),
+                "message": format!("{} {version} is available upstream ({} has {})", spec.package, spec.repository,
+                    st.current.as_deref().unwrap_or("none")),
+            }));
+        }
+    }
+    let acked = db.acked_attention().await?;
+    out.retain(|w| w["key"].as_str().is_none_or(|k| !acked.contains(k)));
     Ok(out)
 }
 
@@ -319,7 +368,7 @@ async fn apply(
                 .map(|c| c.name.clone())
                 .collect()
         };
-        if let Some(w) = write_back(&s, &touched("remote"), &touched("repository")).await {
+        if let Some(w) = write_back(&s, &touched("remote"), &touched("repository"), &touched("monitor")).await {
             out["config_warning"] = json!(w);
         }
     }
@@ -330,15 +379,16 @@ async fn apply(
 /// the daemon's file in the configuration directory, so that the next
 /// reload does not undo what the API just did. Returns a warning when that
 /// was not possible (the change itself is in effect).
-async fn write_back(s: &AppState, remotes: &[String], repositories: &[String]) -> Option<String> {
+async fn write_back(s: &AppState, remotes: &[String], repositories: &[String], monitors: &[String]) -> Option<String> {
     let managed = s.managed_config()?;
-    if remotes.is_empty() && repositories.is_empty() {
+    if remotes.is_empty() && repositories.is_empty() && monitors.is_empty() {
         return None;
     }
     let result = async {
         let mut set = rr_sync::apply::export(s.runner.context()).await.map_err(|e| e.to_string())?;
         set.remotes.retain(|r| remotes.contains(&r.name));
         set.repositories.retain(|r| repositories.contains(&r.name));
+        set.monitors.retain(|m| monitors.contains(&m.name));
         tokio::task::spawn_blocking(move || managed.update(&set, &[]).map_err(|e| e.to_string()))
             .await
             .map_err(|e| e.to_string())?
@@ -458,6 +508,96 @@ async fn recheck(State(s): State<AppState>, Extension(a): Extension<Actor>, Path
     let n = db.expire_skips(db.remote(&name).await?.id).await?;
     audit_log(&s, &a, "remote.recheck", Some(&name), json!({"expired": n})).await;
     Ok(Json(json!({"expired": n})))
+}
+
+// ----------------------------------------------------------- monitors
+
+async fn monitor_json(s: &AppState, m: &rr_db::MonitorRow) -> Result<Value, ApiError> {
+    let ctx = s.runner.context();
+    let spec = rr_jobs::monitor::spec_of(m).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let st = rr_jobs::monitor::status(ctx, m).await;
+    Ok(json!({
+        "spec": spec.redacted(),
+        "current_version": st.current,
+        "pending": st.pending,
+        "latest_version": m.latest_version,
+        "latest_tag": m.latest_tag,
+        "assets": m.assets,
+        "checked_at": m.checked_at,
+        "error": m.error,
+        "failing_since": m.failing_since,
+        "handled_version": m.handled_version,
+        "handled_at": m.handled_at,
+        "handled_by": m.handled_by,
+    }))
+}
+
+async fn monitors(State(s): State<AppState>) -> ApiResult {
+    let mut out = Vec::new();
+    for m in s.runner.context().db.monitors().await? {
+        out.push(monitor_json(&s, &m).await?);
+    }
+    Ok(Json(Value::Array(out)))
+}
+
+async fn monitor(State(s): State<AppState>, Path(name): Path<String>) -> ApiResult {
+    let m = s.runner.context().db.monitor(&name).await?;
+    Ok(Json(monitor_json(&s, &m).await?))
+}
+
+async fn delete_monitor(
+    State(s): State<AppState>,
+    Extension(a): Extension<Actor>,
+    Path(name): Path<String>,
+) -> ApiResult<StatusCode> {
+    deletable(&s, "monitors", &name).await?;
+    s.runner.context().db.delete_monitor(&name).await?;
+    forget(&s, "monitors", &name).await;
+    audit_log(&s, &a, "monitor.delete", Some(&name), json!({})).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Asks upstream now; returns the monitor as GET does.
+async fn check_monitor(State(s): State<AppState>, Path(name): Path<String>) -> ApiResult {
+    s.runner.context().db.monitor(&name).await?;
+    let m = rr_jobs::monitor::check(&s.runner, &name).await.map_err(|e| ApiError(StatusCode::CONFLICT, e))?;
+    Ok(Json(monitor_json(&s, &m).await?))
+}
+
+/// Runs the monitor's action for the newest version found.
+async fn run_monitor(State(s): State<AppState>, Extension(a): Extension<Actor>, Path(name): Path<String>) -> ApiResult {
+    s.runner.context().db.monitor(&name).await?;
+    match rr_jobs::monitor::run(&s.runner, &name, &a.0).await {
+        Ok(result) => Ok(Json(json!({"ok": true, "result": result}))),
+        Err(e) => Ok(Json(json!({"ok": false, "error": e}))),
+    }
+}
+
+#[derive(Deserialize)]
+struct AckBody {
+    key: String,
+}
+
+/// Removes an entry from "needs attention". For a version a monitor found
+/// this means: no action for that version.
+async fn ack_attention(
+    State(s): State<AppState>,
+    Extension(a): Extension<Actor>,
+    Json(b): Json<AckBody>,
+) -> ApiResult<StatusCode> {
+    let ctx = s.runner.context();
+    if b.key.is_empty() || b.key.len() > 512 {
+        return Err(ApiError::bad("invalid key"));
+    }
+    if let Some(rest) = b.key.strip_prefix("monitor:") {
+        let (name, version) = rest.split_once(':').ok_or_else(|| ApiError::bad("invalid key"))?;
+        ctx.db.monitor(name).await?;
+        rr_jobs::monitor::acknowledge(ctx, name, version, &a.0).await.map_err(|e| ApiError(StatusCode::CONFLICT, e))?;
+    } else {
+        ctx.db.ack_attention(&b.key, &a.0).await?;
+        audit_log(&s, &a, "attention.ack", Some(&b.key), json!({})).await;
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // ------------------------------------------------------- repositories

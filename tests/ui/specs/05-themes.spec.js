@@ -102,7 +102,7 @@ test('the documentation is part of the program', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Documentation', exact: true })).toBeVisible();
   // Each guide lists its chapters; its headline is a plate.
   await expect(page.locator('h2.plate')).toHaveCount(6);
-  await expect(page.locator('section.guide').first().locator('ul.toc li')).toHaveCount(15);
+  await expect(page.locator('section.guide').first().locator('ul.toc li')).toHaveCount(16);
   await page.getByRole('link', { name: 'Administration guide' }).first().click();
   await expect(page.getByRole('heading', { name: 'Documentation / Administration guide' })).toBeVisible();
   await expect(page).toHaveURL(/#\/docs\/admin-guide$/);

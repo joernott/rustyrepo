@@ -531,3 +531,207 @@ async fn ui_and_operator_views() {
     assert!(!a.as_array().unwrap().is_empty() && a.as_array().unwrap().iter().all(|e| e["action"] == "apply"));
     d.stop.cancel();
 }
+
+/// A stand-in for GitHub, GitLab and a download page: answers by path and
+/// records every request (method, path with query, body).
+struct Forge {
+    url: String,
+    log: Arc<std::sync::Mutex<Vec<(String, String, String)>>>,
+}
+
+impl Forge {
+    async fn start() -> Self {
+        let log: Arc<std::sync::Mutex<Vec<(String, String, String)>>> = Arc::default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (l, base) = (log.clone(), url.clone());
+        let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+            let (l, base) = (l.clone(), base.clone());
+            async move {
+                use axum::response::IntoResponse;
+                let method = req.method().to_string();
+                let uri = req.uri().to_string();
+                let auth = req.headers().get("authorization").map(|v| v.to_str().unwrap_or("").to_string());
+                let body = axum::body::to_bytes(req.into_body(), 1 << 20).await.unwrap();
+                l.lock().unwrap().push((method.clone(), uri.clone(), String::from_utf8_lossy(&body).into_owned()));
+                let path = uri.split('?').next().unwrap().to_string();
+                let json = |v: Value| axum::Json(v).into_response();
+                match (method.as_str(), path.as_str()) {
+                    ("GET", "/gh/repos/o/hello/releases") => json(json!([
+                        {"tag_name": "v1.1", "draft": false, "prerelease": false, "assets": [
+                            {"name": "hello-1.1-1.noarch.rpm", "url": format!("{base}/gh/assets/1"),
+                             "browser_download_url": format!("{base}/dl/hello-1.1-1.noarch.rpm")},
+                            {"name": "hello-1.1.tar.gz", "url": "x", "browser_download_url": format!("{base}/dl/hello-1.1.tar.gz")}]},
+                        {"tag_name": "v1.0", "draft": false, "prerelease": false, "assets": []},
+                        {"tag_name": "v9.9", "draft": false, "prerelease": true, "assets": []}
+                    ])),
+                    ("GET", "/api/v4/projects/g%2Fhello/repository/tags") => {
+                        json(json!([{"name": "v1.0"}, {"name": "nightly"}, {"name": "v2.0"}]))
+                    }
+                    ("POST", "/api/v4/projects/g%2Fhello/trigger/pipeline") => (
+                        axum::http::StatusCode::CREATED,
+                        axum::Json(json!({"id": 7, "web_url": format!("{base}/g/hello/-/pipelines/7")})),
+                    )
+                        .into_response(),
+                    ("POST", "/gh/repos/o/hello/actions/workflows/build.yml/dispatches") => {
+                        if auth.as_deref() != Some("Bearer write-token") {
+                            return axum::http::StatusCode::UNAUTHORIZED.into_response();
+                        }
+                        axum::http::StatusCode::NO_CONTENT.into_response()
+                    }
+                    ("GET", "/page") => "<a href=hello-1.0-1.noarch.rpm>a</a> <a href=hello-1.2-1.noarch.rpm>b</a>".into_response(),
+                    ("GET", p) if p.starts_with("/dl/") => match std::fs::read(fixture("rpm/v2/Packages").join(&p[4..])) {
+                        Ok(b) => b.into_response(),
+                        Err(_) => axum::http::StatusCode::NOT_FOUND.into_response(),
+                    },
+                    _ => (axum::http::StatusCode::NOT_FOUND, axum::Json(json!({"message": "Not Found"}))).into_response(),
+                }
+            }
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self { url, log }
+    }
+
+    fn requests(&self, method: &str, path_prefix: &str) -> Vec<(String, String)> {
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, p, _)| m == method && p.starts_with(path_prefix))
+            .map(|(_, p, b)| (p.clone(), b.clone()))
+            .collect()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn release_monitors() {
+    use reqwest::Method as M;
+    let d = start().await;
+    let forge = Forge::start().await;
+    let f = &forge.url;
+
+    // The repository has hello 1.0.
+    let form = reqwest::multipart::Form::new().part(
+        "file",
+        reqwest::multipart::Part::bytes(std::fs::read(fixture("rpm/v1/Packages/hello-1.0-1.noarch.rpm")).unwrap())
+            .file_name("hello-1.0-1.noarch.rpm"),
+    );
+    let r = d.api(M::POST, "/api/v1/repositories/local/uploads").multipart(form).send().await.unwrap();
+    let j = d.wait_job(r.json::<Value>().await.unwrap()["job"].as_i64().unwrap()).await;
+    assert_eq!(j["state"], "succeeded", "{j}");
+
+    let apply = |doc: Value| d.api(M::POST, "/api/v1/apply").json(&doc).send();
+    let r = apply(json!({"monitors": {
+        "hello-gh": {"repository": "local", "package": "hello",
+            "source": {"type": "github-release", "url": "https://github.com/o/hello", "api_url": format!("{f}/gh")},
+            "action": {"type": "download", "assets": "\\.rpm$"}},
+        "hello-gl": {"repository": "local", "package": "hello", "notify": false,
+            "source": {"type": "gitlab-tag", "url": format!("{f}/g/hello")},
+            "action": {"type": "gitlab-pipeline", "ref": "main", "token": "trigger-secret",
+                "variables": {"VERSION": "{version}", "TAG": "{tag}"}}},
+        "hello-page": {"repository": "local", "package": "hello",
+            "source": {"type": "regex", "url": format!("{f}/page"), "pattern": "hello-([0-9.]+)-1"},
+            "action": {"type": "github-workflow", "url": "https://github.com/o/hello", "api_url": format!("{f}/gh"),
+                "workflow": "build.yml", "ref": "v{version}", "token": "write-token", "inputs": {"version": "{version}"}}},
+        "broken": {"repository": "local", "package": "hello",
+            "source": {"type": "github-tag", "url": "https://github.com/o/gone", "api_url": format!("{f}/gh")}},
+    }}))
+    .await
+    .unwrap();
+    assert_eq!(r.status(), StatusCode::OK, "{}", r.text().await.unwrap());
+    let bad = apply(json!({"monitors": {"x": {"repository": "nope", "package": "p",
+        "source": {"type": "github-tag", "url": "https://github.com/o/p"}}}}))
+    .await
+    .unwrap();
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+    // Secrets are sealed in the database and redacted when shown.
+    let stored = d.state.runner.context().db.monitor("hello-gl").await.unwrap();
+    assert!(!stored.spec.to_string().contains("trigger-secret"));
+    let shown: Value = d.api(M::GET, "/api/v1/monitors/hello-gl").send().await.unwrap().json().await.unwrap();
+    assert_eq!(shown["spec"]["action"]["token"], "<redacted>");
+    let export = d.api(M::GET, "/api/v1/export?format=yaml").send().await.unwrap().text().await.unwrap();
+    assert!(export.contains("hello-gl") && !export.contains("trigger-secret"), "{export}");
+
+    let check = |name: &'static str| d.api(M::POST, &format!("/api/v1/monitors/{name}/check")).send();
+    let warnings = || async {
+        let s: Value = d.api(M::GET, "/api/v1/status").send().await.unwrap().json().await.unwrap();
+        s["warnings"].as_array().unwrap().clone()
+    };
+    let has = |w: &[Value], key: &str| w.iter().any(|x| x["key"] == key);
+
+    // GitHub release, notify: an entry with the action; running it downloads
+    // the matching asset and uploads it.
+    let m: Value = check("hello-gh").await.unwrap().json().await.unwrap();
+    assert_eq!(m["latest_version"], "1.1", "{m}");
+    assert_eq!(m["latest_tag"], "v1.1");
+    assert_eq!(m["current_version"], "1.0");
+    assert_eq!(m["pending"], true);
+    let w = warnings().await;
+    let e = w.iter().find(|x| x["key"] == "monitor:hello-gh:1.1").unwrap_or_else(|| panic!("{w:?}"));
+    assert_eq!(e["action"], "download");
+    let r: Value = d.api(M::POST, "/api/v1/monitors/hello-gh/run").send().await.unwrap().json().await.unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    let job: i64 =
+        r["result"].as_str().unwrap().rsplit('#').next().unwrap().split(' ').next().unwrap().parse().unwrap();
+    let j = d.wait_job(job).await;
+    assert_eq!(j["state"], "succeeded", "{j}");
+    assert_eq!(j["requested_by"], "monitor:hello-gh");
+    let m: Value = d.api(M::GET, "/api/v1/monitors/hello-gh").send().await.unwrap().json().await.unwrap();
+    assert_eq!((m["current_version"].as_str(), m["pending"].as_bool()), (Some("1.1"), Some(false)), "{m}");
+    assert!(!has(&warnings().await, "monitor:hello-gh:1.1"));
+    assert_eq!(forge.requests("GET", "/dl/").len(), 1, "only the .rpm asset");
+
+    // GitLab tags without notify: the pipeline is triggered at the check.
+    let m: Value = check("hello-gl").await.unwrap().json().await.unwrap();
+    assert_eq!((m["latest_version"].as_str(), m["handled_version"].as_str()), (Some("2.0"), Some("2.0")), "{m}");
+    let p = forge.requests("POST", "/api/v4/projects/g%2Fhello/trigger/pipeline");
+    assert_eq!(p.len(), 1);
+    for part in ["token=trigger-secret", "ref=main", "variables%5BVERSION%5D=2.0", "variables%5BTAG%5D=v2.0"] {
+        assert!(p[0].1.contains(part), "{part} in {}", p[0].1);
+    }
+    assert!(!warnings().await.iter().any(|x| x["monitor"] == "hello-gl"));
+    // A second check does not trigger again.
+    check("hello-gl").await.unwrap();
+    assert_eq!(forge.requests("POST", "/api/v4/projects/").len(), 1);
+
+    // A page: version 1.2 is newer than the repository's 1.1. Acknowledged,
+    // the entry goes and the workflow is not started.
+    let m: Value = check("hello-page").await.unwrap().json().await.unwrap();
+    assert_eq!(m["latest_version"], "1.2", "{m}");
+    assert!(has(&warnings().await, "monitor:hello-page:1.2"));
+    let r =
+        d.api(M::POST, "/api/v1/attention/ack").json(&json!({"key": "monitor:hello-page:1.2"})).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert!(!has(&warnings().await, "monitor:hello-page:1.2"));
+    assert!(forge.requests("POST", "/gh/").is_empty());
+    // Started by hand instead: the workflow gets the version.
+    let r: Value = d.api(M::POST, "/api/v1/monitors/hello-page/run").send().await.unwrap().json().await.unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    let wf = forge.requests("POST", "/gh/repos/o/hello/actions/workflows/build.yml/dispatches");
+    let body: Value = serde_json::from_str(&wf[0].1).unwrap();
+    assert_eq!(body, json!({"ref": "v1.2", "inputs": {"version": "1.2"}}));
+
+    // A failing check is an entry of its own, until acknowledged.
+    let m: Value = check("broken").await.unwrap().json().await.unwrap();
+    assert!(m["error"].as_str().unwrap().contains("HTTP 404"), "{m}");
+    let w = warnings().await;
+    let e = w.iter().find(|x| x["kind"] == "monitor_failed").unwrap_or_else(|| panic!("{w:?}"));
+    let key = e["key"].as_str().unwrap().to_string();
+    d.api(M::POST, "/api/v1/attention/ack").json(&json!({"key": key})).send().await.unwrap();
+    assert!(!has(&warnings().await, &key));
+    assert_eq!(
+        d.api(M::POST, "/api/v1/monitors/broken/run").send().await.unwrap().json::<Value>().await.unwrap()["ok"],
+        false
+    );
+
+    // Other entries are acknowledged by key as well.
+    let r = d.api(M::POST, "/api/v1/attention/ack").json(&json!({"key": ""})).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+
+    let r = d.api(M::DELETE, "/api/v1/monitors/broken").send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let list: Value = d.api(M::GET, "/api/v1/monitors").send().await.unwrap().json().await.unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 3);
+    d.stop.cancel();
+}

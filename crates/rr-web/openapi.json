@@ -42,7 +42,7 @@
           }
         },
         "x-required-role": "viewer",
-        "description": "Counters; for principals without a repository limit also `disk` (total and free bytes of the data file system) and `warnings` (failed jobs, newly inaccessible packages, low disk space, recent root logins). A warning has a `kind`, an English `message` and the values the message is made of (e.g. `count`, `repository`, `job_kind`, `error`, `free_bytes`), so clients can word it themselves."
+        "description": "Counters; for principals without a repository limit also `disk` (total and free bytes of the data file system) and `warnings` (failed jobs, newly inaccessible packages, low disk space, recent root logins). A warning has a `kind`, an English `message` and the values the message is made of (e.g. `count`, `repository`, `job_kind`, `error`, `free_bytes`), so clients can word it themselves, and a `key` for `POST /api/v1/attention/ack`. Release monitors add `monitor` (a new version) and `monitor_failed` entries."
       }
     },
     "/api/v1/apply": {
@@ -292,6 +292,178 @@
                 }
               }
             }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "operator"
+      }
+    },
+    "/api/v1/monitors": {
+      "get": {
+        "summary": "List release monitors with what they found (secrets redacted)",
+        "responses": {
+          "200": {
+            "description": "Monitors",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Monitor"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "viewer"
+      }
+    },
+    "/api/v1/monitors/{name}": {
+      "parameters": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Show a release monitor",
+        "responses": {
+          "200": {
+            "description": "Monitor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Monitor"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "viewer"
+      },
+      "delete": {
+        "summary": "Delete a release monitor",
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "admin"
+      }
+    },
+    "/api/v1/monitors/{name}/check": {
+      "parameters": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Ask upstream for the newest version now (runs the action of a monitor without notify)",
+        "responses": {
+          "200": {
+            "description": "Monitor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Monitor"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "operator"
+      }
+    },
+    "/api/v1/monitors/{name}/run": {
+      "parameters": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Run the monitor's action for the newest version found; removes its entry from the warnings",
+        "responses": {
+          "200": {
+            "description": "Outcome: `ok` with `result`, or `error`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "result": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-required-role": "operator"
+      }
+    },
+    "/api/v1/attention/ack": {
+      "post": {
+        "summary": "Acknowledge a warning of /status by its key (for a version found by a monitor: no action for it)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "key"
+                ],
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Done"
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -2219,6 +2391,88 @@
               "type": "string"
             },
             "description": "Repository scope of a service token (empty: all)"
+          }
+        }
+      },
+      "Monitor": {
+        "type": "object",
+        "properties": {
+          "spec": {
+            "type": "object",
+            "description": "The monitor as in the configuration (`monitors`), secrets redacted"
+          },
+          "current_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Newest version of the package in the repository's latest snapshot"
+          },
+          "pending": {
+            "type": "boolean",
+            "description": "The newest version upstream is newer and was neither handled nor acknowledged"
+          },
+          "latest_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "latest_tag": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "assets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "checked_at": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "failing_since": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "handled_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "handled_at": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "handled_by": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }

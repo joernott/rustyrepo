@@ -16,6 +16,8 @@ one tool that has a CLI, a REST API and a web UI.
 - Combine several upstreams and your own uploads into one repository (`rebuild`)
 - Host your own packages (`hosted`): older versions stay installable; `rustyrepo createrepo` replaces `createrepo_c`
 - Dependency closure checks with lookaside repositories (like `dnf repoclosure`)
+- **Release monitors**: watch GitHub, GitLab or a download page for new versions of your packages, then
+  report them, publish them, or start a GitHub workflow or GitLab pipeline
 - Scheduler, REST API, web UI with live job logs, Prometheus metrics
 - Login via LDAP (Active Directory, Samba AD, OpenLDAP), OIDC, and a break-glass `root` account
 
@@ -233,6 +235,9 @@ as root. The UI covers the daily work:
   package removal.
 - **Documentation**: the guides are part of the program; a "?" next to a
   headline opens the matching chapter.
+- **Monitors**: new versions upstream, with what was found and when; the
+  dashboard's *Needs attention* has buttons to run a monitor's action or
+  acknowledge an entry.
 - **Jobs**: filter, live log, cancel. **Signing keys**: generate, download the
   public key, import an existing key. **Access** (admins): service tokens,
   content users, sessions; **audit log** with filters. Users of LDAP and

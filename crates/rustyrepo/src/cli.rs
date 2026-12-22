@@ -45,10 +45,11 @@ pub enum Command {
         #[command(subcommand)]
         command: ConfigCommand,
     },
-    /// Create or update signing keys, remotes and repositories as declared
+    /// Create or update signing keys, remotes, repositories and release
+    /// monitors as declared
     /// in the configuration (or in the file given with -f).
     Apply(ApplyArgs),
-    /// Print the current remotes and repositories as YAML for the
+    /// Print the current remotes, repositories and monitors as YAML for the
     /// configuration directory (secrets redacted).
     Export {
         /// Print TOML ([[remote]], [[repository]]) instead.
@@ -65,6 +66,11 @@ pub enum Command {
     Remote {
         #[command(subcommand)]
         command: RemoteCommand,
+    },
+    /// Show or delete release monitors (checks and actions: web UI or API).
+    Monitor {
+        #[command(subcommand)]
+        command: MonitorCommand,
     },
     /// Show or delete repositories.
     Repo {
@@ -268,7 +274,7 @@ pub enum ConfigCommand {
 #[derive(Args, Debug)]
 pub struct ApplyArgs {
     /// YAML file (or directory of YAML files) with `remotes`,
-    /// `repositories` and `signing_keys`, or a TOML file with [[remote]]
+    /// `repositories`, `signing_keys` and `monitors`, or a TOML file with [[remote]]
     /// and [[repository]] tables. Default: the declarations in the
     /// configuration.
     #[arg(short, long)]
@@ -297,6 +303,18 @@ pub enum RemoteCommand {
     },
     /// Connection test: fetch and verify the upstream metadata (no snapshot).
     Test {
+        name: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum MonitorCommand {
+    /// Monitors with the newest version found upstream.
+    List,
+    Show {
+        name: String,
+    },
+    Delete {
         name: String,
     },
 }

@@ -7,6 +7,21 @@ section of the tagged version as the release notes.
 
 ## [Unreleased]
 
+### Release monitors
+- New: `monitors` watch a project for new versions of a package in a local
+  repository: GitHub releases or tags, GitLab releases or tags, or a web page
+  (regular expression). Versions are compared as the repository's package
+  manager does. A new version is reported under *Needs attention* with a
+  button for the monitor's action (`notify: true`, the default) or the action
+  runs at once: download the files and publish them (upload job), start a
+  GitHub Actions workflow, or start a GitLab pipeline. Configuration
+  directory, `rustyrepo apply`, API and web UI (page *Monitors*); tokens are
+  stored encrypted. See the administration guide, chapter 16.
+- *Needs attention* entries can be acknowledged (role operator); they stay
+  away until something new happens. API: `key` on each warning of
+  `/api/v1/status`, `POST /api/v1/attention/ack`, `/api/v1/monitors`.
+- CLI: `rustyrepo monitor list|show|delete`.
+
 ### Documentation
 - Each guide is now a folder of chapters (`docs/<guide>/NN.Title.md`) with a
   contents page (`00.Overview.md`) and links up, back and forward in every
