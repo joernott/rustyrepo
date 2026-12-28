@@ -69,7 +69,7 @@ services:
       - traefik.http.middlewares.dashboard-auth.basicauth.usersfile=/etc/traefik/dashboard-users
 
   rustyrepo:
-    image: ghcr.io/joernott/rustyrepo:0.1
+    image: ghcr.io/joernott/rustyrepo:0.2
     restart: unless-stopped
     environment:
       TZ: Europe/Berlin
